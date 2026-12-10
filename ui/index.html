@@ -8,24 +8,52 @@
     body { margin: 0; font-family: sans-serif; background: #101418; color: #e8edf2; }
     main { max-width: 480px; margin: 0 auto; padding: 24px 16px; }
     h1 { font-size: 22px; margin: 0 0 8px; }
-    .status { padding: 12px; border-radius: 8px; background: #1c242c; margin-top: 16px; }
+    .card { padding: 12px; border-radius: 8px; background: #1c242c; margin-top: 16px; }
     .muted { color: #9aa7b4; font-size: 14px; }
+    button { display: block; width: 100%; margin-top: 10px; padding: 12px; border: 0; border-radius: 8px; background: #2f6fed; color: #fff; font-size: 16px; }
+    button.secondary { background: #2a333d; }
+    .motion { color: #ffb020; font-weight: bold; }
   </style>
 </head>
 <body>
   <main>
     <h1>nokcam</h1>
     <p class="muted">Open-source security for the devices you already have.</p>
-    <div class="status" id="status">Ядро загружается…</div>
+    <div class="card" id="status">Ядро загружается…</div>
+    <button id="camBtn" type="button">Включить камеру</button>
+    <button id="stopBtn" class="secondary" type="button">Выключить камеру</button>
+    <div class="card muted" id="events">Снимков событий: 0</div>
   </main>
   <script>
     (function () {
-      var el = document.getElementById("status");
-      if (window.NokcamBridge && typeof window.NokcamBridge.status === "function") {
-        el.textContent = window.NokcamBridge.status();
-      } else {
-        el.textContent = "Сборка 0.1 (pre-release): настройка камеры появится здесь.";
+      var statusEl = document.getElementById("status");
+      var eventsEl = document.getElementById("events");
+      var camBtn = document.getElementById("camBtn");
+
+      function render() {
+        if (!window.NokcamBridge) {
+          statusEl.textContent = "Мост с ядром недоступен (открыто вне приложения)";
+          return;
+        }
+        try {
+          var s = JSON.parse(window.NokcamBridge.status());
+          var motion = s.motion_active ? '<span class="motion">ДВИЖЕНИЕ</span>' : 'покой';
+          statusEl.innerHTML = 'Ядро ' + s.version + ' • кадров: ' + s.frames_processed +
+            '<br>Состояние: ' + motion + ' (' + Math.round((s.changed_ratio || 0) * 100) + '% клеток)';
+          eventsEl.textContent = 'Снимков событий: ' + window.NokcamBridge.snapshotCount();
+        } catch (e) {
+          statusEl.textContent = 'Ошибка чтения статуса: ' + e;
+        }
       }
+
+      camBtn.onclick = function () { window.NokcamBridge.startCamera(); };
+      document.getElementById("stopBtn").onclick = function () { window.NokcamBridge.stopCamera(); };
+      window.onCameraPermission = function (granted) {
+        if (!granted) { statusEl.textContent = 'Разрешение на камеру не выдано'; }
+      };
+
+      setInterval(render, 1000);
+      render();
     })();
   </script>
 </body>
