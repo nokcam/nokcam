@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "locale": "en",
+  "strings": {
+    "nav_home": "Home",
+    "nav_events": "Events",
+    "nav_settings": "Settings",
+    "nav_help": "Help",
+    "welcome_title": "Security from the device you already have",
+    "welcome_body": "Turn an old phone into a security camera in 5 minutes. Recordings stay with you, with no mandatory subscription or third-party cloud.",
+    "start_new": "Start a new system",
+    "perm_title": "Camera access",
+    "perm_body": "Needed to detect motion and record events. Requested only now, when you are setting it up.",
+    "allow_camera": "Allow camera",
+    "continue": "Continue",
+    "dest_title": "Where should alerts go?",
+    "dest_telegram": "To Telegram — via your own bot",
+    "dest_nowhere": "Nowhere — record only on this device",
+    "place_title": "Where is the camera?",
+    "place_done": "It is in place",
+    "test_title": "Wave your hand",
+    "test_waiting": "Watching frames… Amber cells show motion.",
+    "ready_title": "Ready to guard",
+    "arm_60": "Arm in 60 seconds",
+    "not_now": "Not now",
+    "leave_room": "Please leave the room",
+    "armed": "Guard is active",
+    "disarm": "Disarm",
+    "status_calm": "Monitoring (guard is off)",
+    "language": "Language"
+  }
+}
