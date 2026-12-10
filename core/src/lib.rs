@@ -9,11 +9,13 @@ pub mod live;
 pub mod motion;
 pub mod night;
 pub mod platform;
+pub mod power;
 pub mod ram;
 pub mod reports;
 pub mod security;
 pub mod storage;
 pub mod telegram;
+pub mod update;
 pub mod wizard;
 
 /// Версия ядра, совпадает с версией пакета в Cargo.toml.
