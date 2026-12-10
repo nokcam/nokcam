@@ -116,6 +116,7 @@ pub struct MotionGrid {
     masked: [bool; CELL_COUNT],
     initialized: bool,
     last_mean_luma: Option<f32>,
+    last_prev_mean_luma: Option<f32>,
     last_changed_ratio: f32,
     last_changed_cells: [u64; 3],
 }
@@ -128,9 +129,14 @@ impl MotionGrid {
             masked: [false; CELL_COUNT],
             initialized: false,
             last_mean_luma: None,
+            last_prev_mean_luma: None,
             last_changed_ratio: 0.0,
             last_changed_cells: [0; 3],
         }
+    }
+
+    pub fn last_prev_mean_luma(&self) -> Option<f32> {
+        self.last_prev_mean_luma
     }
 
     pub fn last_changed_ratio(&self) -> f32 {
@@ -217,6 +223,7 @@ impl MotionGrid {
 
         let mean_luma = total_luma as f32 / (width * height) as f32;
         let prev_mean = self.last_mean_luma.replace(mean_luma);
+        self.last_prev_mean_luma = prev_mean;
         let global_delta = prev_mean.map(|p| (mean_luma - p).abs()).unwrap_or(0.0);
 
         let mut changed_cells = [0u64; 3];

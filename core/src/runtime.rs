@@ -112,6 +112,7 @@ pub struct CoreRuntime {
     pub adaptive: AdaptiveProfile,
     pub grid: MotionGrid,
     pub pin_limiter: RateLimiter,
+    pub hearing: crate::night::NightHearing,
     pub pending_telegram_edits: Vec<String>,
     settings_store: SettingsStore,
     state_path: PathBuf,
@@ -134,6 +135,7 @@ impl CoreRuntime {
         };
         let mut grid = MotionGrid::new(settings.motion_config());
         grid.set_masked_cells(settings.masked_cells);
+        let hearing = crate::night::NightHearing::new(settings.night_config);
         let journal = EventJournal::new(&root, 2_000)?;
         let storage = EventStorage::new(
             &root,
@@ -151,6 +153,7 @@ impl CoreRuntime {
             adaptive: persisted.adaptive,
             grid,
             pin_limiter: RateLimiter::new(3, 1_000, 60_000),
+            hearing,
             pending_telegram_edits: persisted.pending_telegram_edits,
             settings_store,
             state_path,
@@ -246,6 +249,32 @@ impl CoreRuntime {
     ) -> Option<ActiveAlert> {
         self.sync_detector_config(hour, now_ms);
         let result = self.grid.process_frame(gray, width, height)?;
+        let dark_light = if self.settings.night_enabled {
+            crate::night::detect_dark_light(
+                &self.settings.night_config,
+                self.grid.last_prev_mean_luma(),
+                result.mean_luma,
+                result.illumination_shift,
+                result.is_motion,
+            )
+        } else {
+            None
+        };
+        if let Some(event) = dark_light {
+            let kind = match event {
+                crate::night::DarkLightEvent::LightTurnedOn => "dark_light_on",
+                crate::night::DarkLightEvent::MovingLightSpot => "dark_light_spot",
+            };
+            if let Some(alert) = self.record_event(
+                kind,
+                hour,
+                now_ms,
+                result.changed_cells,
+                self.settings.motion_config().min_changed_ratio,
+            ) {
+                return Some(alert);
+            }
+        }
         if !result.is_motion {
             return None;
         }
@@ -286,6 +315,83 @@ impl CoreRuntime {
             hour: hour % 24,
             base_ratio,
             previous_false_id: previous_false,
+        };
+        self.alerts.push(alert.clone());
+        if self.alerts.len() > 100 {
+            self.alerts.remove(0);
+        }
+        let _ = self.journal.append(&JournalEntry {
+            event_id: alert.id.clone(),
+            timestamp_ms: now_ms,
+            place: self.settings.place_name.clone(),
+            kind: alert.kind.clone(),
+            snapshot: None,
+            video: None,
+        });
+        let _ = self.persist();
+        Some(alert)
+    }
+
+    /// Уровень звука из прослойки (без записи аудио): скачок пишется в журнал и включает подсветку для проверки движения.
+    /// Тревогу поднимает только последующее движение в кадре.
+    pub fn process_sound_level(&mut self, level_db: f32, hour: u8, now_ms: i64) -> bool {
+        if !self.settings.night_hearing {
+            return false;
+        }
+        let minutes = ((now_ms / 60_000) % 1440).max(0) as u16;
+        if !self.settings.night_schedule.is_night(minutes) {
+            return false;
+        }
+        let res = self.hearing.process_level(hour, level_db, now_ms);
+        if res.is_spike && matches!(self.guard, GuardMode::Armed { .. }) {
+            let _ = self.journal.append(&JournalEntry {
+                event_id: format!("snd-{now_ms}"),
+                timestamp_ms: now_ms,
+                place: self.settings.place_name.clone(),
+                kind: "night_sound".to_string(),
+                snapshot: None,
+                video: None,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Создать тревогу другого типа (например, «свет в темноте») или объединить с активной.
+    pub fn record_event(
+        &mut self,
+        kind: &str,
+        hour: u8,
+        now_ms: i64,
+        changed_cells: [u64; 3],
+        base_ratio: f32,
+    ) -> Option<ActiveAlert> {
+        if !matches!(self.guard, GuardMode::Armed { .. }) {
+            return None;
+        }
+        if let Some(active) = self
+            .alerts
+            .iter_mut()
+            .find(|a| a.status == AlertStatus::Active && now_ms - a.last_seen_ms <= MERGE_WINDOW_MS)
+        {
+            active.last_seen_ms = now_ms;
+            return active.clone().into();
+        }
+        let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let alert = ActiveAlert {
+            id: format!("a{now_ms}-{seq}"),
+            kind: kind.to_string(),
+            started_at_ms: now_ms,
+            last_seen_ms: now_ms,
+            status: AlertStatus::Active,
+            snapshot: None,
+            videos: Vec::new(),
+            emergency_recording: false,
+            changed_cells,
+            hour: hour % 24,
+            base_ratio,
+            previous_false_id: None,
         };
         self.alerts.push(alert.clone());
         if self.alerts.len() > 100 {
@@ -563,6 +669,35 @@ mod tests {
             .unwrap();
         assert_eq!(res, PinAttempt::Disarmed);
         assert_eq!(rt.guard, GuardMode::Off);
+    }
+
+    #[test]
+    fn night_hearing_and_dark_light_follow_schedule() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        let cfg = DeviceSettings {
+            night_hearing: true,
+            night_schedule: crate::night::NightSchedule {
+                start_min: 0,
+                end_min: 24 * 60 - 1,
+            },
+            ..DeviceSettings::default()
+        };
+        rt.update_settings(cfg).unwrap();
+        assert!(!rt.process_sound_level(40.0, 2, 10_000)); // охрана выключена
+        rt.arm_now(0).unwrap();
+        for i in 0..15 {
+            assert!(!rt.process_sound_level(35.0, 2, 20_000 + i * 1_000));
+        }
+        assert!(rt.process_sound_level(65.0, 2, 40_000)); // резкий шорох в темноте
+
+        // Резкое включение света в тёмной комнате — тревога dark_light_on.
+        let dark = gray_frame(8, None);
+        rt.process_frame(&dark, 160, 90, 2, 50_000);
+        let lit = gray_frame(180, None);
+        let ev = rt.process_frame(&lit, 160, 90, 2, 51_000);
+        assert!(ev.is_some());
+        assert_eq!(ev.unwrap().kind, "dark_light_on");
     }
 
     #[test]

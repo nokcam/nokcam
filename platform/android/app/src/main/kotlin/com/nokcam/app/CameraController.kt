@@ -7,6 +7,8 @@ import android.graphics.Bitmap
 import android.util.Base64
 import android.util.Log
 import android.util.Size
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -38,12 +40,62 @@ class CameraController(
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
     private var videoCapture: androidx.camera.video.VideoCapture<androidx.camera.video.Recorder>? = null
+    private var activeCamera: androidx.camera.core.Camera? = null
+    private var torchOffRunnable: Runnable? = null
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val videoRecorder = VideoRecorder(context, File(context.filesDir, "events/videos"))
     private var motionLatched = false
     @Volatile var previewEnabled = false
     @Volatile var recordAudioEnabled = false
+    @Volatile var flashInDark = false
+    @Volatile var torchDurationMs = 7_000L
+    @Volatile var selectedCameraId: String? = null
     private var lastPreviewAt = 0L
     private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+
+    data class CameraOption(val id: String, val facing: Int, val hasFlash: Boolean)
+
+    /** Список камер устройства (задняя / фронтальная / внешняя) для настроек. */
+    fun listCameras(): List<CameraOption> {
+        if (!hasPermission()) return emptyList()
+        return try {
+            ProcessCameraProvider.getInstance(context).get().availableCameraInfos.map { info ->
+                CameraOption(Camera2CameraInfo.from(info).cameraId, info.lensFacing ?: -1, info.hasFlashUnit())
+            }
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось получить список камер", e)
+            emptyList()
+        }
+    }
+
+    private fun selectorFor(provider: ProcessCameraProvider): CameraSelector {
+        val id = selectedCameraId ?: return CameraSelector.DEFAULT_BACK_CAMERA
+        val available = provider.availableCameraInfos
+        val found = available.firstOrNull { Camera2CameraInfo.from(it).cameraId == id }
+            ?: available.firstOrNull { it.lensFacing == CameraSelector.LENS_FACING_BACK }
+            ?: available.firstOrNull()
+        return if (found != null) {
+            CameraSelector.Builder().addCameraFilter { listOf(found) }.build()
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        }
+    }
+
+    fun setTorch(enabled: Boolean, durationMs: Long = 0L) {
+        mainHandler.post {
+            try {
+                activeCamera?.cameraControl?.enableTorch(enabled)
+                torchOffRunnable?.let { mainHandler.removeCallbacks(it) }
+                if (enabled && durationMs > 0) {
+                    val off = Runnable { activeCamera?.cameraControl?.enableTorch(false) }
+                    torchOffRunnable = off
+                    mainHandler.postDelayed(off, durationMs)
+                }
+            } catch (e: Exception) {
+                Log.w("nokcam", "Не удалось переключить вспышку", e)
+            }
+        }
+    }
 
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -79,10 +131,10 @@ class CameraController(
                     .build()
                 analysis.setAnalyzer(analysisExecutor, ::analyzeFrame)
 
-                videoCapture = videoRecorder.bind(
+                activeCamera = videoRecorder.bind(
                     provider = provider,
                     lifecycleOwner = lifecycleOwner,
-                    cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA,
+                    cameraSelector = selectorFor(provider),
                     viewPort = previewView.viewPort,
                     preview = preview,
                     imageCapture = imageCapture!!,
@@ -130,11 +182,26 @@ class CameraController(
             if (motion == 2) {
                 motionLatched = true
                 val alertId = NativeBridge.takeLastAlertId() ?: return
-                captureSnapshot(alertId)
-                videoCapture?.let { capture ->
-                    videoRecorder.startEventRecording(capture, withAudio = recordAudioEnabled, emergency = false) { _, _ -> }
+                val isDark = try {
+                    org.json.JSONObject(NativeBridge.statusJson()).optDouble("mean_luma", 255.0) < 30.0
+                } catch (e: Exception) { false }
+                if (isDark && flashInDark && activeCamera?.cameraInfo?.hasFlashUnit() == true) {
+                    // Сначала подсвечиваем сцену на 400 мс, чтобы снимок и ролик были видимыми (ТЗ, п. 5.4).
+                    setTorch(true, torchDurationMs)
+                    mainHandler.postDelayed({
+                        captureSnapshot(alertId)
+                        videoCapture?.let { capture ->
+                            videoRecorder.startEventRecording(capture, withAudio = recordAudioEnabled, emergency = false) { _, _ -> }
+                        }
+                        onNewAlert(alertId)
+                    }, 400)
+                } else {
+                    captureSnapshot(alertId)
+                    videoCapture?.let { capture ->
+                        videoRecorder.startEventRecording(capture, withAudio = recordAudioEnabled, emergency = false) { _, _ -> }
+                    }
+                    onNewAlert(alertId)
                 }
-                onNewAlert(alertId)
             } else if (motion == 1) {
                 motionLatched = true
             } else if (motion == 0) {
@@ -188,6 +255,22 @@ class CameraController(
     } catch (e: Exception) {
         Log.w("nokcam", "Не удалось закодировать кадр превью", e)
         null
+    }
+
+    fun takeManualSnapshot(onSaved: (File) -> Unit) {
+        val capture = imageCapture ?: return
+        val dir = File(context.filesDir, "events/snapshots").apply { mkdirs() }
+        val file = File(dir, "manual_${dateFormat.format(Date())}.jpg")
+        capture.takePicture(
+            ImageCapture.OutputFileOptions.Builder(file).build(),
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) { onSaved(file) }
+                override fun onError(exception: ImageCaptureException) {
+                    Log.e("nokcam", "Не удалось сохранить ручной снимок", exception)
+                }
+            },
+        )
     }
 
     private fun captureSnapshot(alertId: String) {
