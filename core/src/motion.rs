@@ -83,9 +83,17 @@ pub fn largest_blob_cells(bits: [u64; 3]) -> usize {
             let row = cur / GRID_COLS;
             let neighbors = [
                 col.checked_sub(1).map(|c| row * GRID_COLS + c),
-                if col + 1 < GRID_COLS { Some(row * GRID_COLS + col + 1) } else { None },
+                if col + 1 < GRID_COLS {
+                    Some(row * GRID_COLS + col + 1)
+                } else {
+                    None
+                },
                 row.checked_sub(1).map(|r| r * GRID_COLS + col),
-                if row + 1 < GRID_ROWS { Some((row + 1) * GRID_COLS + col) } else { None },
+                if row + 1 < GRID_ROWS {
+                    Some((row + 1) * GRID_COLS + col)
+                } else {
+                    None
+                },
             ];
             for n in neighbors.into_iter().flatten() {
                 if !seen[n] && (bits[n / 64] >> (n % 64)) & 1 != 0 {
@@ -405,7 +413,9 @@ mod tests {
         assert_eq!(grid.masked_count(), 2);
         assert_eq!(grid.masked_bits(), [1 | (1 << 62), 0, 0]);
         // Фон не сброшен: статичный кадр по-прежнему не даёт движения.
-        let res = grid.process_frame(&frame(160, 90, 100, None), 160, 90).unwrap();
+        let res = grid
+            .process_frame(&frame(160, 90, 100, None), 160, 90)
+            .unwrap();
         assert!(!res.is_motion);
     }
 

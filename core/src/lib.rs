@@ -1,8 +1,8 @@
 //! Переносимое ядро nokcam (ТЗ, раздел 4).
 
+pub mod adaptive;
 #[cfg(target_os = "android")]
 mod android_jni;
-pub mod adaptive;
 pub mod connectivity;
 pub mod diagnostics;
 pub mod journal;
