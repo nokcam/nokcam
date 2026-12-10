@@ -5,6 +5,7 @@ mod android_jni;
 pub mod motion;
 pub mod platform;
 pub mod ram;
+pub mod storage;
 pub mod telegram;
 
 /// Версия ядра, совпадает с версией пакета в Cargo.toml.
