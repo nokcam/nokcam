@@ -32,6 +32,8 @@ class CameraController(
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
+    private var videoCapture: androidx.camera.video.VideoCapture<androidx.camera.video.Recorder>? = null
+    private val videoRecorder = VideoRecorder(context, File(context.filesDir, "events/videos"))
     private var motionLatched = false
     private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
 
@@ -55,18 +57,28 @@ class CameraController(
                     .build()
 
                 val analysis = ImageAnalysis.Builder()
-                    .setTargetResolution(Size(160, 90))
+                    .setResolutionSelector(
+                        androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                androidx.camera.core.resolutionselector.ResolutionStrategy(
+                                    Size(160, 90),
+                                    androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+                                )
+                            )
+                            .build()
+                    )
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(analysisExecutor, ::analyzeFrame)
 
-                provider.unbindAll()
-                provider.bindToLifecycle(
-                    lifecycleOwner,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview,
-                    imageCapture,
-                    analysis,
+                videoCapture = videoRecorder.bind(
+                    provider = provider,
+                    lifecycleOwner = lifecycleOwner,
+                    cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA,
+                    viewPort = previewView.viewPort,
+                    preview = preview,
+                    imageCapture = imageCapture!!,
+                    analysis = analysis,
                 )
             } catch (e: Exception) {
                 Log.e("nokcam", "Не удалось запустить камеру", e)
@@ -74,7 +86,18 @@ class CameraController(
         }, ContextCompat.getMainExecutor(context))
     }
 
+    fun setEmergencyRecording(active: Boolean) {
+        if (active) {
+            videoCapture?.let { capture ->
+                videoRecorder.startEventRecording(capture, withAudio = true, emergency = true) { _, _ -> }
+            }
+        } else {
+            videoRecorder.stopEventRecording(keepEmergency = false)
+        }
+    }
+
     fun stop() {
+        videoRecorder.stopAll()
         try {
             cameraProvider?.unbindAll()
         } catch (e: Exception) {
@@ -90,6 +113,9 @@ class CameraController(
             if (motion == 1 && !motionLatched) {
                 motionLatched = true
                 captureSnapshot()
+                videoCapture?.let { capture ->
+                    videoRecorder.startEventRecording(capture, withAudio = true, emergency = false) { _, _ -> }
+                }
             } else if (motion == 0) {
                 motionLatched = false
             }
