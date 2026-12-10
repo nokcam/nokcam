@@ -57,7 +57,7 @@ impl EventJournal {
             .map_while(Result::ok)
             .filter_map(|line| serde_json::from_str(&line).ok())
             .collect();
-        entries.sort_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
+        entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_ms));
         entries.truncate(limit);
         Ok(entries)
     }
