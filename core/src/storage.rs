@@ -1,0 +1,243 @@
+//! Локальное хранение записей с круговой очисткой (ТЗ, п. 5.6).
+//! Первыми стираются старые ролики, затем старые одиночные снимки; снимки событий — последними.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+/// Категории файлов в порядке очередности удаления при нехватке места.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FileClass {
+    /// Старые сегменты видео — освобождают больше всего места.
+    Video = 0,
+    /// Одиночные снимки по запросу («Снимок» в боте).
+    Snapshot = 1,
+    /// Снимки событий — храним до последнего.
+    EventSnapshot = 2,
+    /// Журнал событий — не удаляется автоматической очисткой.
+    Journal = 3,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredFile {
+    pub path: PathBuf,
+    pub class: FileClass,
+    pub size_bytes: u64,
+    pub modified_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CleanupReport {
+    pub removed: Vec<PathBuf>,
+    pub freed_bytes: u64,
+    pub remaining_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct StorageQuota {
+    pub quota_bytes: u64,
+    /// Порог, после которого начинаем очистку (например, 95% квоты).
+    pub high_watermark_percent: u8,
+}
+
+impl Default for StorageQuota {
+    fn default() -> Self {
+        Self {
+            quota_bytes: 512 * 1024 * 1024,
+            high_watermark_percent: 95,
+        }
+    }
+}
+
+pub struct EventStorage {
+    root: PathBuf,
+    quota: StorageQuota,
+}
+
+impl EventStorage {
+    pub fn new(root: impl Into<PathBuf>, quota: StorageQuota) -> io::Result<Self> {
+        let root = root.into();
+        fs::create_dir_all(root.join("videos"))?;
+        fs::create_dir_all(root.join("snapshots"))?;
+        fs::create_dir_all(root.join("events"))?;
+        Ok(Self { root, quota })
+    }
+
+    pub fn videos_dir(&self) -> PathBuf {
+        self.root.join("videos")
+    }
+
+    pub fn snapshots_dir(&self) -> PathBuf {
+        self.root.join("snapshots")
+    }
+
+    pub fn events_dir(&self) -> PathBuf {
+        self.root.join("events")
+    }
+
+    /// Пройтись по файлам и удалить старейшие по кругу, пока использование не опустится
+    /// до целевого уровня (по умолчанию 85% квоты после превышения 95%).
+    pub fn enforce_quota(&self) -> io::Result<CleanupReport> {
+        let target = self.quota.quota_bytes * 85 / 100;
+        let high = self.quota.quota_bytes * u64::from(self.quota.high_watermark_percent) / 100;
+        let mut files = self.list_files()?;
+        let mut total: u64 = files.iter().map(|f| f.size_bytes).sum();
+        let mut report = CleanupReport {
+            removed: Vec::new(),
+            freed_bytes: 0,
+            remaining_bytes: total,
+        };
+
+        if total <= high {
+            return Ok(report);
+        }
+
+        files.sort_by_key(|f| (f.class, f.modified_ms));
+        for file in files {
+            if total <= target {
+                break;
+            }
+            if file.class == FileClass::Journal {
+                continue;
+            }
+            if fs::remove_file(&file.path).is_ok() {
+                total = total.saturating_sub(file.size_bytes);
+                report.freed_bytes += file.size_bytes;
+                report.removed.push(file.path);
+            }
+        }
+        report.remaining_bytes = total;
+        Ok(report)
+    }
+
+    /// Найти файлы записей, которые могли остаться недописанными после сбоя.
+    pub fn find_unfinished(&self) -> io::Result<Vec<PathBuf>> {
+        let mut result = Vec::new();
+        for entry in fs::read_dir(self.videos_dir())? {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.ends_with(".tmp")
+                || name.ends_with(".part")
+                || name.ends_with(".mp4") && !has_mp4_moov(&path)
+            {
+                result.push(path);
+            }
+        }
+        Ok(result)
+    }
+
+    fn list_files(&self) -> io::Result<Vec<StoredFile>> {
+        let mut out = Vec::new();
+        for (sub, class) in [
+            ("videos", FileClass::Video),
+            ("snapshots", FileClass::Snapshot),
+            ("events", FileClass::EventSnapshot),
+        ] {
+            for entry in fs::read_dir(self.root.join(sub))? {
+                let entry = entry?;
+                let path = entry.path();
+                let meta = entry.metadata()?;
+                if !meta.is_file() {
+                    continue;
+                }
+                let modified_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                out.push(StoredFile {
+                    path,
+                    class,
+                    size_bytes: meta.len(),
+                    modified_ms,
+                });
+            }
+        }
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = entry.metadata()?;
+            if meta.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                out.push(StoredFile {
+                    path,
+                    class: FileClass::Journal,
+                    size_bytes: meta.len(),
+                    modified_ms: 0,
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Быстрая проверка MP4: присутствует ли атом `moov` (без него файл не открывается плеером).
+/// Метаданные пишем в начале файла (faststart), поэтому достаточно проверить заголовки файла.
+pub fn has_mp4_moov(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let head = &bytes[..bytes.len().min(65_536)];
+    head.windows(4).any(|w| w == b"moov")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::Duration;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn write_file(dir: &Path, name: &str, size: usize) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, vec![1u8; size]).unwrap();
+        path
+    }
+
+    #[test]
+    fn quota_evicts_videos_first_and_keeps_event_snapshots_and_journal() {
+        let tmp = TempDir::new().unwrap();
+        let storage = EventStorage::new(
+            tmp.path(),
+            StorageQuota {
+                quota_bytes: 1_000,
+                high_watermark_percent: 90,
+            },
+        )
+        .unwrap();
+        let v1 = write_file(&storage.videos_dir(), "old.mp4", 400);
+        thread::sleep(Duration::from_millis(15));
+        let v2 = write_file(&storage.videos_dir(), "new.mp4", 300);
+        let snap = write_file(&storage.snapshots_dir(), "manual.jpg", 200);
+        let ev = write_file(&storage.events_dir(), "event.jpg", 250);
+        write_file(tmp.path(), "journal.jsonl", 50);
+
+        let report = storage.enforce_quota().unwrap();
+        assert!(report.freed_bytes >= 250);
+        assert!(!v1.exists(), "самый старый ролик должен быть удалён");
+        assert!(v2.exists(), "более новый ролик сохраняется");
+        assert!(snap.exists(), "снимки важнее роликов");
+        assert!(ev.exists(), "снимки событий важнее одиночных снимков");
+        assert!(tmp.path().join("journal.jsonl").exists());
+    }
+
+    #[test]
+    fn detects_unfinished_mp4_without_moov_and_tmp_files() {
+        let tmp = TempDir::new().unwrap();
+        let storage = EventStorage::new(tmp.path(), StorageQuota::default()).unwrap();
+        write_file(&storage.videos_dir(), "broken.mp4", 128);
+        write_file(&storage.videos_dir(), "crash.mp4.tmp", 64);
+        let mut good = vec![0u8; 16];
+        good[4..8].copy_from_slice(b"ftyp");
+        good.extend_from_slice(b"\x00\x00\x00\x08moov");
+        fs::write(storage.videos_dir().join("good.mp4"), good).unwrap();
+
+        let unfinished = storage.find_unfinished().unwrap();
+        assert_eq!(unfinished.len(), 2);
+        assert!(unfinished.iter().any(|p| p.ends_with("broken.mp4")));
+        assert!(unfinished.iter().any(|p| p.ends_with("crash.mp4.tmp")));
+    }
+}
