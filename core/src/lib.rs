@@ -3,12 +3,14 @@
 #[cfg(target_os = "android")]
 mod android_jni;
 pub mod diagnostics;
+pub mod journal;
 pub mod live;
 pub mod motion;
 pub mod night;
 pub mod platform;
 pub mod ram;
 pub mod reports;
+pub mod security;
 pub mod storage;
 pub mod telegram;
 pub mod wizard;
