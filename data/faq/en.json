@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "locale": "en",
+  "items": [
+    {
+      "q": "Do I have to pay or buy a server?",
+      "a": "No. A single device works for free without a subscription or our server: motion detection and recording run on the phone itself, and alerts arrive through your own Telegram bot."
+    },
+    {
+      "q": "What happens if Wi-Fi or the internet goes down?",
+      "a": "Guard stays on: motion detection and recording continue locally. When connectivity returns, you get a summary of missed events with snapshots. A single device cannot warn you about an outage on its own."
+    },
+    {
+      "q": "Where are recordings stored and who can see them?",
+      "a": "Only where you choose: phone storage or an SD card. We have no access to your recordings and never store them on our servers."
+    },
+    {
+      "q": "Can I use an old tablet without a SIM card?",
+      "a": "Yes. Home Wi-Fi is enough for indoor security. LTE is only needed if the device is placed somewhere without Wi-Fi."
+    },
+    {
+      "q": "How do I connect a Bluetooth speaker for a louder siren?",
+      "a": "Pair the speaker in Android settings, then select it in nokcam audio settings. A quiet keep-alive tone prevents the speaker from falling asleep."
+    },
+    {
+      "q": "Why am I getting false alerts?",
+      "a": "Usually camera shake, branches outside, or sudden lighting changes. Mount the phone firmly, mask out busy zones, and tap 'All is fine' under the alert so the detector adapts."
+    },
+    {
+      "q": "Is it safe to leave an old phone plugged in 24/7?",
+      "a": "Inspect the case and battery every six months: if the screen or back cover bulges, replace the battery. Avoid airtight enclosures without ventilation."
+    }
+  ]
+}
