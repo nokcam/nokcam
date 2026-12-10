@@ -1,0 +1,582 @@
+//! Единый оркестратор ядра 0.1: режим охраны, активные тревоги, самообучение, PIN и журнал.
+//! Состояние сохраняется атомарно, чтобы переживать сворачивание, убийство процесса и перезагрузку.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use crate::adaptive::{AdaptiveProfile, TuningResult};
+use crate::journal::{EventJournal, JournalEntry};
+use crate::motion::{MotionGrid, CELL_COUNT};
+use crate::security::{LockoutDecision, RateLimiter};
+use crate::settings::{DeviceSettings, SettingsStore};
+use crate::storage::{CleanupReport, EventStorage, StorageQuota};
+
+pub const MERGE_WINDOW_MS: i64 = 60_000;
+pub const WARN_MASKED_RATIO: f32 = 0.85;
+
+static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GuardMode {
+    Off,
+    Arming { until_ms: i64 },
+    Armed { since_ms: i64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AlertStatus {
+    Active,
+    Confirmed,
+    FalseAlarm,
+    Disarmed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveAlert {
+    pub id: String,
+    pub kind: String,
+    pub started_at_ms: i64,
+    pub last_seen_ms: i64,
+    pub status: AlertStatus,
+    pub snapshot: Option<String>,
+    pub videos: Vec<String>,
+    pub emergency_recording: bool,
+    #[serde(with = "serde_alert_cells")]
+    pub changed_cells: [u64; 3],
+    pub hour: u8,
+    pub base_ratio: f32,
+    pub previous_false_id: Option<String>,
+}
+
+mod serde_alert_cells {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(data: &[u64; 3], s: S) -> Result<S::Ok, S::Error> {
+        data.as_slice().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u64; 3], D::Error> {
+        let v = Vec::<u64>::deserialize(d)?;
+        if v.len() != 3 {
+            return Err(serde::de::Error::invalid_length(v.len(), &"3 элемента"));
+        }
+        Ok([v[0], v[1], v[2]])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RuntimeEvent {
+    GuardArmed,
+    GuardDisarmed,
+    ArmCancelled,
+    AlertStarted(String),
+    AlertUpdated(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PinAttempt {
+    Disarmed,
+    Wrong { pause_ms: i64 },
+    Wait { remaining_ms: i64 },
+    NoPinConfigured,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedRuntime {
+    guard: GuardMode,
+    alerts: Vec<ActiveAlert>,
+    adaptive: AdaptiveProfile,
+    pending_telegram_edits: Vec<String>,
+}
+
+impl Default for PersistedRuntime {
+    fn default() -> Self {
+        Self {
+            guard: GuardMode::Off,
+            alerts: Vec::new(),
+            adaptive: AdaptiveProfile::default(),
+            pending_telegram_edits: Vec::new(),
+        }
+    }
+}
+
+pub struct CoreRuntime {
+    root: PathBuf,
+    pub settings: DeviceSettings,
+    pub guard: GuardMode,
+    pub alerts: Vec<ActiveAlert>,
+    pub adaptive: AdaptiveProfile,
+    pub grid: MotionGrid,
+    pub pin_limiter: RateLimiter,
+    pub pending_telegram_edits: Vec<String>,
+    settings_store: SettingsStore,
+    state_path: PathBuf,
+    journal: EventJournal,
+    storage: EventStorage,
+}
+
+impl CoreRuntime {
+    pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
+        let root = root.into();
+        fs::create_dir_all(&root)?;
+        let settings_store = SettingsStore::new(root.join("settings.json"));
+        let settings = settings_store.load()?;
+        let state_path = root.join("runtime_state.json");
+        let persisted = if state_path.exists() {
+            let raw = fs::read_to_string(&state_path)?;
+            serde_json::from_str(&raw).unwrap_or_default()
+        } else {
+            PersistedRuntime::default()
+        };
+        let mut grid = MotionGrid::new(settings.motion_config());
+        grid.set_masked_cells(settings.masked_cells);
+        let journal = EventJournal::new(&root, 2_000)?;
+        let storage = EventStorage::new(
+            &root,
+            StorageQuota {
+                quota_bytes: settings.quota_mb * 1024 * 1024,
+                high_watermark_percent: 95,
+            },
+        )?;
+
+        Ok(Self {
+            root,
+            settings,
+            guard: persisted.guard,
+            alerts: persisted.alerts,
+            adaptive: persisted.adaptive,
+            grid,
+            pin_limiter: RateLimiter::new(3, 1_000, 60_000),
+            pending_telegram_edits: persisted.pending_telegram_edits,
+            settings_store,
+            state_path,
+            journal,
+            storage,
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn journal(&self) -> &EventJournal {
+        &self.journal
+    }
+
+    pub fn storage(&self) -> &EventStorage {
+        &self.storage
+    }
+
+    /// Атомарная запись состояния охраны и самообучения.
+    pub fn persist(&self) -> io::Result<()> {
+        let payload = PersistedRuntime {
+            guard: self.guard,
+            alerts: self.alerts.clone(),
+            adaptive: self.adaptive.clone(),
+            pending_telegram_edits: self.pending_telegram_edits.clone(),
+        };
+        let tmp = self.state_path.with_extension("json.tmp");
+        let data = serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        fs::write(&tmp, data)?;
+        fs::rename(&tmp, &self.state_path)
+    }
+
+    fn sync_detector_config(&mut self, hour: u8, now_ms: i64) {
+        let mut cfg = self.settings.motion_config();
+        cfg.min_changed_ratio =
+            self.adaptive
+                .effective_ratio(hour, now_ms, cfg.min_changed_ratio);
+        self.grid.set_config(cfg);
+    }
+
+    /// Тик фоновой службы: завершает отсчёт по абсолютному времени, даже если процесс перезапускался.
+    pub fn tick(&mut self, now_ms: i64) -> Vec<RuntimeEvent> {
+        if let GuardMode::Arming { until_ms } = self.guard {
+            if now_ms >= until_ms {
+                self.guard = GuardMode::Armed { since_ms: until_ms };
+                let _ = self.journal.append(&JournalEntry {
+                    event_id: format!("sys-arm-{now_ms}"),
+                    timestamp_ms: now_ms,
+                    place: self.settings.place_name.clone(),
+                    kind: "system".to_string(),
+                    snapshot: None,
+                    video: None,
+                });
+                let _ = self.persist();
+                return vec![RuntimeEvent::GuardArmed];
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn request_arm(&mut self, now_ms: i64, exit_delay_secs: u32) -> io::Result<()> {
+        self.guard = GuardMode::Arming {
+            until_ms: now_ms + i64::from(exit_delay_secs) * 1_000,
+        };
+        self.persist()
+    }
+
+    pub fn arm_now(&mut self, now_ms: i64) -> io::Result<()> {
+        self.guard = GuardMode::Armed { since_ms: now_ms };
+        self.persist()
+    }
+
+    pub fn cancel_arm(&mut self) -> io::Result<Option<RuntimeEvent>> {
+        if matches!(self.guard, GuardMode::Arming { .. }) {
+            self.guard = GuardMode::Off;
+            self.persist()?;
+            return Ok(Some(RuntimeEvent::ArmCancelled));
+        }
+        Ok(None)
+    }
+
+    /// Обработка кадра: в режиме охраны создаёт или объединяет тревогу; при наблюдении только обновляет сетку.
+    pub fn process_frame(
+        &mut self,
+        gray: &[u8],
+        width: usize,
+        height: usize,
+        hour: u8,
+        now_ms: i64,
+    ) -> Option<ActiveAlert> {
+        self.sync_detector_config(hour, now_ms);
+        let result = self.grid.process_frame(gray, width, height)?;
+        if !result.is_motion {
+            return None;
+        }
+        if !matches!(self.guard, GuardMode::Armed { .. }) {
+            return None;
+        }
+
+        let base_ratio = self.settings.motion_config().min_changed_ratio;
+        if let Some(active) = self
+            .alerts
+            .iter_mut()
+            .find(|a| a.status == AlertStatus::Active && now_ms - a.last_seen_ms <= MERGE_WINDOW_MS)
+        {
+            active.last_seen_ms = now_ms;
+            active.changed_cells = result.changed_cells;
+            let updated = active.clone();
+            let _ = self.persist();
+            return Some(updated);
+        }
+
+        let previous_false = self
+            .alerts
+            .iter()
+            .filter(|a| a.status == AlertStatus::FalseAlarm)
+            .max_by_key(|a| a.started_at_ms)
+            .map(|a| a.id.clone());
+        let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let alert = ActiveAlert {
+            id: format!("a{now_ms}-{seq}"),
+            kind: "motion".to_string(),
+            started_at_ms: now_ms,
+            last_seen_ms: now_ms,
+            status: AlertStatus::Active,
+            snapshot: None,
+            videos: Vec::new(),
+            emergency_recording: false,
+            changed_cells: result.changed_cells,
+            hour: hour % 24,
+            base_ratio,
+            previous_false_id: previous_false,
+        };
+        self.alerts.push(alert.clone());
+        if self.alerts.len() > 100 {
+            self.alerts.remove(0);
+        }
+        let _ = self.journal.append(&JournalEntry {
+            event_id: alert.id.clone(),
+            timestamp_ms: now_ms,
+            place: self.settings.place_name.clone(),
+            kind: alert.kind.clone(),
+            snapshot: None,
+            video: None,
+        });
+        let _ = self.persist();
+        Some(alert)
+    }
+
+    pub fn attach_snapshot(&mut self, alert_id: &str, path: String) -> io::Result<()> {
+        if let Some(alert) = self.alerts.iter_mut().find(|a| a.id == alert_id) {
+            alert.snapshot = Some(path);
+            self.persist()?;
+        }
+        Ok(())
+    }
+
+    pub fn attach_video(&mut self, alert_id: &str, path: String) -> io::Result<()> {
+        if let Some(alert) = self.alerts.iter_mut().find(|a| a.id == alert_id) {
+            alert.videos.push(path);
+            self.persist()?;
+        }
+        Ok(())
+    }
+
+    pub fn mark_false_alarm(&mut self, alert_id: &str, now_ms: i64) -> Result<TuningResult, String> {
+        let alert = self
+            .alerts
+            .iter_mut()
+            .find(|a| a.id == alert_id)
+            .ok_or_else(|| "Событие не найдено".to_string())?;
+        if alert.status == AlertStatus::FalseAlarm {
+            return Err("Событие уже отмечено ложным".to_string());
+        }
+        alert.status = AlertStatus::FalseAlarm;
+        alert.emergency_recording = false;
+        let hour = alert.hour;
+        let base = alert.base_ratio;
+        let cells = alert.changed_cells;
+        let result = self
+            .adaptive
+            .mark_false_alarm(hour, base, cells, now_ms);
+        if !self.pending_telegram_edits.contains(&alert_id.to_string()) {
+            self.pending_telegram_edits.push(alert_id.to_string());
+        }
+        let _ = self.persist();
+        Ok(result)
+    }
+
+    pub fn undo_false_alarm(&mut self, alert_id: &str) -> Result<(), String> {
+        let alert = self
+            .alerts
+            .iter_mut()
+            .find(|a| a.id == alert_id)
+            .ok_or_else(|| "Событие не найдено".to_string())?;
+        if alert.status != AlertStatus::FalseAlarm {
+            return Err("Событие не отмечено ложным".to_string());
+        }
+        alert.status = AlertStatus::Active;
+        self.adaptive.undo_false_alarm(alert.hour);
+        if !self.pending_telegram_edits.contains(&alert_id.to_string()) {
+            self.pending_telegram_edits.push(alert_id.to_string());
+        }
+        let _ = self.persist();
+        Ok(())
+    }
+
+    pub fn confirm_alert(&mut self, alert_id: &str) -> Result<(), String> {
+        let alert = self
+            .alerts
+            .iter_mut()
+            .find(|a| a.id == alert_id)
+            .ok_or_else(|| "Событие не найдено".to_string())?;
+        if alert.status == AlertStatus::FalseAlarm || alert.status == AlertStatus::Disarmed {
+            return Err("Тревога уже закрыта".to_string());
+        }
+        alert.status = AlertStatus::Confirmed;
+        alert.emergency_recording = true;
+        let _ = self.persist();
+        Ok(())
+    }
+
+    pub fn stop_emergency_recording(&mut self, alert_id: &str) -> io::Result<()> {
+        if let Some(alert) = self.alerts.iter_mut().find(|a| a.id == alert_id) {
+            alert.emergency_recording = false;
+            self.persist()?;
+        }
+        Ok(())
+    }
+
+    /// Снятие охраны с проверкой PIN через колбэк прослойки (хеш хранится в Keystore).
+    pub fn verify_pin_and_disarm(
+        &mut self,
+        pin: &str,
+        has_pin: bool,
+        now_ms: i64,
+        verify_hash: impl FnOnce(&str) -> bool,
+    ) -> io::Result<PinAttempt> {
+        if !has_pin {
+            self.disarm(now_ms)?;
+            return Ok(PinAttempt::NoPinConfigured);
+        }
+        if let LockoutDecision::Wait { remaining_ms } = self.pin_limiter.check(now_ms) {
+            return Ok(PinAttempt::Wait { remaining_ms });
+        }
+        if verify_hash(pin) {
+            self.pin_limiter.record_success();
+            self.disarm(now_ms)?;
+            Ok(PinAttempt::Disarmed)
+        } else {
+            let pause_ms = self.pin_limiter.record_failure(now_ms);
+            let _ = self.journal.append(&JournalEntry {
+                event_id: format!("sec-pin-{now_ms}"),
+                timestamp_ms: now_ms,
+                place: self.settings.place_name.clone(),
+                kind: "system".to_string(),
+                snapshot: None,
+                video: None,
+            });
+            Ok(PinAttempt::Wrong { pause_ms })
+        }
+    }
+
+    pub fn disarm(&mut self, now_ms: i64) -> io::Result<()> {
+        self.guard = GuardMode::Off;
+        for alert in self.alerts.iter_mut() {
+            if alert.status == AlertStatus::Active || alert.status == AlertStatus::Confirmed {
+                alert.status = AlertStatus::Disarmed;
+                alert.emergency_recording = false;
+            }
+        }
+        let _ = self.journal.append(&JournalEntry {
+            event_id: format!("sys-disarm-{now_ms}"),
+            timestamp_ms: now_ms,
+            place: self.settings.place_name.clone(),
+            kind: "system".to_string(),
+            snapshot: None,
+            video: None,
+        });
+        self.persist()
+    }
+
+    /// Сохранение настроек: возвращает предупреждение, если закрыто ≥85 % клеток.
+    pub fn update_settings(
+        &mut self,
+        next: DeviceSettings,
+    ) -> Result<(Vec<crate::settings::RestartReason>, bool), String> {
+        let masked = next.masked_count();
+        if masked == CELL_COUNT {
+            return Err("Нельзя закрыть все 144 клетки — камера перестанет видеть движение".to_string());
+        }
+        let reasons = self.settings.restart_reasons(&next);
+        let warn = (masked as f32 / CELL_COUNT as f32) >= WARN_MASKED_RATIO;
+        self.settings_store.save(&next).map_err(|e| e.to_string())?;
+        self.grid.set_masked_cells(next.masked_cells);
+        self.settings = next;
+        Ok((reasons, warn))
+    }
+
+    pub fn enforce_quota(&self) -> io::Result<CleanupReport> {
+        self.storage.enforce_quota()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn gray_frame(base: u8, rect: Option<(usize, usize, usize, usize)>) -> Vec<u8> {
+        let (w, h) = (160usize, 90usize);
+        let mut px = vec![base; w * h];
+        if let Some((rx, ry, rw, rh)) = rect {
+            for y in ry..(ry + rh).min(h) {
+                for x in rx..(rx + rw).min(w) {
+                    px[y * w + x] = 235;
+                }
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn arming_survives_process_restart_and_expired_deadline_arms_immediately() {
+        let tmp = TempDir::new().unwrap();
+        {
+            let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+            rt.request_arm(10_000, 60).unwrap();
+            assert_eq!(rt.tick(69_999), vec![]);
+        }
+        // Процесс «убит» на 30-й секунде, перезапущен на 75-й: отсчёт должен сразу завершиться.
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        assert_eq!(rt.tick(75_000), vec![RuntimeEvent::GuardArmed]);
+        assert_eq!(rt.guard, GuardMode::Armed { since_ms: 70_000 });
+    }
+
+    #[test]
+    fn cancel_arm_and_double_request_do_not_trap_user() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.request_arm(1_000, 60).unwrap();
+        rt.request_arm(2_000, 60).unwrap();
+        assert_eq!(rt.cancel_arm().unwrap(), Some(RuntimeEvent::ArmCancelled));
+        assert_eq!(rt.tick(500_000), vec![]);
+        assert_eq!(rt.guard, GuardMode::Off);
+        assert_eq!(rt.cancel_arm().unwrap(), None);
+    }
+
+    #[test]
+    fn false_alarm_cap_undo_and_merge_window() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(0).unwrap();
+        let empty = gray_frame(100, None);
+        let person = gray_frame(100, Some((60, 20, 40, 50)));
+        rt.process_frame(&empty, 160, 90, 14, 1_000);
+
+        let first = rt.process_frame(&person, 160, 90, 14, 2_000).unwrap();
+        // Повторное движение через 10 с — то же событие.
+        let merged = rt.process_frame(&person, 160, 90, 14, 12_000).unwrap();
+        assert_eq!(first.id, merged.id);
+        assert_eq!(rt.alerts.len(), 1);
+
+        for _ in 0..15 {
+            let _ = rt.mark_false_alarm(&first.id, 13_000);
+            let _ = rt.undo_false_alarm(&first.id);
+        }
+        // Чередование отметка/отмена не накапливает порог.
+        assert!(rt.adaptive.extra_for_hour(14, 13_000) < 0.0051);
+        let tuning = rt.mark_false_alarm(&first.id, 13_000).unwrap();
+        assert!(!tuning.reached_cap);
+
+        // Новое движение после закрытия создаёт новое событие со ссылкой на ложное.
+        let next = rt.process_frame(&person, 160, 90, 14, 80_000).unwrap();
+        assert_ne!(next.id, first.id);
+        assert_eq!(next.previous_false_id, Some(first.id));
+        assert!((rt.adaptive.effective_ratio(14, 80_000, 0.07) - 0.075).abs() < 1e-5);
+    }
+
+    #[test]
+    fn wrong_pin_backoff_blocks_even_correct_pin_temporarily() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(0).unwrap();
+        for i in 0..4 {
+            let res = rt
+                .verify_pin_and_disarm("0000", true, i * 10, |p| p == "1234")
+                .unwrap();
+            if i < 3 {
+                assert_eq!(res, PinAttempt::Wrong { pause_ms: 0 });
+            } else {
+                assert_eq!(res, PinAttempt::Wrong { pause_ms: 1_000 });
+            }
+        }
+        // Во время паузы даже верный PIN отклоняется с честным таймером (блокировка с 30-й до 1030-й мс).
+        let res = rt
+            .verify_pin_and_disarm("1234", true, 40, |p| p == "1234")
+            .unwrap();
+        assert_eq!(res, PinAttempt::Wait { remaining_ms: 990 });
+        let res = rt
+            .verify_pin_and_disarm("1234", true, 1_030, |p| p == "1234")
+            .unwrap();
+        assert_eq!(res, PinAttempt::Disarmed);
+        assert_eq!(rt.guard, GuardMode::Off);
+    }
+
+    #[test]
+    fn all_cells_masked_is_rejected_and_90_percent_warns() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        let all = DeviceSettings {
+            masked_cells: [u64::MAX; 3],
+            ..DeviceSettings::default()
+        };
+        assert!(rt.update_settings(all).is_err());
+
+        let most = DeviceSettings {
+            masked_cells: [u64::MAX, u64::MAX, 0x1FFF],
+            ..DeviceSettings::default()
+        };
+        let (_, warn) = rt.update_settings(most).unwrap();
+        assert!(warn);
+        assert_eq!(rt.grid.masked_count(), 141);
+    }
+}
