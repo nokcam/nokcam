@@ -64,5 +64,11 @@ object NativeBridge {
     external fun markSnapshot(alertId: String, path: String): Boolean
 
     @JvmStatic
+    external fun updateSettingsJson(json: String): String
+
+    @JvmStatic
+    external fun storageInfoJson(): String
+
+    @JvmStatic
     external fun statusJson(): String
 }
