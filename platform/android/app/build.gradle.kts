@@ -15,6 +15,18 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        val keystorePath = System.getenv("NOKCAM_KEYSTORE_PATH")
+        if (!keystorePath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("NOKCAM_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("NOKCAM_KEY_ALIAS") ?: "nokcam"
+                keyPassword = System.getenv("NOKCAM_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".dev"
@@ -22,6 +34,9 @@ android {
         }
         release {
             isMinifyEnabled = true
+            if (System.getenv("NOKCAM_KEYSTORE_PATH").isNullOrBlank().not()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
