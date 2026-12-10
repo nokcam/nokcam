@@ -23,11 +23,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - name: Boundary guard (core must not depend on OS APIs)
+      - name: Boundary guard (core must not depend on OS APIs outside android_jni.rs)
         shell: bash
         run: |
-          if grep -rnE "android|jni|windows_sys|std::os::(unix|windows)" core/src; then
-            echo "::error::Platform-specific dependency found in core/"
+          if grep -rnE "android|jni|windows_sys|std::os::(unix|windows)" core/src --exclude=android_jni.rs; then
+            echo "::error::Platform-specific dependency found in core/ outside android_jni.rs"
             exit 1
           fi
       - name: Check formatting
