@@ -127,6 +127,21 @@ impl EventStorage {
         Ok(result)
     }
 
+    pub fn used_bytes(&self) -> io::Result<u64> {
+        Ok(self.list_files()?.iter().map(|f| f.size_bytes).sum())
+    }
+
+    /// Прогноз в днях до автоматической очистки при текущем среднем расходе байт/сутки.
+    pub fn days_until_cleanup(&self, daily_bytes: u64) -> Option<f64> {
+        if daily_bytes == 0 {
+            return None;
+        }
+        let used = self.used_bytes().ok()?;
+        let high = self.quota.quota_bytes * u64::from(self.quota.high_watermark_percent) / 100;
+        let available = high.saturating_sub(used);
+        Some(available as f64 / daily_bytes as f64)
+    }
+
     fn list_files(&self) -> io::Result<Vec<StoredFile>> {
         let mut out = Vec::new();
         for (sub, class) in [

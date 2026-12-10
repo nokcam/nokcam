@@ -576,6 +576,75 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_updateSettingsJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    json: JString,
+) -> jstring {
+    let Some(cell) = runtime().get() else { return std::ptr::null_mut() };
+    let Ok(mut rt) = cell.lock() else { return std::ptr::null_mut() };
+    let Ok(raw) = env.get_string(&json) else { return std::ptr::null_mut() };
+    let raw: String = raw.into();
+    let mut next = rt.settings.clone();
+    if let Err(e) = json_patch_settings(&mut next, &raw) {
+        return to_jstring(env, format!(r#"{{"ok":false,"error":"{e}"}}"#));
+    }
+    let json = match rt.update_settings(next) {
+        Ok((reasons, warn)) => format!(
+            r#"{{"ok":true,"warn":{warn},"restart":{}}}"#,
+            reasons.len()
+        ),
+        Err(e) => format!(r#"{{"ok":false,"error":"{e}"}}"#),
+    };
+    to_jstring(env, json)
+}
+
+fn json_patch_settings(settings: &mut crate::settings::DeviceSettings, patch: &str) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_str(patch).map_err(|e| e.to_string())?;
+    let obj = v.as_object().ok_or("Ожидался JSON-объект")?;
+    macro_rules! set_field {
+        ($key:literal, $field:ident) => {
+            if let Some(val) = obj.get($key) {
+                settings.$field = serde_json::from_value(val.clone()).map_err(|e| format!("{}: {e}", $key))?;
+            }
+        };
+    }
+    set_field!("place_name", place_name);
+    set_field!("place_outside", place_outside);
+    set_field!("sensitivity", sensitivity);
+    set_field!("large_only", large_only);
+    set_field!("night_enabled", night_enabled);
+    set_field!("night_schedule", night_schedule);
+    set_field!("night_config", night_config);
+    set_field!("night_hearing", night_hearing);
+    set_field!("record_audio", record_audio);
+    set_field!("siren_default_secs", siren_default_secs);
+    set_field!("siren_auto", siren_auto);
+    set_field!("quota_mb", quota_mb);
+    set_field!("power_saving", power_saving);
+    set_field!("stealth_mode", stealth_mode);
+    set_field!("language", language);
+    set_field!("heartbeat_enabled", heartbeat_enabled);
+    Ok(())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_storageInfoJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Some(cell) = runtime().get() else { return std::ptr::null_mut() };
+    let Ok(rt) = cell.lock() else { return std::ptr::null_mut() };
+    let used = rt.storage().used_bytes().unwrap_or(0);
+    let unfinished = rt.storage().find_unfinished().map(|v| v.len()).unwrap_or(0);
+    let json = format!(
+        r#"{{"ok":true,"used_bytes":{used},"quota_mb":{},"unfinished":{unfinished}}}"#,
+        rt.settings.quota_mb
+    );
+    to_jstring(env, json)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_markSnapshot(
     mut env: JNIEnv,
     _class: JClass,

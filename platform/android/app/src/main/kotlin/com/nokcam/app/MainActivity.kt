@@ -54,7 +54,20 @@ class MainActivity : FragmentActivity() {
         webView = WebView(this)
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
-        webView.webViewClient = WebViewClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                Log.i("nokcam", "Страница загружена: $url")
+            }
+            override fun onReceivedError(view: WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) {
+                Log.e("nokcam", "Ошибка загрузки ${request.url}: ${error.description}")
+            }
+        }
+        webView.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+                Log.i("nokcam_js", "${message.messageLevel()}: ${message.message()} (${message.sourceId()}:${message.lineNumber()})")
+                return true
+            }
+        }
         webView.addJavascriptInterface(NokcamJsBridge(), "NokcamBridge")
 
         val root = FrameLayout(this)
@@ -322,6 +335,93 @@ class MainActivity : FragmentActivity() {
 
         @JavascriptInterface
         fun setMaskedCells(maskCsv: String): String = NativeBridge.setMaskedCells(maskCsv)
+
+        @JavascriptInterface
+        fun updateSettings(json: String): String = NativeBridge.updateSettingsJson(json)
+
+        @JavascriptInterface
+        fun getStorageInfo(): String {
+            val base = try {
+                org.json.JSONObject(NativeBridge.storageInfoJson())
+            } catch (e: Exception) {
+                org.json.JSONObject()
+            }
+            val stat = android.os.StatFs(filesDir.absolutePath)
+            base.put("free_bytes", stat.availableBlocksLong * stat.blockSizeLong)
+            return base.toString()
+        }
+
+        @JavascriptInterface
+        fun getSnapshotThumb(path: String): String {
+            return try {
+                val file = File(path).canonicalFile
+                val allowed = File(filesDir, "events").canonicalFile
+                if (!file.path.startsWith(allowed.path) || !file.isFile) return ""
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+                var sample = 1
+                while (opts.outWidth / (sample * 2) >= 320) sample *= 2
+                val bmp = android.graphics.BitmapFactory.decodeFile(
+                    file.absolutePath,
+                    android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+                ) ?: return ""
+                val out = java.io.ByteArrayOutputStream()
+                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 75, out)
+                bmp.recycle()
+                "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+            } catch (e: Exception) {
+                Log.w("nokcam", "Не удалось создать миниатюру снимка", e)
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun shareMedia(path: String) {
+            runOnUiThread {
+                try {
+                    val file = File(path).canonicalFile
+                    if (!file.path.startsWith(File(filesDir, "events").canonicalFile.path) || !file.isFile) return@runOnUiThread
+                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                        this@MainActivity, "$packageName.files", file,
+                    )
+                    val mime = if (file.extension.equals("mp4", true)) "video/mp4" else "image/jpeg"
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = mime
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(intent, "Поделиться"))
+                } catch (e: Exception) {
+                    Log.e("nokcam", "Не удалось поделиться файлом", e)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun runHealthCheck(): String {
+            val links = org.json.JSONArray()
+            val camOk = GuardEngine.hasCameraPermission()
+            val frames = try { org.json.JSONObject(NativeBridge.statusJson()).optLong("frames_processed", 0) } catch (e: Exception) { 0L }
+            links.put(org.json.JSONObject().put("kind", "Камера").put("ok", camOk && frames > 0)
+                .put("code", if (!camOk) "PERM-01" else if (frames == 0L) "CAM-02" else "")
+                .put("detail", if (camOk && frames > 0) "Кадры идут ($frames)" else "Камера не даёт кадры"))
+            val stat = android.os.StatFs(filesDir.absolutePath)
+            val freeMb = stat.availableBlocksLong * stat.blockSizeLong / (1024 * 1024)
+            links.put(org.json.JSONObject().put("kind", "Память").put("ok", freeMb > 64)
+                .put("code", if (freeMb > 64) "" else "MEM-01").put("detail", "Свободно $freeMb МБ"))
+            val dbm = wifiDbm()
+            val netOk = dbm > -90
+            val signalWord = if (dbm >= -60) "отлично" else if (dbm >= -70) "хорошо" else if (dbm >= -80) "слабо" else "плохо"
+            links.put(org.json.JSONObject().put("kind", "Сеть").put("ok", netOk)
+                .put("code", if (netOk) "" else "NET-01").put("detail", "Wi-Fi: $signalWord ($dbm дБм)"))
+            val hasToken = secretStore.hasToken()
+            links.put(org.json.JSONObject().put("kind", "Telegram").put("ok", hasToken)
+                .put("code", if (hasToken) "" else "TG-01")
+                .put("detail", if (hasToken) "Бот подключён, тревоги уходят" else "Тревоги в Telegram не приходят — только локальная запись"))
+            links.put(org.json.JSONObject().put("kind", "Удалённый доступ").put("ok", true).put("idle", true)
+                .put("code", "").put("detail", "Готов — поднимается по запросу «Вживую»"))
+            return org.json.JSONObject().put("ok", true).put("links", links).toString()
+        }
 
         @JavascriptInterface
         fun testSirenQuiet() {
