@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::adaptive::{AdaptiveProfile, TuningResult};
 use crate::journal::{EventJournal, JournalEntry};
-use crate::motion::{MotionGrid, CELL_COUNT};
+use crate::motion::{CELL_COUNT, MotionGrid};
 use crate::security::{LockoutDecision, RateLimiter};
 use crate::settings::{DeviceSettings, SettingsStore};
 use crate::storage::{CleanupReport, EventStorage, StorageQuota};
@@ -188,9 +188,9 @@ impl CoreRuntime {
 
     fn sync_detector_config(&mut self, hour: u8, now_ms: i64) {
         let mut cfg = self.settings.motion_config();
-        cfg.min_changed_ratio =
-            self.adaptive
-                .effective_ratio(hour, now_ms, cfg.min_changed_ratio);
+        cfg.min_changed_ratio = self
+            .adaptive
+            .effective_ratio(hour, now_ms, cfg.min_changed_ratio);
         self.grid.set_config(cfg);
     }
 
@@ -319,7 +319,11 @@ impl CoreRuntime {
         Ok(())
     }
 
-    pub fn mark_false_alarm(&mut self, alert_id: &str, now_ms: i64) -> Result<TuningResult, String> {
+    pub fn mark_false_alarm(
+        &mut self,
+        alert_id: &str,
+        now_ms: i64,
+    ) -> Result<TuningResult, String> {
         let alert = self
             .alerts
             .iter_mut()
@@ -333,9 +337,7 @@ impl CoreRuntime {
         let hour = alert.hour;
         let base = alert.base_ratio;
         let cells = alert.changed_cells;
-        let result = self
-            .adaptive
-            .mark_false_alarm(hour, base, cells, now_ms);
+        let result = self.adaptive.mark_false_alarm(hour, base, cells, now_ms);
         if !self.pending_telegram_edits.contains(&alert_id.to_string()) {
             self.pending_telegram_edits.push(alert_id.to_string());
         }
@@ -443,7 +445,9 @@ impl CoreRuntime {
     ) -> Result<(Vec<crate::settings::RestartReason>, bool), String> {
         let masked = next.masked_count();
         if masked == CELL_COUNT {
-            return Err("Нельзя закрыть все 144 клетки — камера перестанет видеть движение".to_string());
+            return Err(
+                "Нельзя закрыть все 144 клетки — камера перестанет видеть движение".to_string(),
+            );
         }
         let reasons = self.settings.restart_reasons(&next);
         let warn = (masked as f32 / CELL_COUNT as f32) >= WARN_MASKED_RATIO;

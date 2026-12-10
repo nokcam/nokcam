@@ -98,9 +98,13 @@ impl WifiQuality {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MotionTestState {
     Waiting,
-    MotionSeen { elapsed_ms: i64 },
+    MotionSeen {
+        elapsed_ms: i64,
+    },
     JitterWarning,
-    Passed { delivery_ms: Option<i64> },
+    Passed {
+        delivery_ms: Option<i64>,
+    },
     /// Владелец посмотрел превью на месте и пошёл дальше без похода перед камерой.
     Skipped,
     FailedTimeout,

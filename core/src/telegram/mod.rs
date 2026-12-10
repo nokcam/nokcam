@@ -92,7 +92,9 @@ impl HttpTransport {
     /// Получить пачку обновлений `getUpdates` (короткий опрос из фоновой службы).
     pub fn get_updates(&self, offset: i64) -> Result<Vec<Update>, TelegramError> {
         let value = self.call("getUpdates", &json!({"offset": offset, "timeout": 0}))?;
-        let arr = value.as_array().ok_or_else(|| TelegramError::Protocol("updates not array".into()))?;
+        let arr = value
+            .as_array()
+            .ok_or_else(|| TelegramError::Protocol("updates not array".into()))?;
         Ok(arr
             .iter()
             .filter_map(|v| serde_json::from_value(v.clone()).ok())
@@ -126,7 +128,10 @@ impl Transport for HttpTransport {
         let mut response = self
             .agent
             .post(&url)
-            .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
+            .header(
+                "Content-Type",
+                &format!("multipart/form-data; boundary={boundary}"),
+            )
             .send(body.as_slice())
             .map_err(map_http_error)?;
         parse_api_response(&mut response)
@@ -158,7 +163,9 @@ fn map_http_error(e: ureq::Error) -> TelegramError {
     }
 }
 
-fn parse_api_response(response: &mut ureq::http::Response<ureq::Body>) -> Result<Value, TelegramError> {
+fn parse_api_response(
+    response: &mut ureq::http::Response<ureq::Body>,
+) -> Result<Value, TelegramError> {
     let text = response
         .body_mut()
         .read_to_string()

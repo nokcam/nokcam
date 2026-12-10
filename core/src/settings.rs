@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::motion::{MotionConfig, CELL_COUNT};
+use crate::motion::{CELL_COUNT, MotionConfig};
 use crate::night::{NightConfig, NightSchedule};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,7 +194,10 @@ mod tests {
         next.rotation_deg = 90;
         assert_eq!(
             next.restart_reasons(&base),
-            vec![RestartReason::RotationChanged, RestartReason::RecordAudioChanged]
+            vec![
+                RestartReason::RotationChanged,
+                RestartReason::RecordAudioChanged
+            ]
         );
 
         store.save(&next).unwrap();
