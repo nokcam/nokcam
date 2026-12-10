@@ -4,6 +4,7 @@
 mod android_jni;
 pub mod motion;
 pub mod platform;
+pub mod telegram;
 
 /// Версия ядра, совпадает с версией пакета в Cargo.toml.
 pub const fn version() -> &'static str {
