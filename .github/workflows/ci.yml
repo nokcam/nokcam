@@ -26,7 +26,8 @@ jobs:
       - name: Boundary guard (core must not depend on OS APIs outside android_jni.rs)
         shell: bash
         run: |
-          if grep -rnE "android|jni|windows_sys|std::os::(unix|windows)" core/src --exclude=android_jni.rs; then
+          if grep -rnE "android|jni|windows_sys|std::os::(unix|windows)" core/src --exclude=android_jni.rs \
+            | grep -vE '^core/src/lib.rs:[0-9]+:(#\[cfg\(target_os = "android"\)\]|mod android_jni;)$'; then
             echo "::error::Platform-specific dependency found in core/ outside android_jni.rs"
             exit 1
           fi
