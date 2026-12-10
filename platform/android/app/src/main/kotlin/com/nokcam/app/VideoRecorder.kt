@@ -47,7 +47,7 @@ class VideoRecorder(
         preview: Preview,
         imageCapture: ImageCapture,
         analysis: ImageAnalysis,
-    ): VideoCapture<Recorder> {
+    ): androidx.camera.core.Camera {
         val recorder = Recorder.Builder()
             .setQualitySelector(
                 QualitySelector.fromOrderedList(
@@ -65,8 +65,8 @@ class VideoRecorder(
             .apply { viewPort?.let { setViewPort(it) } }
             .build()
         provider.unbindAll()
-        provider.bindToLifecycle(lifecycleOwner, cameraSelector, group)
-        return videoCapture
+        val camera = provider.bindToLifecycle(lifecycleOwner, cameraSelector, group)
+        return camera
     }
 
     fun startEventRecording(

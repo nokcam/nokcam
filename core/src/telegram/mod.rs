@@ -66,6 +66,14 @@ pub trait Transport: Send + Sync {
     }
 }
 
+/// Параметры файла для multipart-загрузки в Bot API.
+struct UploadFile<'a> {
+    field_name: &'a str,
+    file_name: &'a str,
+    mime: &'a str,
+    bytes: &'a [u8],
+}
+
 /// Боевой HTTP-транспорт поверх `ureq` + `rustls` (без OpenSSL, подходит для Android 7).
 pub struct HttpTransport {
     agent: ureq::Agent,
@@ -89,6 +97,73 @@ impl HttpTransport {
         }
     }
 
+    fn send_file(
+        &self,
+        method: &str,
+        upload: UploadFile<'_>,
+        chat_id: i64,
+        caption: &str,
+        reply_markup: Option<&Value>,
+    ) -> Result<Value, TelegramError> {
+        let boundary = format!("nokcam-{:x}", chat_id.unsigned_abs());
+        let mut body = Vec::with_capacity(upload.bytes.len() + 1024);
+        let mut add_field = |name: &str, value: &str| {
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+                )
+                .as_bytes(),
+            );
+        };
+        add_field("chat_id", &chat_id.to_string());
+        add_field("caption", caption);
+        if let Some(markup) = reply_markup {
+            add_field("reply_markup", &markup.to_string());
+        }
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+                upload.field_name, upload.file_name, upload.mime
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(upload.bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let url = format!("{}/bot{}/{}", self.api_root, self.token, method);
+        let mut response = self
+            .agent
+            .post(&url)
+            .header(
+                "Content-Type",
+                &format!("multipart/form-data; boundary={boundary}"),
+            )
+            .send(body.as_slice())
+            .map_err(map_http_error)?;
+        parse_api_response(&mut response)
+    }
+
+    /// Отправка видеоролика с подписью (ТЗ, п. 5.5 «Прислать ролик»).
+    pub fn send_video(
+        &self,
+        chat_id: i64,
+        caption: &str,
+        mp4: &[u8],
+    ) -> Result<Value, TelegramError> {
+        self.send_file(
+            "sendVideo",
+            UploadFile {
+                field_name: "video",
+                file_name: "event.mp4",
+                mime: "video/mp4",
+                bytes: mp4,
+            },
+            chat_id,
+            caption,
+            None,
+        )
+    }
+
     /// Получить пачку обновлений `getUpdates` (короткий опрос из фоновой службы).
     pub fn get_updates(&self, offset: i64) -> Result<Vec<Update>, TelegramError> {
         let value = self.call("getUpdates", &json!({"offset": offset, "timeout": 0}))?;
@@ -110,31 +185,18 @@ impl Transport for HttpTransport {
         jpeg: &[u8],
         reply_markup: &Value,
     ) -> Result<Value, TelegramError> {
-        let boundary = format!("nokcam-{:x}", chat_id.unsigned_abs());
-        let mut body = Vec::with_capacity(jpeg.len() + 1024);
-        let mut add_field = |name: &str, value: &str| {
-            body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
-        };
-        add_field("chat_id", &chat_id.to_string());
-        add_field("caption", caption);
-        add_field("reply_markup", &reply_markup.to_string());
-        body.extend_from_slice(
-            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"event.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes(),
-        );
-        body.extend_from_slice(jpeg);
-        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-
-        let url = format!("{}/bot{}/sendPhoto", self.api_root, self.token);
-        let mut response = self
-            .agent
-            .post(&url)
-            .header(
-                "Content-Type",
-                &format!("multipart/form-data; boundary={boundary}"),
-            )
-            .send(body.as_slice())
-            .map_err(map_http_error)?;
-        parse_api_response(&mut response)
+        self.send_file(
+            "sendPhoto",
+            UploadFile {
+                field_name: "photo",
+                file_name: "event.jpg",
+                mime: "image/jpeg",
+                bytes: jpeg,
+            },
+            chat_id,
+            caption,
+            Some(reply_markup),
+        )
     }
 
     fn call(&self, method: &str, payload: &Value) -> Result<Value, TelegramError> {
@@ -209,6 +271,14 @@ pub enum BotAction {
     StartEmergencyRecording {
         alert_id: String,
     },
+    SendClip {
+        chat_id: i64,
+        alert_id: String,
+    },
+    OpenLive {
+        chat_id: i64,
+        alert_id: String,
+    },
 }
 
 /// Настройки движка Telegram.
@@ -261,6 +331,10 @@ impl<T: Transport> BotEngine<T> {
 
     pub fn people(&self) -> &[Person] {
         &self.people
+    }
+
+    pub fn transport(&self) -> &T {
+        &self.transport
     }
 
     pub fn alerts(&self) -> &[AlertEvent] {
@@ -473,11 +547,19 @@ impl<T: Transport> BotEngine<T> {
                     callback_id: cb.id.clone(),
                     text: "Готовлю ролик события…".to_string(),
                 });
+                actions.push(BotAction::SendClip {
+                    chat_id: person_chat_id,
+                    alert_id: alert_id.to_string(),
+                });
             }
             CALLBACK_LIVE if role != Role::NotifyOnly => {
                 actions.push(BotAction::AnswerCallback {
                     callback_id: cb.id.clone(),
                     text: "Открываю просмотр…".to_string(),
+                });
+                actions.push(BotAction::OpenLive {
+                    chat_id: person_chat_id,
+                    alert_id: alert_id.to_string(),
                 });
             }
             _ => {}

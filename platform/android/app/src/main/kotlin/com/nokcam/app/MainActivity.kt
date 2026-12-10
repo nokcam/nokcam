@@ -47,6 +47,41 @@ class MainActivity : FragmentActivity() {
         notifyReliabilityState()
     }
 
+    private val micPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) Log.w("nokcam", "Разрешение на микрофон отклонено")
+        webView.evaluateJavascript("window.onMicPermission && window.onMicPermission($granted)", null)
+    }
+
+    private val exportSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val json = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONObject("settings")?.toString(2) ?: "{}"
+                contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                Log.i("nokcam", "Настройки экспортированы без секретов")
+            } catch (e: Exception) {
+                Log.e("nokcam", "Ошибка экспорта настроек", e)
+            }
+        }
+    }
+
+    private val importSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: return@registerForActivityResult
+                val res = NativeBridge.updateSettingsJson(raw)
+                Log.i("nokcam", "Импорт настроек: $res")
+            } catch (e: Exception) {
+                Log.e("nokcam", "Ошибка импорта настроек", e)
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -335,6 +370,85 @@ class MainActivity : FragmentActivity() {
 
         @JavascriptInterface
         fun setMaskedCells(maskCsv: String): String = NativeBridge.setMaskedCells(maskCsv)
+
+        @JavascriptInterface
+        fun getCameraList(): String {
+            val arr = org.json.JSONArray()
+            for (c in GuardEngine.listCameras()) {
+                val label = when (c.facing) {
+                    androidx.camera.core.CameraSelector.LENS_FACING_FRONT -> "Фронтальная"
+                    androidx.camera.core.CameraSelector.LENS_FACING_BACK -> "Задняя"
+                    else -> "Внешняя"
+                }
+                arr.put(org.json.JSONObject().put("id", c.id).put("label", label).put("hasFlash", c.hasFlash))
+            }
+            return arr.toString()
+        }
+
+        @JavascriptInterface
+        fun switchCamera(cameraId: String): Boolean {
+            val state = try { org.json.JSONObject(NativeBridge.homeStateJson()) } catch (e: Exception) { null }
+            val current = state?.optJSONObject("settings")?.optString("camera_id")
+            if (cameraId == current || (cameraId.isEmpty() && current.isNullOrEmpty())) return true
+            if (cameraId.isNotEmpty() && state?.optJSONObject("settings")?.optInt("masked_count") != 0) {
+                Log.i("nokcam", "При смене камеры маски зон сбрасываются")
+            }
+            return try {
+                NativeBridge.updateSettingsJson(
+                    org.json.JSONObject()
+                        .put("camera_id", if (cameraId.isEmpty()) org.json.JSONObject.NULL else cameraId)
+                        .put("masked_cells", org.json.JSONArray(listOf(0, 0, 0)))
+                        .toString()
+                )
+                GuardEngine.switchCamera(if (cameraId.isEmpty()) null else cameraId)
+                true
+            } catch (e: Exception) {
+                Log.e("nokcam", "Не удалось переключить камеру", e)
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun setTorch(enabled: Boolean) {
+            runOnUiThread { GuardEngine.setTorch(enabled) }
+        }
+
+        @JavascriptInterface
+        fun requestMicrophonePermission() {
+            runOnUiThread {
+                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun hasMicrophonePermission(): Boolean =
+            ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+        @JavascriptInterface
+        fun takeManualSnapshot(): String {
+            var savedPath = ""
+            val latch = java.util.concurrent.CountDownLatch(1)
+            runOnUiThread {
+                GuardEngine.takeManualSnapshot { file ->
+                    savedPath = file.absolutePath
+                    latch.countDown()
+                }
+            }
+            latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+            return savedPath
+        }
+
+        @JavascriptInterface
+        fun exportSettings() {
+            runOnUiThread { exportSettingsLauncher.launch("nokcam_settings.json") }
+        }
+
+        @JavascriptInterface
+        fun importSettings() {
+            runOnUiThread { importSettingsLauncher.launch(arrayOf("application/json", "text/plain")) }
+        }
 
         @JavascriptInterface
         fun updateSettings(json: String): String = NativeBridge.updateSettingsJson(json)

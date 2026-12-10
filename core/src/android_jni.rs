@@ -82,6 +82,7 @@ struct HomeStateJson<'a> {
     place_name: &'a str,
     sensitivity: u8,
     masked_count: usize,
+    has_flash: bool,
     active_alerts: Vec<AlertJson<'a>>,
     recent_events: Vec<AlertJson<'a>>,
     last_event: Option<AlertJson<'a>>,
@@ -126,6 +127,11 @@ fn runtime() -> &'static OnceLock<Mutex<CoreRuntime>> {
     &RUNTIME
 }
 
+fn has_flash() -> &'static std::sync::atomic::AtomicBool {
+    static FLASH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    &FLASH
+}
+
 fn to_jstring(env: JNIEnv, value: String) -> jstring {
     match env.new_string(value) {
         Ok(s) => s.into_raw(),
@@ -146,7 +152,9 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_initRuntime(
     mut env: JNIEnv,
     _class: JClass,
     root_path: JString,
+    device_has_flash: jboolean,
 ) -> jboolean {
+    has_flash().store(device_has_flash != 0, std::sync::atomic::Ordering::Relaxed);
     let Ok(path) = env.get_string(&root_path) else {
         return 0;
     };
@@ -201,6 +209,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_homeStateJson(
         place_name: &rt.settings.place_name,
         sensitivity: rt.settings.sensitivity,
         masked_count: rt.settings.masked_count(),
+        has_flash: has_flash().load(std::sync::atomic::Ordering::Relaxed),
         active_alerts: active,
         recent_events: recent,
         last_event: last,
@@ -613,7 +622,82 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                             let _ = rt.mark_false_alarm(&alert_id, now_ms());
                         }
                     }
-                    _ => {}
+                    crate::telegram::BotAction::SendPhoto { .. } => {
+                        // Фото уже отправлено внутри send_alert; ветка нужна для исчерпывающего match.
+                    }
+                    crate::telegram::BotAction::AnswerCallback { callback_id, text } => {
+                        let _ = bot.transport().call(
+                            "answerCallbackQuery",
+                            &serde_json::json!({"callback_query_id": callback_id, "text": text}),
+                        );
+                    }
+                    crate::telegram::BotAction::SendMessage { chat_id, text, .. } => {
+                        let _ = bot.transport().call(
+                            "sendMessage",
+                            &serde_json::json!({"chat_id": chat_id, "text": text}),
+                        );
+                    }
+                    crate::telegram::BotAction::SendClip { chat_id, alert_id } => {
+                        let videos = rt
+                            .alerts
+                            .iter()
+                            .find(|a| a.id == alert_id)
+                            .map(|a| a.videos.clone())
+                            .unwrap_or_default();
+                        let mut sent_any = false;
+                        for (idx, path) in videos.iter().enumerate() {
+                            if let Ok(bytes) = std::fs::read(path) {
+                                let caption = format!(
+                                    "Ролик события · часть {} из {}",
+                                    idx + 1,
+                                    videos.len()
+                                );
+                                if bot
+                                    .transport()
+                                    .send_video(chat_id, &caption, &bytes)
+                                    .is_ok()
+                                {
+                                    sent_any = true;
+                                }
+                            }
+                        }
+                        if !sent_any {
+                            let _ = bot.transport().call(
+                                "sendMessage",
+                                &serde_json::json!({"chat_id": chat_id, "text": "Ролик ещё дописывается, удалён по кругу или не сохранился. Снимок события доступен в журнале."}),
+                            );
+                        }
+                    }
+                    crate::telegram::BotAction::OpenLive { chat_id, alert_id } => {
+                        // Живой туннель не поднят — честно откатываемся на последний ролик/снимок без тупика (ТЗ, п. 5.5).
+                        let fallback =
+                            rt.alerts.iter().find(|a| a.id == alert_id).and_then(|a| {
+                                a.snapshot.clone().or_else(|| a.videos.last().cloned())
+                            });
+                        if let Some(path) = fallback {
+                            if let Ok(bytes) = std::fs::read(&path) {
+                                if path.ends_with(".mp4") {
+                                    let _ = bot.transport().send_video(
+                                        chat_id,
+                                        "Живой просмотр недоступен — последний ролик с камеры:",
+                                        &bytes,
+                                    );
+                                } else {
+                                    let _ = bot.transport().send_photo(
+                                        chat_id,
+                                        "Живой просмотр недоступен — последний снимок с камеры:",
+                                        &bytes,
+                                        &serde_json::json!({"inline_keyboard": []}),
+                                    );
+                                }
+                            }
+                        } else {
+                            let _ = bot.transport().call(
+                                "sendMessage",
+                                &serde_json::json!({"chat_id": chat_id, "text": "Живой туннель пока не поднят, а свежих записей ещё нет. Локальная запись продолжает работать."}),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -687,6 +771,9 @@ fn json_patch_settings(
     set_field!("night_schedule", night_schedule);
     set_field!("night_config", night_config);
     set_field!("night_hearing", night_hearing);
+    set_field!("flash_in_dark", flash_in_dark);
+    set_field!("camera_id", camera_id);
+    set_field!("masked_cells", masked_cells);
     set_field!("record_audio", record_audio);
     set_field!("siren_default_secs", siren_default_secs);
     set_field!("siren_auto", siren_auto);
@@ -696,6 +783,25 @@ fn json_patch_settings(
     set_field!("language", language);
     set_field!("heartbeat_enabled", heartbeat_enabled);
     Ok(())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_processSoundLevel(
+    _env: JNIEnv,
+    _class: JClass,
+    level_db: jni::sys::jfloat,
+    local_hour: jint,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let hour = local_hour.clamp(0, 23) as u8;
+    if rt.process_sound_level(level_db, hour, now_ms()) {
+        1
+    } else {
+        0
+    }
 }
 
 #[unsafe(no_mangle)]

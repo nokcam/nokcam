@@ -31,6 +31,9 @@ pub struct DeviceSettings {
     pub night_schedule: NightSchedule,
     pub night_config: NightConfig,
     pub night_hearing: bool,
+    /// Подсвечивать тревогу в темноте фонариком.
+    #[serde(default)]
+    pub flash_in_dark: bool,
     pub record_audio: bool,
     pub siren_default_secs: u32,
     pub siren_auto: bool,
@@ -59,6 +62,7 @@ impl Default for DeviceSettings {
             },
             night_config: NightConfig::default(),
             night_hearing: false,
+            flash_in_dark: false,
             record_audio: false,
             siren_default_secs: 30,
             siren_auto: false,

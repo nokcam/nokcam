@@ -334,7 +334,11 @@
 
     return '<h1 style="margin:0 0 10px">' + t("nav_home") + "</h1>" + noTgWarn + hero +
       '<div class="card">' + gridHtml() +
-      '<div class="row" style="padding-bottom:0"><span class="label">' + esc(place) + '</span><span class="value" id="wifiVal">' + esc(state.wifiText || "") + "</span></div></div>" +
+      '<div class="row" style="padding-bottom:0"><span class="label">' + esc(place) + '</span><span class="value" id="wifiVal">' + esc(state.wifiText || "") + "</span></div>" +
+      '<div style="display:flex;gap:8px;margin-top:10px">' +
+        '<button class="btn sm secondary" onclick="NokcamUI.takeSnapshot()">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + "</button>" +
+        (core.has_flash ? '<button class="btn sm ' + (state.torchOn ? "tonal" : "secondary") + '" onclick="NokcamUI.toggleTorch()">' + (state.torchOn ? (lang === "ru" ? "Фонарик вкл" : "Torch on") : (lang === "ru" ? "Фонарик" : "Torch")) + "</button>" : "") +
+      "</div></div>" +
       alertActions +
       (!hasAlert ? '<div style="display:flex;gap:8px;margin-bottom:12px">' +
         '<button class="btn secondary" style="margin:0" onclick="NokcamUI.openSirenSheet()">' + ic("alert", true) + t("siren") + "</button>" +
@@ -402,6 +406,7 @@
     var quota = store.quota_mb || st.quota_mb || 512;
 
     return '<h1 style="margin:0 0 10px">' + t("nav_settings") + '</h1><div class="card"><h2>' + (lang === "ru" ? "Место и детектор" : "Place & detector") + '</h2>' +
+      cameraRowHtml(st.camera_id) +
       '<div class="row"><div><span class="label">' + (lang === "ru" ? "Название места" : "Place name") + '</span><span class="sub">' + esc(core.place_name || state.place) + '</span></div>' +
         '<button class="btn sm secondary" onclick="NokcamUI.editPlaceName()">' + (lang === "ru" ? "Изменить" : "Edit") + "</button></div>" +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Чувствительность" : "Sensitivity") + '</span><span class="value">' + sens + '%</span></div>' +
@@ -417,7 +422,9 @@
         '<input type="time" style="width:96px;margin:0" value="' + hm(night.start_min) + '" onchange="NokcamUI.setNightTime(\'start\',this.value)">' +
         '<span>—</span><input type="time" style="width:96px;margin:0" value="' + hm(night.end_min) + '" onchange="NokcamUI.setNightTime(\'end\',this.value)"></div></div>' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Ночной слух" : "Night hearing") + '<span class="sub">' + (lang === "ru" ? "Реагировать на резкий звук, не сохраняя аудио" : "React to sharp sounds without saving audio") + '</span></span>' +
-        toggleHtml(!!st.night_hearing, "NokcamUI.toggleSetting(\'night_hearing\')") + "</div></div>" +
+        toggleHtml(!!st.night_hearing, "NokcamUI.toggleSetting(\'night_hearing\')") + "</div>" +
+      (core.has_flash ? '<div class="row"><span class="label">' + (lang === "ru" ? "Подсвечивать в темноте" : "Flash in the dark") + '<span class="sub">' + (lang === "ru" ? "Вспышка при тревоге или шорохе ночью" : "Torch on alert or night sound") + '</span></span>' + toggleHtml(!!st.flash_in_dark, "NokcamUI.toggleSetting(\'flash_in_dark\')") + "</div>" +
+        '<div class="row"><span class="label">' + (lang === "ru" ? "Свечение фонарика" : "Torch duration") + '</span><div style="display:flex;gap:6px;align-items:center"><input type="number" min="2" max="30" style="width:72px;margin:0" value="' + Math.round(((st.night_config && st.night_config.torch_duration_ms) || 7000) / 1000) + '" onchange="NokcamUI.setNightParam(\'torch_duration_ms\',this.value)"><span class="muted">' + (lang === "ru" ? "с" : "s") + '</span></div></div>' : "") + "</div>" +
 
       '<div class="card"><h2>' + (lang === "ru" ? "Звук и сирена" : "Sound & siren") + '</h2>' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Звук в записях" : "Record audio") + '<span class="sub">' + (lang === "ru" ? "В ряде стран требует предупреждения людей" : "May require notifying people by law") + '</span></span>' +
@@ -441,8 +448,22 @@
           '<div class="row"><span class="label">' + (lang === "ru" ? "Тема оформления" : "Theme") + '</span><div class="chips" style="margin:0">' +
             [["auto", "Auto"], ["light", "☀"], ["dark", "◐"]].map(function (th) { return '<button class="chip ' + (state.theme === th[0] ? "active" : "") + '" onclick="NokcamUI.setTheme(\'' + th[0] + '\')">' + th[1] + "</button>"; }).join("") + "</div></div>" +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Режим «Незаметно»" : "Stealth mode") + '</span>' + toggleHtml(!!st.stealth_mode, "NokcamUI.toggleStealth()") + "</div>" +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Перенос настроек" : "Transfer settings") + '</span><div style="display:flex;gap:6px"><button class="btn sm secondary" onclick="NokcamUI.exportSettings()">' + (lang === "ru" ? "Выгрузить" : "Export") + '</button><button class="btn sm secondary" onclick="NokcamUI.importSettings()">' + (lang === "ru" ? "Загрузить" : "Import") + "</button></div></div>" +
           '<p class="muted">nokcam 0.1.0 · AGPL-3.0 · github.com/nokcam/nokcam</p>') +
       "</div>";
+  }
+
+  function cameraRowHtml(currentId) {
+    if (!bridge || !bridge.getCameraList) return "";
+    try {
+      var cams = JSON.parse(bridge.getCameraList());
+      if (!cams || cams.length <= 1) return "";
+      var opts = cams.map(function (c) {
+        var sel = (c.id === currentId) || (!currentId && c.label === "Задняя");
+        return '<option value="' + esc(c.id) + '"' + (sel ? " selected" : "") + '>' + esc(c.label) + "</option>";
+      }).join("");
+      return '<div class="row"><span class="label">' + (lang === "ru" ? "Камера" : "Camera") + '</span><select onchange="NokcamUI.switchCamera(this.value)" style="padding:8px;border-radius:8px;background:var(--surface-low);color:var(--on-surface);border:1px solid var(--outline-variant)">' + opts + "</select></div>";
+    } catch (e) { return ""; }
   }
 
   function accItem(id, title, body) {
@@ -753,10 +774,43 @@
     },
     toggleSetting: function (key) {
       var cur = state.core && state.core.settings ? state.core.settings[key] : false;
+      if (!cur && (key === "night_hearing" || key === "record_audio") && bridge && bridge.requestMicrophonePermission && !bridge.hasMicrophonePermission()) {
+        bridge.requestMicrophonePermission();
+      }
       var patch = {}; patch[key] = !cur;
       if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify(patch));
       setTimeout(render, 120);
     },
+    switchCamera: function (id) {
+      if (!confirm(lang === "ru" ? "Камера перезапустится на 2–3 секунды, а разметка зон сбросится. Продолжить?" : "The camera will restart for 2–3 seconds and zone masks will reset. Continue?")) { render(); return; }
+      if (bridge && bridge.switchCamera) bridge.switchCamera(id);
+      state.torchOn = false;
+      setTimeout(render, 300);
+    },
+    toggleTorch: function () {
+      state.torchOn = !state.torchOn;
+      if (bridge && bridge.setTorch) bridge.setTorch(state.torchOn);
+      render();
+    },
+    takeSnapshot: function () {
+      var path = bridge && bridge.takeManualSnapshot ? bridge.takeManualSnapshot() : "";
+      if (path) {
+        openSheet('<h2>' + (lang === "ru" ? "Снимок сохранён" : "Snapshot saved") + '</h2><p class="muted">' + esc(path.split("/").pop()) + '</p>' +
+          '<button class="btn" onclick="NokcamUI.shareMedia(\'' + esc(path) + '\')">' + ic("share", true) + t("share") + '</button><button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + "</button>");
+      } else {
+        toast(lang === "ru" ? "Камера ещё не готова к снимку" : "Camera is not ready yet");
+      }
+    },
+    setNightParam: function (key, val) {
+      var nc = (state.core && state.core.settings && state.core.settings.night_config) || {};
+      var patch = {};
+      patch[key] = Math.max(1000, Number(val) * 1000);
+      for (var k in nc) if (!(k in patch)) patch[k] = nc[k];
+      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ night_config: patch }));
+      toast(t("save"));
+    },
+    exportSettings: function () { if (bridge && bridge.exportSettings) bridge.exportSettings(); },
+    importSettings: function () { if (bridge && bridge.importSettings) bridge.importSettings(); },
     toggleRecordAudio: function () {
       var cur = !!(state.core && state.core.settings && state.core.settings.record_audio);
       if (!cur && !confirm(lang === "ru" ? "Запись звука в ряде стран и штатов без предупреждения людей может быть незаконна. Включить микрофон для записи?" : "Recording audio without consent may be illegal in your region. Enable microphone recording?")) return;

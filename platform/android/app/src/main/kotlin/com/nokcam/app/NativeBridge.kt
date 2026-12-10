@@ -10,7 +10,7 @@ object NativeBridge {
     external fun abiVersion(): Int
 
     @JvmStatic
-    external fun initRuntime(rootPath: String): Boolean
+    external fun initRuntime(rootPath: String, hasFlash: Boolean): Boolean
 
     @JvmStatic
     external fun homeStateJson(): String
@@ -68,6 +68,9 @@ object NativeBridge {
 
     @JvmStatic
     external fun storageInfoJson(): String
+
+    @JvmStatic
+    external fun processSoundLevel(levelDb: Float, localHour: Int): Boolean
 
     @JvmStatic
     external fun statusJson(): String

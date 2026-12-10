@@ -30,6 +30,14 @@ object GuardEngine {
     private var webView: WebView? = null
     private var started = false
     private var pendingTelegramAlert: Pair<String, File>? = null
+    private val soundMonitor = SoundLevelMonitor { db, hour ->
+        val spike = NativeBridge.processSoundLevel(db, hour)
+        if (spike) {
+            // Шорох ночью: подсвечиваем сцену фонариком на 7 с, чтобы детектор увидел движение.
+            setTorch(true, 7_000L)
+        }
+    }
+    private var cameraRunning = false
 
     private val loop = object : Runnable {
         override fun run() {
@@ -47,7 +55,16 @@ object GuardEngine {
         if (started) return
         val app = context.applicationContext
         appContext = app
-        NativeBridge.initRuntime(File(app.filesDir, "events").absolutePath)
+        val hasCamPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+            app, android.Manifest.permission.CAMERA,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val cameras = if (hasCamPerm) {
+            try {
+                androidx.camera.lifecycle.ProcessCameraProvider.getInstance(app).get().availableCameraInfos
+            } catch (e: Exception) { emptyList() }
+        } else emptyList()
+        val flash = cameras.any { it.hasFlashUnit() }
+        NativeBridge.initRuntime(File(app.filesDir, "events").absolutePath, flash)
 
         val owner = ServiceLifecycleOwner().also { it.start() }
         serviceOwner = owner
@@ -98,11 +115,33 @@ object GuardEngine {
         initRequired()
         previewView?.visibility = android.view.View.VISIBLE
         cameraController?.start()
+        cameraRunning = true
     }
 
     fun stopCamera() {
         previewView?.visibility = android.view.View.GONE
         cameraController?.stop()
+        cameraRunning = false
+    }
+
+    fun takeManualSnapshot(onSaved: (File) -> Unit) {
+        cameraController?.takeManualSnapshot(onSaved)
+    }
+
+    fun listCameras(): List<CameraController.CameraOption> {
+        initRequired()
+        return cameraController?.listCameras() ?: emptyList()
+    }
+
+    fun setTorch(enabled: Boolean, durationMs: Long = 0L) {
+        cameraController?.setTorch(enabled, durationMs)
+    }
+
+    fun switchCamera(cameraId: String?) {
+        cameraController?.selectedCameraId = cameraId
+        cameraController?.stop()
+        // Сбрасываем фон и маски при смене камеры через перезапуск захвата.
+        cameraController?.start()
     }
 
     fun hasCameraPermission(): Boolean {
@@ -135,8 +174,29 @@ object GuardEngine {
 
     private fun tickCoreAndTelegram() {
         val ctx = appContext ?: return
-        // Досчёт отсчёта 60 с в ядре по абсолютному времени.
-        NativeBridge.homeStateJson()
+        // Досчёт отсчёта 60 с в ядре по абсолютному времени + синхронизация настроек в прослойку.
+        try {
+            val state = org.json.JSONObject(NativeBridge.homeStateJson())
+            val settings = state.optJSONObject("settings")
+            val guardMode = state.optString("guard", "off")
+            if (settings != null) {
+                cameraController?.recordAudioEnabled = settings.optBoolean("record_audio", false)
+                cameraController?.flashInDark = settings.optBoolean("flash_in_dark", false)
+                cameraController?.torchDurationMs = settings.optJSONObject("night_config")?.optLong("torch_duration_ms", 7_000L) ?: 7_000L
+            }
+            // Автовозобновление камеры после перезагрузки или перезапуска процесса без открытия окна.
+            if (guardMode != "off" && !cameraRunning && hasCameraPermission()) {
+                mainHandler.post { startCamera() }
+            }
+            val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx, android.Manifest.permission.RECORD_AUDIO,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val needHearing = guardMode == "armed" && micGranted && settings?.optBoolean("night_hearing", false) == true
+            if (needHearing) soundMonitor.start() else soundMonitor.stop()
+        } catch (e: Exception) {
+            Log.w("nokcam", "Ошибка синхронизации состояния ядра", e)
+        }
+
         val token = SecretStore(ctx).getToken() ?: return
         val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
         val ownerId = prefs.getLong("owner_chat_id", 0L)
