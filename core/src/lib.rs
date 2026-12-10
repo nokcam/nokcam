@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "android")]
 mod android_jni;
+pub mod connectivity;
 pub mod diagnostics;
 pub mod journal;
 pub mod live;
