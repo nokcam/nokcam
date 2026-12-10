@@ -2,6 +2,10 @@ package com.nokcam.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.util.Log
 import android.view.View
@@ -19,6 +23,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private lateinit var previewView: PreviewView
     private lateinit var cameraController: CameraController
+    private val prefs by lazy { getSharedPreferences("nokcam", Context.MODE_PRIVATE) }
+    private val secretStore by lazy { SecretStore(this) }
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -106,5 +112,54 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun snapshotCount(): Int = File(filesDir, "events").listFiles()?.size ?: 0
+
+        @JavascriptInterface
+        fun openUrl(url: String) {
+            runOnUiThread {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (e: Exception) {
+                    Log.e("nokcam", "Не удалось открыть ссылку: $url", e)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun saveBotToken(token: String) {
+            if (token.matches(Regex("^\\d{6,12}:[A-Za-z0-9_-]{30,}$"))) {
+                secretStore.putToken(token)
+            } else {
+                Log.w("nokcam", "Отклонён некорректный формат ключа бота")
+            }
+        }
+
+        @JavascriptInterface
+        fun wifiDbm(): Int {
+            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            return wifi.connectionInfo.rssi
+        }
+
+        @JavascriptInterface
+        fun setPin(pin: String) {
+            if (pin.length == 4 && pin.all { it.isDigit() }) {
+                secretStore.setPin(pin)
+            }
+        }
+
+        @JavascriptInterface
+        fun armGuard() {
+            prefs.edit().putBoolean("guard_armed", true).apply()
+            GuardService.start(this@MainActivity)
+        }
+
+        @JavascriptInterface
+        fun disarmGuard() {
+            prefs.edit().putBoolean("guard_armed", false).apply()
+            GuardService.stop(this@MainActivity)
+        }
+
+        @JavascriptInterface
+        fun isGuardArmed(): Boolean = prefs.getBoolean("guard_armed", false)
     }
 }
