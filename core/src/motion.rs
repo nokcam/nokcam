@@ -150,11 +150,12 @@ impl MotionGrid {
             positive_changed.max(negative_changed) as f32 / active_count as f32
         };
 
-        // Равномерная смена яркости всего кадра (свет включили/выключили, автоэкспозиция):
-        // почти все активные клетки сдвинулись в одну сторону синхронно с общей яркостью (ТЗ, п. 5.4).
+        // Равномерная смена яркости (свет включили/выключили, автоэкспозиция):
+        // почти все активные клетки сдвинулись в одну сторону относительно фона (ТЗ, п. 5.4).
+        // Проверка по changed_ratio также ловит «хвост» перестройки на следующих кадрах.
         let illumination_shift = was_initialized
-            && global_delta > self.config.cell_threshold
-            && dominant_shift_ratio >= 0.85;
+            && dominant_shift_ratio >= 0.85
+            && (global_delta > self.config.cell_threshold || changed_ratio >= 0.85);
 
         // Фон обновляем всегда, но во время локального движения — медленнее,
         // чтобы движущийся объект не «врастал» в фон мгновенно.
@@ -167,7 +168,7 @@ impl MotionGrid {
                 continue;
             }
             let alpha = if illumination_shift {
-                self.config.background_alpha * 4.0
+                0.35
             } else {
                 self.config.background_alpha
             };
