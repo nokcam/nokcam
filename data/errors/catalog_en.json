@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "locale": "en",
+  "errors": {
+    "NET": {
+      "title": "No connection or weak signal",
+      "meaning": "Recordings are stored locally, but alerts and live view may not arrive.",
+      "steps": ["Check Wi-Fi and router power", "Move the device closer to the router or use LTE/Ethernet", "Tap 'Check again'"]
+    },
+    "TG": {
+      "title": "Telegram bot issue",
+      "meaning": "Guard and recording are running, but Telegram alerts cannot be delivered.",
+      "steps": ["Check the bot token in connection settings", "Make sure you have not blocked the bot in Telegram", "Revoke or regenerate the token via @BotFather if needed"]
+    },
+    "PWR": {
+      "title": "Power or overheating",
+      "meaning": "On battery the device switches to power saving; overheating lowers frame rate.",
+      "steps": ["Check the charging cable and port", "Move the device out of direct sunlight and let it cool"]
+    },
+    "PERM": {
+      "title": "Permission revoked or app put to sleep",
+      "meaning": "Without camera permission the guard cannot see what is happening right now.",
+      "steps": ["Tap 'Fix' and grant camera access", "Allow autostart and unrestricted battery usage in system settings"]
+    },
+    "CAM": {
+      "title": "Camera not responding or busy",
+      "meaning": "Another app may be holding the camera; if a second camera exists, nokcam switches to it.",
+      "steps": ["Close other camera apps", "Restart guard using the button below"]
+    },
+    "MEM": {
+      "title": "Storage almost full",
+      "meaning": "Old videos are deleted sooner; event snapshots are kept until last.",
+      "steps": ["Free up space or choose an SD card", "Adjust the recording quota in storage settings"]
+    },
+    "TIME": {
+      "title": "Clock or timezone mismatch",
+      "meaning": "Timestamps on recordings may differ from real time.",
+      "steps": ["Enable automatic date and time in system settings", "Check the timezone of the guarded place"]
+    },
+    "SPK": {
+      "title": "Bluetooth speaker not responding",
+      "meaning": "The siren will play through the phone's built-in speaker.",
+      "steps": ["Check the speaker battery and power", "Reconnect the speaker in Bluetooth settings"]
+    },
+    "BOOT": {
+      "title": "Guard did not restart after reboot",
+      "meaning": "The OS blocked background camera start after reboot or waits for the first unlock.",
+      "steps": ["Unlock the device and open nokcam once", "Allow autostart in manufacturer settings"]
+    },
+    "AUD": {
+      "title": "Microphone busy or unavailable",
+      "meaning": "Night hearing and audio recording are paused; video recording continues.",
+      "steps": ["Close apps currently using the microphone", "Check microphone permission"]
+    },
+    "TUN": {
+      "title": "Live tunnel unavailable",
+      "meaning": "A short 'now' clip was sent instead of live view. Local recording was not interrupted.",
+      "steps": ["Try again in a minute", "For stable access without third parties, connect your own server (VPS)"]
+    },
+    "SEC": {
+      "title": "Password guessing attempts",
+      "meaning": "Sign-in is temporarily slowed down. If this was not you, change the password.",
+      "steps": ["Check who had access to the device or local network page", "Change the page password and PIN in security settings"]
+    },
+    "UPD": {
+      "title": "Data update was not applied",
+      "meaning": "nokcam keeps running on the previous or built-in data version.",
+      "steps": ["Check internet connectivity", "Tap 'Check for updates' later"]
+    }
+  }
+}
