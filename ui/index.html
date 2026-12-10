@@ -87,6 +87,8 @@
         step: saved.step || "welcome",
         tab: "home",
         cameraGranted: saved.cameraGranted || false,
+        notificationsGranted: saved.notificationsGranted || false,
+        batteryExempt: saved.batteryExempt || false,
         dest: saved.dest || null,
         placeKind: saved.placeKind || "inside",
         place: saved.place || "Камера 1",
@@ -164,17 +166,27 @@
             '<button class="chip ' + (lang === "en" ? "active" : "") + '" onclick="NokcamUI.setLang(\'en\')">English</button></div></div>';
         } else if (state.step === "permissions") {
           if (bridge && bridge.hasCameraPermission && bridge.hasCameraPermission()) state.cameraGranted = true;
-          var grantedRow = state.cameraGranted
+          if (bridge && bridge.hasNotificationPermission && bridge.hasNotificationPermission()) state.notificationsGranted = true;
+          if (bridge && bridge.isBatteryExempt && bridge.isBatteryExempt()) state.batteryExempt = true;
+          persist();
+          var camBlock = state.cameraGranted
             ? '<div class="row"><span>Камера</span><span class="ok">✓ ' + tr("perm_granted") + '</span></div>'
-            : '<div class="row"><span>Камера</span><span class="warn">Нужна</span></div><button onclick="NokcamUI.enableCam()">Разрешить камеру</button>';
+            : '<div class="row"><span>Камера <span class="muted">· обязательно</span></span><span class="warn">Нужна</span></div><button onclick="NokcamUI.enableCam()">Разрешить камеру</button>';
+          var notifBlock = state.notificationsGranted
+            ? '<div class="row"><span>Уведомления</span><span class="ok">✓ Включены</span></div>'
+            : '<div class="row"><span>Уведомления<br><span class="muted">Чтобы видеть статус охраны и тревоги</span></span><button class="chip" onclick="NokcamUI.enableNotif()">Разрешить</button></div>';
+          var battBlock = state.batteryExempt
+            ? '<div class="row"><span>Работа в фоне</span><span class="ok">✓ Без ограничений</span></div>'
+            : '<div class="row"><span>Работа в фоне<br><span class="muted">Чтобы система не усыпляла охрану через час</span></span><button class="chip" onclick="NokcamUI.enableBattery()">Разрешить</button></div>';
           var nextBtn = state.cameraGranted
             ? '<button onclick="NokcamUI.go(\'dest\')">' + tr("continue") + '</button>'
             : '<button class="secondary" disabled>' + tr("continue") + '</button>';
-          html = '<div class="screen"><div class="card"><h1>Доступ к камере</h1>' +
-            '<p>Нужен, чтобы видеть движение и записывать события. Запрашивается только сейчас, когда вы его настраиваете.</p>' +
-            grantedRow +
-            '<div class="row"><span class="muted">Микрофон — позже, при включении звука</span><span class="muted">По запросу</span></div>' +
-            nextBtn + '</div></div>';
+          var hint = (!state.notificationsGranted || !state.batteryExempt)
+            ? '<p class="muted">Рекомендуем разрешить всё сразу — это займёт меньше минуты. Иначе Android может останавливать запись в фоне. Изменить можно позже в Настройках.</p>'
+            : '';
+          html = '<div class="screen"><div class="card"><h1>Доступы для охраны</h1>' +
+            '<p>Запрашиваем только то, что нужно для работы камеры. Никаких лишних доступов.</p>' +
+            camBlock + notifBlock + battBlock + hint + nextBtn + '</div></div>';
         } else if (state.step === "dest") {
           html = '<div class="screen"><div class="card"><h1>Куда присылать тревоги?</h1>' +
             '<button onclick="NokcamUI.pickDest(\'telegram\')">В Telegram — через вашего бота</button>' +
@@ -280,6 +292,13 @@
         if (granted) { state.cameraGranted = true; persist(); if (state.step === "permissions") render(); }
       };
 
+      window.onReliabilityState = function (s) {
+        var changed = false;
+        if (s.notifications && !state.notificationsGranted) { state.notificationsGranted = true; changed = true; }
+        if (s.batteryExempt && !state.batteryExempt) { state.batteryExempt = true; changed = true; }
+        if (changed) { persist(); if (state.step === "permissions") render(); }
+      };
+
       window.onPreviewFrame = function (base64, motion) {
         var img = document.getElementById("camFrame");
         if (img) img.src = "data:image/jpeg;base64," + base64;
@@ -312,6 +331,8 @@
           render();
         },
         enableCam: function () { if (bridge) bridge.startCamera(); else { state.cameraGranted = true; persist(); render(); } },
+        enableNotif: function () { if (bridge && bridge.requestNotificationPermission) bridge.requestNotificationPermission(); else { state.notificationsGranted = true; persist(); render(); } },
+        enableBattery: function () { if (bridge && bridge.requestBatteryExemption) bridge.requestBatteryExemption(); else { state.batteryExempt = true; persist(); render(); } },
         pickDest: function (d) { state.dest = d; persist(); go(d === "telegram" ? "telegram" : "nowhere"); },
         openUrl: function (url) { if (bridge && bridge.openUrl) bridge.openUrl(url); else window.open(url, "_blank"); },
         saveToken: function () {
