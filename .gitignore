@@ -1,0 +1,42 @@
+# Rust
+/target/
+**/*.rs.bk
+*.profraw
+
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+.cxx/
+.externalNativeBuild/
+captures/
+
+# Ключи подписи и секреты — никогда не коммитим
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.cer
+*.p7b
+*.p8
+*.mobileprovision
+id_rsa*
+id_ed25519*
+*.ppk
+signing/
+google-services.json
+.env
+.env.*
+!.env.example
+secrets/
+
+# Временные файлы, логи и ОС
+*.tmp
+*.log
+logs/
+Thumbs.db
+.DS_Store
