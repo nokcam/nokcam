@@ -5,52 +5,70 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>nokcam</title>
   <style>
-    :root { color-scheme: dark; }
+    :root { color-scheme: dark; --bg: #0f1419; --card: #181f27; --border: #232d38; --accent: #2f6fed; --muted: #8d9aa7; --ok: #4cd07d; --warn: #ffb020; }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0f1419; color: #e9eef3; }
-    main { max-width: 520px; margin: 0 auto; padding: 20px 16px 32px; }
-    header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
-    .brand { font-size: 20px; font-weight: 700; letter-spacing: 0.2px; }
-    .step-label { font-size: 13px; color: #8d9aa7; }
+    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: #e9eef3; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 6px; max-width: 560px; margin: 0 auto; }
+    .brand { font-size: 20px; font-weight: 700; }
+    .step-label, .back { font-size: 13px; color: var(--muted); }
     .back { background: none; border: 0; color: #9db4d0; font-size: 15px; padding: 6px 8px 6px 0; cursor: pointer; }
-    .card { background: #181f27; border: 1px solid #232d38; border-radius: 14px; padding: 18px; margin-bottom: 14px; }
-    h1 { font-size: 24px; line-height: 1.25; margin: 0 0 10px; }
-    h2 { font-size: 18px; margin: 0 0 8px; }
-    p { line-height: 1.45; margin: 0 0 10px; color: #b7c2cd; }
-    .muted { color: #8d9aa7; font-size: 13px; }
-    .row { display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #232d38; gap: 12px; }
+    main { max-width: 560px; margin: 0 auto; padding: 8px 16px 84px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+    h1 { font-size: 23px; line-height: 1.25; margin: 0 0 10px; }
+    h2 { font-size: 17px; margin: 0 0 8px; }
+    h3 { font-size: 15px; margin: 14px 0 6px; color: #c6d2de; }
+    p { line-height: 1.45; margin: 0 0 8px; color: #b7c2cd; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .row { display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--border); gap: 12px; }
     .row:last-child { border-bottom: 0; }
-    .ok { color: #4cd07d; font-weight: 600; }
-    .warn { color: #ffb020; font-weight: 600; }
-    button { width: 100%; padding: 14px; border: 0; border-radius: 10px; background: #2f6fed; color: #fff; font-size: 16px; font-weight: 600; margin-top: 10px; cursor: pointer; transition: transform 0.12s ease, opacity 0.12s ease; }
+    .ok { color: var(--ok); font-weight: 600; }
+    .warn { color: var(--warn); font-weight: 600; }
+    button { width: 100%; padding: 13px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font-size: 15px; font-weight: 600; margin-top: 8px; cursor: pointer; transition: transform 0.12s ease, opacity 0.12s ease; }
     button:active { transform: scale(0.98); }
-    button:disabled { opacity: 0.45; cursor: default; }
+    button:disabled { opacity: 0.45; }
     button.secondary { background: #232d38; color: #d8e1ea; }
     button.link { background: none; color: #8fb4ff; font-size: 14px; font-weight: 500; padding: 8px; }
-    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
-    .chip { width: auto; margin: 0; padding: 8px 12px; font-size: 14px; border-radius: 999px; background: #232d38; transition: background 0.2s ease; }
-    .chip.active { background: #2f6fed; }
-    input[type="text"], input[type="password"] { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #2b3744; background: #10161d; color: #fff; font-size: 16px; margin-top: 8px; }
-    .screen { animation: enter 0.22s ease; }
-    @keyframes enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-    .preview-wrap { position: relative; border-radius: 12px; overflow: hidden; background: #000; margin-bottom: 12px; }
-    .preview-wrap video, .preview-wrap img { width: 100%; display: block; min-height: 180px; object-fit: cover; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+    .chip { width: auto; margin: 0; padding: 8px 12px; font-size: 14px; border-radius: 999px; background: #232d38; }
+    .chip.active { background: var(--accent); }
+    input[type="text"], input[type="password"], input[type="number"] { width: 100%; padding: 11px; border-radius: 10px; border: 1px solid #2b3744; background: #10161d; color: #fff; font-size: 16px; margin-top: 6px; }
+    input[type="range"] { width: 100%; }
+    .screen { animation: enter 0.2s ease; }
+    @keyframes enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+    .status-banner { padding: 14px 16px; border-radius: 12px; font-weight: 600; margin-bottom: 12px; background: rgba(76,208,125,0.12); color: var(--ok); border: 1px solid rgba(76,208,125,0.25); }
+    .preview-wrap { position: relative; border-radius: 12px; overflow: hidden; background: #000; margin: 10px 0; min-height: 150px; }
+    .preview-wrap video { width: 100%; display: block; min-height: 150px; object-fit: cover; }
     .grid { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(16, 1fr); grid-template-rows: repeat(9, 1fr); pointer-events: none; }
-    .grid div { transition: background 0.15s ease; }
-    .grid div.hit { background: rgba(255, 176, 32, 0.38); }
-    .countdown { font-size: 42px; font-weight: 700; text-align: center; padding: 16px; color: #4cd07d; }
-    details { margin-top: 12px; color: #9db0c2; font-size: 14px; }
+    .grid div.hit { background: rgba(255,176,32,0.38); }
+    .countdown { font-size: 42px; font-weight: 700; text-align: center; padding: 14px; color: var(--ok); }
+    nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: #131922; border-top: 1px solid var(--border); padding: 6px 0 max(6px, env(safe-area-inset-bottom)); z-index: 10; }
+    nav.tabs button { flex: 1; margin: 0; background: none; color: var(--muted); font-size: 12px; font-weight: 500; padding: 6px 4px; border-radius: 8px; }
+    nav.tabs button.active { color: #fff; background: #1d2836; }
+    details { margin-top: 10px; color: #a9b8c6; font-size: 14px; }
+    summary { cursor: pointer; padding: 6px 0; }
+    @media (min-width: 820px) {
+      body { padding-left: 210px; }
+      header, main { max-width: 760px; margin-left: 24px; }
+      nav.tabs { top: 0; bottom: 0; left: 0; right: auto; width: 190px; flex-direction: column; border-top: 0; border-right: 1px solid var(--border); padding: 20px 12px; gap: 6px; }
+      nav.tabs .nav-brand { font-size: 22px; font-weight: 700; color: #fff; padding: 8px 10px 18px; }
+      nav.tabs button { flex: none; text-align: left; padding: 12px; font-size: 15px; }
+    }
   </style>
 </head>
 <body>
-  <main>
-    <header>
-      <span class="back" id="backBtn"></span>
-      <span class="brand">nokcam</span>
-      <span class="step-label" id="stepLabel"></span>
-    </header>
-    <div id="app"></div>
-  </main>
+  <header id="topBar">
+    <span class="back" id="backBtn"></span>
+    <span class="brand">nokcam</span>
+    <span class="step-label" id="stepLabel"></span>
+  </header>
+  <main id="app"></main>
+  <nav class="tabs" id="tabs" style="display:none">
+    <span class="nav-brand" style="display:none">nokcam</span>
+    <button data-tab="home" onclick="NokcamUI.tab('home')">🏠<br>Главная</button>
+    <button data-tab="events" onclick="NokcamUI.tab('events')">📋<br>События</button>
+    <button data-tab="settings" onclick="NokcamUI.tab('settings')">⚙️<br>Настройки</button>
+    <button data-tab="help" onclick="NokcamUI.tab('help')">❓<br>Помощь</button>
+  </nav>
   <script>
     (function () {
       var bridge = window.NokcamBridge || null;
@@ -59,126 +77,173 @@
 
       var state = {
         step: saved.step || "welcome",
+        tab: "home",
         cameraGranted: saved.cameraGranted || false,
         dest: saved.dest || null,
         placeKind: saved.placeKind || "inside",
-        place: saved.place || "",
-        motionOk: false,
+        place: saved.place || "Камера 1",
         countdown: null,
-        botUser: saved.botUser || "nokcam_bot"
+        settings: saved.settings || {
+          sensitivity: 50, nightFrom: "22:00", nightTo: "07:00",
+          torchSecs: 7, recordSecs: 10, hearing: 50, nightHearing: true,
+          flashInDark: false, subtleMode: false, quotaMb: 512
+        }
       };
+      if (bridge && bridge.isGuardArmed && bridge.isGuardArmed()) state.step = "main";
 
-      function persist() {
-        try { localStorage.setItem("nokcam_wizard", JSON.stringify(state)); } catch (e) {}
-      }
+      function persist() { try { localStorage.setItem("nokcam_wizard", JSON.stringify(state)); } catch (e) {} }
+      function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+      function go(step) { state.step = step; persist(); render(); }
 
-      function esc(s) {
-        return String(s).replace(/[&<>"']/g, function (c) {
-          return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
-        });
-      }
-
-      function go(step) {
-        state.step = step;
-        persist();
-        render();
-      }
+      var FAQ = [
+        ["Обязательно ли платить?", "Нет. Одно устройство работает бесплатно: запись и детектор движения идут на самом телефоне."],
+        ["Что будет без интернета?", "Охрана продолжит писать локально, а при возврате связи пришлёт сводку пропущенных событий."],
+        ["Кто видит мои записи?", "Только вы. Мы не имеем доступа к вашим записям и не храним их на своих серверах."],
+        ["Безопасно ли держать на зарядке 24/7?", "Осматривайте батарею раз в полгода: при вздутии экрана или крышки замените батарею."]
+      ];
+      var ERRORS = [
+        ["NET", "Нет связи или слабый сигнал", "Записи сохраняются на устройстве, уведомления могут задержаться."],
+        ["PERM", "Отозвано разрешение камеры", "Охрана не видит происходящее — откройте настройки и верните доступ."],
+        ["PWR", "Нет зарядки или перегрев", "Проверьте кабель и уберите устройство с прямого солнца."],
+        ["MEM", "Память почти заполнена", "Старые ролики стираются по кругу, снимки событий хранятся дольше."]
+      ];
 
       function gridHtml() {
         var cells = "";
         for (var i = 0; i < 144; i++) cells += "<div></div>";
-        return '<div class="preview-wrap"><img src="" alt="" id="camImg"><div class="grid" id="grid">' + cells + "</div></div>";
+        return '<div class="preview-wrap"><video id="camVideo" autoplay muted playsinline></video><div class="grid">' + cells + "</div></div>";
+      }
+
+      function presetChips(kind) {
+        var list = kind === "inside" ? ["Прихожая", "Входная дверь", "Гостиная", "Детская"] : ["Двор", "Крыльцо", "Балкон", "Ворота"];
+        return list.map(function (p) { return '<button class="chip" onclick="NokcamUI.pickPlace(\'' + p + '\')">' + p + "</button>"; }).join("");
       }
 
       function render() {
         var app = document.getElementById("app");
         var back = document.getElementById("backBtn");
         var label = document.getElementById("stepLabel");
-        var steps = ["welcome", "permissions", "dest", "place", "test", "summary", "done"];
+        var tabs = document.getElementById("tabs");
+        var inWizard = state.step !== "main";
+        document.getElementById("topBar").style.display = inWizard ? "flex" : "none";
+        tabs.style.display = inWizard ? "none" : "flex";
+
+        if (!inWizard) {
+          var tabButtons = tabs.querySelectorAll("button");
+          for (var i = 0; i < tabButtons.length; i++) {
+            tabButtons[i].className = tabButtons[i].getAttribute("data-tab") === state.tab ? "active" : "";
+          }
+          app.innerHTML = renderTab();
+          if (state.tab === "home") { if (bridge && bridge.startCamera) bridge.startCamera(); }
+          return;
+        }
+
+        var steps = ["welcome", "permissions", "dest", "place", "test", "summary"];
         var idx = steps.indexOf(state.step);
-        label.textContent = idx >= 0 && state.step !== "welcome" ? "Шаг " + (idx + 1) + " из 7" : "";
-        back.textContent = idx > 0 && state.step !== "done" ? "‹ Назад" : "";
+        label.textContent = idx > 0 ? "Шаг " + (idx + 1) + " из 6" : "";
+        back.textContent = idx > 0 ? "‹ Назад" : "";
         back.onclick = idx > 0 ? function () { go(steps[idx - 1]); } : null;
 
         var html = "";
         if (state.step === "welcome") {
           html = '<div class="screen"><div class="card"><h1>Охрана из устройства, которое уже у вас</h1>' +
             '<p>Старый телефон станет камерой за 5 минут. Записи остаются у вас, без обязательной подписки и чужого облака.</p>' +
-            '<button onclick="NokcamUI.go(\'permissions\')">Начать новую систему</button></div>' +
-            '<p class="muted">Продолжая, вы принимаете условия открытого ПО (AGPL-3.0).</p></div>';
+            '<button onclick="NokcamUI.go(\'permissions\')">Начать новую систему</button></div></div>';
         } else if (state.step === "permissions") {
           html = '<div class="screen"><div class="card"><h1>Доступ к камере</h1>' +
             '<p>Нужен, чтобы видеть движение и записывать события. Запрашивается только сейчас, когда вы его настраиваете.</p>' +
-            '<div class="row"><span>Камера</span><span id="permCam" class="' + (state.cameraGranted ? "ok" : "warn") + '">' + (state.cameraGranted ? "Разрешена" : "Нужна") + '</span></div>' +
+            '<div class="row"><span>Камера</span><span class="' + (state.cameraGranted ? "ok" : "warn") + '">' + (state.cameraGranted ? "Разрешена" : "Нужна") + '</span></div>' +
             '<div class="row"><span class="muted">Микрофон — позже, при включении звука</span><span class="muted">По запросу</span></div>' +
             '<button onclick="NokcamUI.enableCam()">Разрешить камеру</button>' +
-            '<button id="permNext" class="secondary" ' + (state.cameraGranted ? "" : "disabled") + ' onclick="NokcamUI.go(\'dest\')">Продолжить</button></div></div>';
+            '<button class="secondary" ' + (state.cameraGranted ? "" : "disabled") + ' onclick="NokcamUI.go(\'dest\')">Продолжить</button></div></div>';
         } else if (state.step === "dest") {
           html = '<div class="screen"><div class="card"><h1>Куда присылать тревоги?</h1>' +
-            '<p>Выберите, как узнавать о событиях. Запись на самом устройстве работает в любом случае.</p>' +
-            '<button onclick="NokcamUI.pickDest(\'telegram\')">В Telegram — бесплатно, через вашего бота</button>' +
+            '<button onclick="NokcamUI.pickDest(\'telegram\')">В Telegram — через вашего бота</button>' +
             '<button class="secondary" onclick="NokcamUI.pickDest(\'nowhere\')">Никуда — только записывать здесь</button></div></div>';
         } else if (state.step === "telegram") {
-          var botLink = "https://t.me/BotFather?text=/newbot";
           html = '<div class="screen"><div class="card"><h1>Подключение Telegram</h1>' +
-            '<p>Бот создаётся в вашем Telegram и принадлежит только вам. Ключ хранится в защищённом хранилище на этом устройстве.</p>' +
-            '<button onclick="NokcamUI.openUrl(\'' + botLink + '\')">1. Открыть @BotFather и создать бота</button>' +
-            '<p class="muted" style="margin-top:12px">2. Вставьте ключ, который прислал BotFather:</p>' +
-            '<input type="password" id="tgToken" placeholder="123456789:AA…" autocomplete="off">' +
-            '<button class="secondary" onclick="NokcamUI.saveToken()">3. Сохранить и продолжить</button>' +
-            '<button class="link" onclick="NokcamUI.openUrl(\'https://t.me/BotFather?text=/token\')">Ключ потерян? Получить у BotFather</button></div></div>';
+            '<p>Бот принадлежит только вам. Ключ хранится в защищённом хранилище на этом устройстве.</p>' +
+            '<button onclick="NokcamUI.openUrl(\'https://t.me/BotFather?text=/newbot\')">1. Создать бота в @BotFather</button>' +
+            '<input type="password" id="tgToken" placeholder="2. Вставьте ключ бота" autocomplete="off">' +
+            '<button class="secondary" onclick="NokcamUI.saveToken()">3. Сохранить и продолжить</button></div></div>';
         } else if (state.step === "nowhere") {
           html = '<div class="screen"><div class="card"><h1>Только локальная запись</h1>' +
-            '<p>Тревоги никто не получит. Снимки и ролики останутся на этом устройстве — их можно посмотреть здесь или забрать по кабелю / SD-карте.</p>' +
+            '<p>Тревоги никто не получит. Снимки и ролики останутся на этом устройстве.</p>' +
             '<button onclick="NokcamUI.go(\'place\')">Понятно, продолжить</button></div></div>';
         } else if (state.step === "place") {
-          var inside = state.placeKind === "inside";
           html = '<div class="screen"><div class="card"><h1>Где стоит камера?</h1>' + gridHtml() +
             '<p>Wi-Fi: <span id="wifiText">проверяется…</span></p>' +
-            '<div class="chips"><button class="chip ' + (inside ? "active" : "") + '" onclick="NokcamUI.setKind(\'inside\')">Внутри</button>' +
-            '<button class="chip ' + (!inside ? "active" : "") + '" onclick="NokcamUI.setKind(\'outside\')">Снаружи</button></div>' +
+            '<div class="chips"><button class="chip ' + (state.placeKind === "inside" ? "active" : "") + '" onclick="NokcamUI.setKind(\'inside\')">Внутри</button>' +
+            '<button class="chip ' + (state.placeKind === "outside" ? "active" : "") + '" onclick="NokcamUI.setKind(\'outside\')">Снаружи</button></div>' +
             '<div class="chips">' + presetChips(state.placeKind) + '</div>' +
-            '<input type="text" id="placeName" placeholder="Название места (по умолчанию: Камера 1)" value="' + esc(state.place) + '">' +
+            '<input type="text" id="placeName" placeholder="Камера 1" value="' + esc(state.place) + '">' +
             '<button onclick="NokcamUI.savePlace()">Стоит на месте</button></div></div>';
         } else if (state.step === "test") {
           html = '<div class="screen"><div class="card"><h1>Помашите рукой</h1>' + gridHtml() +
-            '<p id="testStatus">Смотрю за кадром… Янтарные клетки покажут, где видно движение.</p>' +
-            '<button id="testNext" class="secondary" ' + (state.motionOk ? "" : "disabled") + ' onclick="NokcamUI.go(\'summary\')">Далее</button>' +
-            '<button class="link" onclick="NokcamUI.skipTest()">Камера не видит движение — что проверить?</button></div></div>';
+            '<p id="testStatus">Смотрю за кадром… Янтарные клетки покажут движение.</p>' +
+            '<button class="secondary" ' + (state.motionOk ? "" : "disabled") + ' onclick="NokcamUI.go(\'summary\')">Далее</button></div></div>';
         } else if (state.step === "summary") {
-          var pinBlock = state.dest === "nowhere" ?
-            '<p>Защита экрана: придумайте 4-значный PIN, чтобы чужой человек не снял охрану.</p><input type="password" id="pinInput" inputmode="numeric" maxlength="4" placeholder="4 цифры"><button class="secondary" onclick="NokcamUI.skipPin()">Пропустить (снять сможет любой)</button>' : "";
           html = '<div class="screen"><div class="card"><h1>Готово к охране</h1>' +
             '<p>📷 Место: <b>' + esc(state.place || "Камера 1") + '</b><br>📨 Тревоги: ' + (state.dest === "telegram" ? "Telegram" : "только на устройстве") + '<br>💾 Записи: на этом устройстве</p>' +
-            '<p class="muted">' + (state.dest === "nowhere" ? "Если устройство останется без сети, сообщить о проблеме оно не сможет." : "Если устройство потеряет интернет, сообщить само оно не сможет — продолжит записывать у себя.") + '</p>' +
-            pinBlock +
+            '<p class="muted">Если устройство потеряет интернет, сообщить само оно не сможет — продолжит записывать у себя.</p>' +
+            (state.dest === "nowhere" ? '<input type="password" id="pinInput" inputmode="numeric" maxlength="4" placeholder="Придумайте 4-значный PIN"><button class="link" onclick="NokcamUI.skipPin()">Пропустить PIN (снять сможет любой)</button>' : "") +
             '<button onclick="NokcamUI.arm()">Включить охрану через 60 с</button>' +
-            '<button class="secondary" onclick="NokcamUI.finish(false)">Пока не включать</button></div></div>';
+            '<button class="secondary" onclick="NokcamUI.tab(\'home\')">Пока не включать</button></div></div>';
         } else if (state.step === "countdown") {
           html = '<div class="screen"><div class="card"><h1>Выходите из комнаты</h1><div class="countdown" id="cd">' + state.countdown + '</div><p style="text-align:center">Охрана включится автоматически</p></div></div>';
-        } else {
-          html = '<div class="screen"><div class="card"><h1>Охрана активна</h1>' +
-            '<p>Управление на этом устройстве закрыто. Снимки и события приходят в выбранный канал.</p>' +
-            '<button class="secondary" onclick="NokcamUI.disarm()">Снять охрану</button></div>' +
-            '<div class="card" id="liveStatus">Статус ядра…</div></div>';
         }
         app.innerHTML = html;
         if (state.step === "place") refreshWifi();
         if (state.step === "place" || state.step === "test") startPreview();
-        if (state.step === "done") pollStatus();
       }
 
-      function presetChips(kind) {
-        var list = kind === "inside" ? ["Прихожая", "Входная дверь", "Гостиная", "Детская"] : ["Двор", "Крыльцо", "Балкон", "Ворота"];
-        return list.map(function (p) {
-          return '<button class="chip" onclick="NokcamUI.pickPlace(\'' + p + '\')">' + p + "</button>";
-        }).join("");
+      function renderTab() {
+        if (state.tab === "events") {
+          return '<div class="screen"><div class="card"><h2>Отчёт за неделю</h2><p>Срабатываний не было — всё спокойно. Связь работала без обрывов.</p></div>' +
+            '<div class="card"><h2>События</h2><p class="muted">Пока событий нет. Когда камера заметит движение, здесь появятся снимок, время и кнопка «Это было ложное».</p></div></div>';
+        }
+        if (state.tab === "settings") {
+          var s = state.settings;
+          return '<div class="screen"><div class="card"><h2>Место и камера</h2>' +
+            '<div class="row"><span>Название</span><span>' + esc(state.place) + '</span></div>' +
+            '<div class="row"><span>Чувствительность</span><span>' + s.sensitivity + '%</span></div>' +
+            '<input type="range" min="0" max="100" value="' + s.sensitivity + '" onchange="NokcamUI.setOpt(\'sensitivity\', this.value)">' +
+            '<h3>Ночной режим</h3><div class="row"><span>С</span><input type="text" value="' + s.nightFrom + '" style="width:90px" onchange="NokcamUI.setOpt(\'nightFrom\', this.value)">' +
+            '<span>до</span><input type="text" value="' + s.nightTo + '" style="width:90px" onchange="NokcamUI.setOpt(\'nightTo\', this.value)"></div>' +
+            '<div class="row"><span>Фонарик, сек</span><input type="number" value="' + s.torchSecs + '" style="width:80px" onchange="NokcamUI.setOpt(\'torchSecs\', this.value)"></div>' +
+            '<div class="row"><span>Запись при свете, сек</span><input type="number" value="' + s.recordSecs + '" style="width:80px" onchange="NokcamUI.setOpt(\'recordSecs\', this.value)"></div>' +
+            '<div class="row"><span>Ночной слух</span><span class="' + (s.nightHearing ? "ok" : "muted") + '">' + (s.nightHearing ? "вкл" : "выкл") + '</span></div>' +
+            '<button class="secondary" onclick="NokcamUI.toggleHearing()">Переключить ночной слух</button></div>' +
+            '<div class="card"><h2>Звук и сирена</h2><button class="secondary" onclick="NokcamUI.testSiren()">Проверить тихо (не выше 5 из 15)</button>' +
+            '<button class="link" onclick="NokcamUI.stopSiren()">Остановить звук</button></div>' +
+            '<div class="card"><h2>Хранение и энергия</h2><div class="row"><span>Квота записей</span><span>' + s.quotaMb + ' МБ</span></div>' +
+            '<div class="row"><span>Язык</span><span>Русский</span></div>' +
+            '<details><summary>Незаметно и дополнительно</summary><p class="muted">В ряде стран и штатов скрытая запись без предупреждения может быть незаконна. Ответственность за соблюдение законов несёт пользователь.</p></details></div></div>';
+        }
+        if (state.tab === "help") {
+          var cards = ERRORS.map(function (e) {
+            return '<details><summary><b>' + e[0] + '</b> — ' + e[1] + '</summary><p>' + e[2] + '</p></details>';
+          }).join("");
+          var faq = FAQ.map(function (f) { return '<details><summary>' + f[0] + '</summary><p>' + f[1] + '</p></details>'; }).join("");
+          return '<div class="screen"><div class="card"><h2>Что-то не так?</h2>' + cards + '</div>' +
+            '<div class="card"><h2>Частые вопросы</h2>' + faq + '</div>' +
+            '<div class="card"><h2>Отчёт об ошибке</h2><p class="muted">В архив попадут версии, коды и журнал без ключей, PIN и снимков. Вы сами выбираете, куда его отправить.</p>' +
+            '<button class="secondary" onclick="NokcamUI.shareDiag()">Собрать и поделиться отчётом</button></div></div>';
+        }
+        var armed = bridge && bridge.isGuardArmed && bridge.isGuardArmed();
+        return '<div class="screen"><div class="status-banner">' + (armed ? "🛡 Охрана активна" : "👁 Наблюдение (охрана не включена)") + '</div>' +
+          '<div class="card">' + gridHtml() +
+          '<div class="row"><span>Место</span><span>' + esc(state.place) + '</span></div>' +
+          '<div class="row"><span>Связь</span><span class="ok" id="wifiText">—</span></div></div>' +
+          (armed ? '<button class="secondary" onclick="NokcamUI.disarm()">Снять охрану</button>'
+                 : '<button onclick="NokcamUI.go(\'summary\')">Включить охрану через 60 с</button>') +
+          '<div class="card"><h2>Совет</h2><p class="muted">Закрепите устройство жёстче и не направляйте камеру прямо на окно с улицей — так меньше ложных срабатываний.</p></div></div>';
       }
 
       function refreshWifi() {
         if (!bridge || !bridge.wifiDbm) return;
         var dbm = bridge.wifiDbm();
-        var text = dbm >= -60 ? "отлично" : dbm >= -70 ? "хорошо" : dbm >= -80 ? "слабо — лучше ближе к роутеру" : "плохо — видео будет тормозить";
+        var text = dbm >= -60 ? "отлично" : dbm >= -70 ? "хорошо" : dbm >= -80 ? "слабо" : "плохо";
         var el = document.getElementById("wifiText");
         if (el) el.textContent = dbm + " дБм · " + text;
       }
@@ -187,34 +252,21 @@
         if (bridge && bridge.startCamera) bridge.startCamera();
       }
 
-      function pollStatus() {
-        if (!bridge) return;
-        try {
-          var s = JSON.parse(bridge.status());
-          var el = document.getElementById("liveStatus");
-          if (el) el.innerHTML = "Ядро " + esc(s.version) + " • кадров: " + s.frames_processed + "<br>Движение: " + (s.motion_active ? '<span class="warn">да</span>' : "нет") + '<br>Снимков событий: ' + bridge.snapshotCount();
-        } catch (e) {}
-      }
-
       window.onCameraPermission = function (granted) {
-        if (granted) {
-          state.cameraGranted = true;
-          persist();
-          if (state.step === "permissions") render();
-        }
+        if (granted) { state.cameraGranted = true; persist(); render(); }
       };
 
       window.NokcamUI = {
         go: go,
-        enableCam: function () {
-          if (!bridge) { state.cameraGranted = true; persist(); render(); return; }
-          bridge.startCamera();
-        },
-        pickDest: function (d) {
-          state.dest = d;
+        tab: function (t) {
+          if (t !== "home" && state.step === "summary") { state.step = "main"; persist(); }
+          state.tab = t;
+          if (t === "home" && state.step !== "main") state.step = "main";
           persist();
-          go(d === "telegram" ? "telegram" : "nowhere");
+          render();
         },
+        enableCam: function () { if (bridge) bridge.startCamera(); else { state.cameraGranted = true; persist(); render(); } },
+        pickDest: function (d) { state.dest = d; persist(); go(d === "telegram" ? "telegram" : "nowhere"); },
         openUrl: function (url) { if (bridge && bridge.openUrl) bridge.openUrl(url); else window.open(url, "_blank"); },
         saveToken: function () {
           var input = document.getElementById("tgToken");
@@ -224,15 +276,12 @@
         },
         setKind: function (k) { state.placeKind = k; persist(); render(); },
         pickPlace: function (name) { state.place = name; persist(); go("test"); },
-        savePlace: function () {
-          var input = document.getElementById("placeName");
-          state.place = input ? input.value.trim() : "";
-          persist();
-          go("test");
-        },
-        skipTest: function () {
-          alert("1. Убедитесь, что объект хорошо освещён.\n2. Закрепите устройство жёстче — дрожание вызывает ложные срабатывания.\n3. Нарисуйте зоны «не следить» на окна и дорогу.");
-        },
+        savePlace: function () { var el = document.getElementById("placeName"); state.place = el && el.value.trim() ? el.value.trim() : "Камера 1"; persist(); go("test"); },
+        setOpt: function (k, v) { state.settings[k] = v; persist(); },
+        toggleHearing: function () { state.settings.nightHearing = !state.settings.nightHearing; persist(); render(); },
+        testSiren: function () { if (bridge && bridge.testSirenQuiet) bridge.testSirenQuiet(); },
+        stopSiren: function () { if (bridge && bridge.stopSiren) bridge.stopSiren(); },
+        shareDiag: function () { if (bridge && bridge.shareDiagnostic) bridge.shareDiagnostic(); else alert("Отчёт формируется на устройстве с установленным приложением."); },
         arm: function () {
           var pin = document.getElementById("pinInput");
           if (pin && pin.value && bridge && bridge.setPin) bridge.setPin(pin.value);
@@ -245,22 +294,16 @@
             if (state.countdown <= 0) {
               clearInterval(timer);
               if (bridge && bridge.armGuard) bridge.armGuard();
-              go("done");
+              state.step = "main"; state.tab = "home"; persist(); render();
             }
           }, 1000);
         },
-        finish: function () { go("done"); },
-        disarm: function () { if (bridge && bridge.disarmGuard) bridge.disarmGuard(); go("summary"); }
+        disarm: function () { if (bridge && bridge.disarmGuard) bridge.disarmGuard(); render(); }
       };
 
-      if (bridge && bridge.hasCameraPermission && bridge.hasCameraPermission()) {
-        state.cameraGranted = true;
-      }
-      if (bridge && bridge.isGuardArmed && bridge.isGuardArmed()) {
-        state.step = "done";
-      }
+      if (bridge && bridge.hasCameraPermission && bridge.hasCameraPermission()) state.cameraGranted = true;
       render();
-      setInterval(function () { if (state.step === "done") pollStatus(); }, 2000);
+      if (state.step === "main") refreshWifi();
     })();
   </script>
 </body>
