@@ -50,6 +50,22 @@ class SecretStore(context: Context) {
 
     fun hasToken(): Boolean = prefs.contains("bot_token")
 
+    fun getToken(): String? {
+        val payload = prefs.getString("bot_token", null) ?: return null
+        return try {
+            val parts = payload.split(":", limit = 2)
+            if (parts.size != 2) return null
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val encrypted = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(encrypted), Charsets.UTF_8)
+        } catch (e: Exception) {
+            Log.e("nokcam", "Не удалось прочитать ключ бота из Keystore", e)
+            null
+        }
+    }
+
     fun setPin(pin: String) {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val hash = pinHash(pin, salt)

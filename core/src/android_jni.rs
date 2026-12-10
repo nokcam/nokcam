@@ -2,13 +2,16 @@
 //! Собирается только под Android; настольные сборки его не видят.
 
 use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass};
-use jni::sys::{jint, jstring};
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use serde::Serialize;
 
 use crate::motion::{MotionConfig, MotionGrid};
+use crate::runtime::{AlertStatus, CoreRuntime, GuardMode, PinAttempt};
+use crate::telegram::{BotConfig, BotEngine, HttpTransport, Transport};
 
 struct CoreState {
     grid: MotionGrid,
@@ -32,14 +35,6 @@ impl Default for CoreState {
     }
 }
 
-fn changed_map_string(bits: [u64; 3]) -> String {
-    let mut out = String::with_capacity(144);
-    for i in 0..144 {
-        out.push(if (bits[i / 64] >> (i % 64)) & 1 != 0 { '1' } else { '0' });
-    }
-    out
-}
-
 #[derive(Serialize)]
 struct StatusJson {
     version: &'static str,
@@ -52,9 +47,86 @@ struct StatusJson {
     changed_map: String,
 }
 
+#[derive(Serialize)]
+struct AlertJson<'a> {
+    id: &'a str,
+    kind: &'a str,
+    started_at_ms: i64,
+    status: &'a str,
+    snapshot: &'a Option<String>,
+    videos: &'a [String],
+    emergency_recording: bool,
+    after_false_alarm: bool,
+}
+
+fn alert_to_json(a: &crate::runtime::ActiveAlert) -> AlertJson<'_> {
+    AlertJson {
+        id: &a.id,
+        kind: &a.kind,
+        started_at_ms: a.started_at_ms,
+        status: alert_status_str(a.status),
+        snapshot: &a.snapshot,
+        videos: &a.videos,
+        emergency_recording: a.emergency_recording,
+        after_false_alarm: a.previous_false_id.is_some(),
+    }
+}
+
+#[derive(Serialize)]
+struct HomeStateJson<'a> {
+    initialized: bool,
+    now_ms: i64,
+    guard: &'a str,
+    armed_since_ms: Option<i64>,
+    arming_remaining_ms: Option<i64>,
+    place_name: &'a str,
+    sensitivity: u8,
+    masked_count: usize,
+    active_alerts: Vec<AlertJson<'a>>,
+    recent_events: Vec<AlertJson<'a>>,
+    last_event: Option<AlertJson<'a>>,
+    settings: &'a crate::settings::DeviceSettings,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn alert_status_str(status: AlertStatus) -> &'static str {
+    match status {
+        AlertStatus::Active => "active",
+        AlertStatus::Confirmed => "confirmed",
+        AlertStatus::FalseAlarm => "false_alarm",
+        AlertStatus::Disarmed => "disarmed",
+    }
+}
+
+fn changed_map_string(bits: [u64; 3]) -> String {
+    let mut out = String::with_capacity(144);
+    for i in 0..144 {
+        out.push(if (bits[i / 64] >> (i % 64)) & 1 != 0 { '1' } else { '0' });
+    }
+    out
+}
+
 fn state() -> &'static Mutex<CoreState> {
     static STATE: OnceLock<Mutex<CoreState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(CoreState::default()))
+}
+
+fn runtime() -> &'static OnceLock<Mutex<CoreRuntime>> {
+    static RUNTIME: OnceLock<Mutex<CoreRuntime>> = OnceLock::new();
+    &RUNTIME
+}
+
+fn to_jstring(env: JNIEnv, value: String) -> jstring {
+    match env.new_string(value) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -66,12 +138,223 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_abiVersion(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_initRuntime(
+    mut env: JNIEnv,
+    _class: JClass,
+    root_path: JString,
+) -> jboolean {
+    let Ok(path) = env.get_string(&root_path) else {
+        return 0;
+    };
+    let path_str: String = path.into();
+    let Ok(rt) = CoreRuntime::open(&path_str) else {
+        return 0;
+    };
+    if runtime().set(Mutex::new(rt)).is_err() {
+        // Повторная инициализация в том же процессе — перечитываем состояние с диска.
+        if let Some(cell) = runtime().get() {
+            if let Ok(mut guard) = cell.lock() {
+                if let Ok(fresh) = CoreRuntime::open(&path_str) {
+                    *guard = fresh;
+                }
+            }
+        }
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_homeStateJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return to_jstring(env, r#"{"initialized":false}"#.to_string());
+    };
+    let Ok(rt) = cell.lock() else {
+        return to_jstring(env, r#"{"initialized":false}"#.to_string());
+    };
+    let now = now_ms();
+    let (guard_str, armed_since, remaining) = match rt.guard {
+        GuardMode::Off => ("off", None, None),
+        GuardMode::Arming { until_ms } => ("arming", None, Some((until_ms - now).max(0))),
+        GuardMode::Armed { since_ms } => ("armed", Some(since_ms), None),
+    };
+    let active: Vec<_> = rt
+        .alerts
+        .iter()
+        .filter(|a| matches!(a.status, AlertStatus::Active | AlertStatus::Confirmed))
+        .map(alert_to_json)
+        .collect();
+    let last = rt.alerts.last().map(alert_to_json);
+    let recent: Vec<_> = rt.alerts.iter().rev().take(50).map(alert_to_json).collect();
+    let payload = HomeStateJson {
+        initialized: true,
+        now_ms: now,
+        guard: guard_str,
+        armed_since_ms: armed_since,
+        arming_remaining_ms: remaining,
+        place_name: &rt.settings.place_name,
+        sensitivity: rt.settings.sensitivity,
+        masked_count: rt.settings.masked_count(),
+        active_alerts: active,
+        recent_events: recent,
+        last_event: last,
+        settings: &rt.settings,
+    };
+    let json = serde_json::to_string(&payload).unwrap_or_else(|_| r#"{"initialized":false}"#.into());
+    to_jstring(env, json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_requestArm(
+    _env: JNIEnv,
+    _class: JClass,
+    exit_delay_secs: jint,
+) -> jboolean {
+    let Some(cell) = runtime().get() else { return 0 };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let delay = exit_delay_secs.max(0) as u32;
+    if rt.request_arm(now_ms(), delay).is_ok() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_armNow(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    let Some(cell) = runtime().get() else { return 0 };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    if rt.arm_now(now_ms()).is_ok() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_cancelArm(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    let Some(cell) = runtime().get() else { return 0 };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    if rt.cancel_arm().is_ok() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_verifyPinAndDisarm(
+    mut env: JNIEnv,
+    _class: JClass,
+    pin: JString,
+    has_pin: jboolean,
+) -> jstring {
+    let Some(cell) = runtime().get() else { return std::ptr::null_mut() };
+    let Ok(mut rt) = cell.lock() else { return std::ptr::null_mut() };
+    let Ok(pin_str) = env.get_string(&pin) else { return std::ptr::null_mut() };
+    let pin_str: String = pin_str.into();
+    // В Android-мосте хеш уже сверяется в SecretStore до вызова; сюда приходит результат проверки.
+    let verified = pin_str == "__verified__";
+    let attempt = rt.verify_pin_and_disarm(&pin_str, has_pin != 0, now_ms(), |_| verified);
+    let json = match attempt {
+        Ok(PinAttempt::Disarmed | PinAttempt::NoPinConfigured) => r#"{"result":"disarmed"}"#.to_string(),
+        Ok(PinAttempt::Wrong { pause_ms }) => {
+            format!(r#"{{"result":"wrong","pause_ms":{pause_ms}}}"#)
+        }
+        Ok(PinAttempt::Wait { remaining_ms }) => {
+            format!(r#"{{"result":"wait","remaining_ms":{remaining_ms}}}"#)
+        }
+        Err(_) => r#"{"result":"error"}"#.to_string(),
+    };
+    to_jstring(env, json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_markFalseAlarm(
+    mut env: JNIEnv,
+    _class: JClass,
+    alert_id: JString,
+) -> jstring {
+    let Some(cell) = runtime().get() else { return std::ptr::null_mut() };
+    let Ok(mut rt) = cell.lock() else { return std::ptr::null_mut() };
+    let Ok(id) = env.get_string(&alert_id) else { return std::ptr::null_mut() };
+    let id: String = id.into();
+    let json = match rt.mark_false_alarm(&id, now_ms()) {
+        Ok(t) => format!(
+            r#"{{"ok":true,"hour":{},"old_ratio":{:.4},"new_ratio":{:.4},"reached_cap":{}}}"#,
+            t.hour, t.old_ratio, t.new_ratio, t.reached_cap
+        ),
+        Err(e) => format!(r#"{{"ok":false,"error":"{e}"}}"#),
+    };
+    to_jstring(env, json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_undoFalseAlarm(
+    mut env: JNIEnv,
+    _class: JClass,
+    alert_id: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else { return 0 };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let Ok(id) = env.get_string(&alert_id) else { return 0 };
+    let id: String = id.into();
+    if rt.undo_false_alarm(&id).is_ok() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_confirmAlert(
+    mut env: JNIEnv,
+    _class: JClass,
+    alert_id: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else { return 0 };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let Ok(id) = env.get_string(&alert_id) else { return 0 };
+    let id: String = id.into();
+    if rt.confirm_alert(&id).is_ok() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setSensitivity(
+    _env: JNIEnv,
+    _class: JClass,
+    percent: jint,
+) -> jboolean {
+    let Some(cell) = runtime().get() else { return 0 };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let mut next = rt.settings.clone();
+    next.sensitivity = percent.clamp(0, 100) as u8;
+    if rt.update_settings(next).is_ok() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setMaskedCells(
+    mut env: JNIEnv,
+    _class: JClass,
+    mask_csv: JString,
+) -> jstring {
+    let Some(cell) = runtime().get() else { return std::ptr::null_mut() };
+    let Ok(mut rt) = cell.lock() else { return std::ptr::null_mut() };
+    let Ok(raw) = env.get_string(&mask_csv) else { return std::ptr::null_mut() };
+    let raw: String = raw.into();
+    let values: Vec<u64> = raw.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    if values.len() != 3 {
+        return to_jstring(env, r#"{"ok":false,"error":"Неверная маска зон"}"#.to_string());
+    }
+    let mut next = rt.settings.clone();
+    next.masked_cells = [values[0], values[1], values[2]];
+    let json = match rt.update_settings(next) {
+        Ok((_, warn)) => format!(r#"{{"ok":true,"warn":{warn}}}"#),
+        Err(e) => format!(r#"{{"ok":false,"error":"{e}"}}"#),
+    };
+    to_jstring(env, json)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_processGrayFrame(
     env: JNIEnv,
     _class: JClass,
     data: JByteArray,
     width: jint,
     height: jint,
+    local_hour: jint,
 ) -> jint {
     if width <= 0 || height <= 0 {
         return -1;
@@ -91,6 +374,37 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processGrayFrame(
         *dst = src as u8;
     }
 
+    let now = now_ms();
+    let hour = local_hour.clamp(0, 23) as u8;
+
+    if let Some(cell) = runtime().get() {
+        if let Ok(mut rt) = cell.lock() {
+            let before = rt.alerts.len();
+            let alert = rt.process_frame(&pixels, width as usize, height as usize, hour, now);
+            if let Ok(mut st) = state().lock() {
+                st.frames_processed += 1;
+                st.motion_active = alert.is_some();
+                st.last_changed_ratio = rt.grid.last_changed_ratio();
+                st.last_mean_luma = rt.grid.last_mean_luma();
+                st.last_changed_map = changed_map_string(rt.grid.last_changed_cells());
+            }
+            return match alert {
+                Some(a) if rt.alerts.len() > before => {
+                    // Сохраняем id новой тревоги, чтобы прослойка привязала снимок и ролик.
+                    let mut st = state().lock().ok();
+                    if let Some(s) = st.as_mut() {
+                        s.last_changed_map = changed_map_string(a.changed_cells);
+                    }
+                    drop(st);
+                    LAST_ALERT_ID.with(|slot| *slot.borrow_mut() = Some(a.id));
+                    2
+                }
+                Some(_) => 1,
+                None => 0,
+            };
+        }
+    }
+
     let Ok(mut guard) = state().lock() else {
         return -1;
     };
@@ -106,6 +420,175 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processGrayFrame(
     guard.last_mean_luma = result.mean_luma;
     guard.last_changed_map = changed_map_string(result.changed_cells);
     if result.is_motion { 1 } else { 0 }
+}
+
+thread_local! {
+    static LAST_ALERT_ID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_takeLastAlertId(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let id = LAST_ALERT_ID.with(|slot| slot.borrow_mut().take());
+    match id {
+        Some(value) => to_jstring(env, value),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Отправка тревоги со снимком владельцу в Telegram (вызывается фоновой службой при новом событии).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramAlert(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+    owner_chat_id: jlong,
+    alert_id: JString,
+    caption: JString,
+    jpeg_path: JString,
+) -> jboolean {
+    if owner_chat_id == 0 {
+        return 0;
+    }
+    let token: String = match env.get_string(&token) {
+        Ok(s) => s.into(),
+        Err(_) => return 0,
+    };
+    let alert_id: String = match env.get_string(&alert_id) {
+        Ok(s) => s.into(),
+        Err(_) => return 0,
+    };
+    let caption: String = match env.get_string(&caption) {
+        Ok(s) => s.into(),
+        Err(_) => return 0,
+    };
+    let jpeg_path: String = match env.get_string(&jpeg_path) {
+        Ok(s) => s.into(),
+        Err(_) => return 0,
+    };
+    let Ok(jpeg) = std::fs::read(jpeg_path) else {
+        return 0;
+    };
+    let transport = HttpTransport::new(token);
+    let mut bot = BotEngine::new(
+        transport,
+        BotConfig {
+            place: caption.clone(),
+            ..BotConfig::default()
+        },
+        owner_chat_id,
+    );
+    if bot.send_alert(&alert_id, &caption, jpeg, now_ms()).is_ok() {
+        1
+    } else {
+        0
+    }
+}
+
+/// Опрос `getUpdates` в фоне: первый `/start` становится владельцем, кнопки тревог применяются к ядру.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+    owner_chat_id: jlong,
+    offset: jlong,
+) -> jstring {
+    let token: String = match env.get_string(&token) {
+        Ok(s) => s.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let transport = HttpTransport::new(token.clone());
+    let updates = match transport.get_updates(offset) {
+        Ok(u) => u,
+        Err(_) => return to_jstring(env, r#"{"ok":false}"#.to_string()),
+    };
+    let mut next_offset = offset;
+    let mut new_owner = owner_chat_id;
+    let mut start_chat = None;
+
+    for u in &updates {
+        next_offset = next_offset.max(u.update_id + 1);
+        if new_owner == 0 {
+            if let Some(msg) = &u.message {
+                if msg.chat.kind == "private" && msg.text.trim() == "/start" {
+                    new_owner = msg.chat.id;
+                    start_chat = Some(msg.chat.id);
+                }
+            }
+        }
+    }
+
+    let Some(cell) = runtime().get() else {
+        return to_jstring(env, r#"{"ok":true}"#.to_string());
+    };
+    let mut actions_json = Vec::new();
+    if let Ok(mut rt) = cell.lock() {
+        if new_owner != 0 {
+            let mut bot = BotEngine::new(
+                transport,
+                BotConfig {
+                    place: rt.settings.place_name.clone(),
+                    ..BotConfig::default()
+                },
+                new_owner,
+            );
+            for a in &rt.alerts {
+                if matches!(a.status, AlertStatus::Active | AlertStatus::Confirmed) {
+                    let _ = bot.track_alert(&a.id, &rt.settings.place_name, a.started_at_ms);
+                }
+            }
+            let actions = bot.handle_updates(&updates, now_ms());
+            for action in actions {
+                match action {
+                    crate::telegram::BotAction::StartEmergencyRecording { alert_id } => {
+                        let _ = rt.confirm_alert(&alert_id);
+                        actions_json.push(format!(r#"{{"emergency":"{alert_id}"}}"#));
+                    }
+                    crate::telegram::BotAction::EditAlertButtons { alert_id, status, .. } => {
+                        if status == crate::telegram::EventStatus::FalseAlarm {
+                            let _ = rt.mark_false_alarm(&alert_id, now_ms());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if let Some(chat_id) = start_chat {
+        let welcome = "nokcam подключён. Теперь тревоги с этой камеры будут приходить сюда.";
+        let _ = HttpTransport::new(token).call(
+            "sendMessage",
+            &serde_json::json!({"chat_id": chat_id, "text": welcome}),
+        );
+    }
+
+    to_jstring(
+        env,
+        format!(
+            r#"{{"ok":true,"owner_chat_id":{new_owner},"next_offset":{next_offset},"actions":[{}]}}"#,
+            actions_json.join(",")
+        ),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_markSnapshot(
+    mut env: JNIEnv,
+    _class: JClass,
+    alert_id: JString,
+    path: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else { return 0 };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let Ok(id) = env.get_string(&alert_id) else { return 0 };
+    let Ok(p) = env.get_string(&path) else { return 0 };
+    let id: String = id.into();
+    let p: String = p.into();
+    if rt.attach_snapshot(&id, p).is_ok() { 1 } else { 0 }
 }
 
 #[unsafe(no_mangle)]
@@ -136,8 +619,5 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_statusJson(
     let Ok(json) = serde_json::to_string(&payload) else {
         return std::ptr::null_mut();
     };
-    match env.new_string(json) {
-        Ok(s) => s.into_raw(),
-        Err(_) => std::ptr::null_mut(),
-    }
+    to_jstring(env, json)
 }

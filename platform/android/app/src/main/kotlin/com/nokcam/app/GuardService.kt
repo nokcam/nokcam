@@ -12,10 +12,15 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 
-/** Служба переднего плана с постоянным уведомлением «Охрана работает» (ТЗ, п. 5.11). */
+/** Служба переднего плана: держит процесс живым, пока активна охрана или наблюдение (ТЗ, п. 5.11). */
 class GuardService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        GuardEngine.init(applicationContext)
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -71,6 +76,7 @@ class GuardService : Service() {
         const val ACTION_STOP = "com.nokcam.app.STOP_GUARD"
 
         fun start(context: Context) {
+            GuardEngine.init(context)
             val intent = Intent(context, GuardService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

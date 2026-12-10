@@ -108,6 +108,8 @@ pub struct MotionGrid {
     masked: [bool; CELL_COUNT],
     initialized: bool,
     last_mean_luma: Option<f32>,
+    last_changed_ratio: f32,
+    last_changed_cells: [u64; 3],
 }
 
 impl MotionGrid {
@@ -118,7 +120,21 @@ impl MotionGrid {
             masked: [false; CELL_COUNT],
             initialized: false,
             last_mean_luma: None,
+            last_changed_ratio: 0.0,
+            last_changed_cells: [0; 3],
         }
+    }
+
+    pub fn last_changed_ratio(&self) -> f32 {
+        self.last_changed_ratio
+    }
+
+    pub fn last_mean_luma(&self) -> f32 {
+        self.last_mean_luma.unwrap_or(0.0)
+    }
+
+    pub fn last_changed_cells(&self) -> [u64; 3] {
+        self.last_changed_cells
     }
 
     /// Кисть «не следить» по клетке сетки (ТЗ, п. 5.4).
@@ -263,6 +279,8 @@ impl MotionGrid {
         }
 
         let blob = largest_blob_cells(changed_cells);
+        self.last_changed_ratio = changed_ratio;
+        self.last_changed_cells = changed_cells;
         Some(MotionFrameResult {
             mean_luma,
             prev_mean_luma: prev_mean,

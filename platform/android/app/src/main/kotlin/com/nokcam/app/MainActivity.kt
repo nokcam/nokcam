@@ -12,31 +12,28 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
-import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.view.PreviewView
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import java.io.File
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private lateinit var webView: WebView
-    private lateinit var previewView: PreviewView
-    private lateinit var cameraController: CameraController
     private val prefs by lazy { getSharedPreferences("nokcam", Context.MODE_PRIVATE) }
     private val secretStore by lazy { SecretStore(this) }
-    private val audioController by lazy { AudioController(this) }
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            showCameraPreview()
+            GuardEngine.startCamera()
         } else {
             Log.w("nokcam", "Разрешение на камеру отклонено")
         }
@@ -54,58 +51,33 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        previewView = PreviewView(this).apply { visibility = View.GONE }
         webView = WebView(this)
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
         webView.webViewClient = WebViewClient()
         webView.addJavascriptInterface(NokcamJsBridge(), "NokcamBridge")
 
-        val root = FrameLayout(this).apply {
-            addView(previewView, FrameLayout.LayoutParams(-1, -1))
-            addView(webView, FrameLayout.LayoutParams(-1, -1))
-        }
+        val root = FrameLayout(this)
         setContentView(root)
-
-        cameraController = CameraController(
-            this,
-            this,
-            previewView,
-            onMotionSnapshot = { file ->
-                Log.i("nokcam", "Сохранён снимок события: ${file.name}")
-            },
-            onPreviewFrame = { base64, motion ->
-                runOnUiThread {
-                    webView.evaluateJavascript(
-                        "window.onPreviewFrame && window.onPreviewFrame('$base64', $motion)",
-                        null,
-                    )
-                }
-            },
-        )
+        GuardEngine.attachUi(this, root, webView)
+        root.addView(webView, FrameLayout.LayoutParams(-1, -1))
         webView.loadUrl("file:///android_asset/index.html")
     }
 
     override fun onResume() {
         super.onResume()
-        if (::cameraController.isInitialized) {
-            notifyPermissionResult(cameraController.hasPermission())
+        if (::webView.isInitialized) {
+            notifyPermissionResult(GuardEngine.hasCameraPermission())
             notifyReliabilityState()
         }
     }
 
     override fun onDestroy() {
-        audioController.stopSiren()
-        audioController.setSpeakerKeepAlive(false)
-        cameraController.stop()
-        webView.destroy()
+        if (::webView.isInitialized) {
+            GuardEngine.detachUi(webView)
+            webView.destroy()
+        }
         super.onDestroy()
-    }
-
-    private fun showCameraPreview() {
-        previewView.visibility = View.VISIBLE
-        cameraController.start()
-        notifyPermissionResult(true)
     }
 
     private fun notifyPermissionResult(granted: Boolean) {
@@ -133,6 +105,60 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /** Снятие охраны: системная биометрия/блокировка Android, а при её отсутствии — проверка PIN. */
+    private fun requestSecureDisarm(pin: String) {
+        val hasPin = prefs.getBoolean("pin_set", false)
+        val canAuth = BiometricManager.from(this).canAuthenticate(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            } else {
+                BiometricManager.Authenticators.BIOMETRIC_WEAK
+            }
+        ) == BiometricManager.BIOMETRIC_SUCCESS
+
+        if (!canAuth) {
+            val verified = hasPin && pin.length == 4 && secretStore.verifyPin(pin)
+            val arg = if (verified) "__verified__" else pin
+            val result = NativeBridge.verifyPinAndDisarm(arg, hasPin)
+            notifyDisarmResult(result)
+            return
+        }
+
+        val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    val res = NativeBridge.verifyPinAndDisarm("__verified__", false)
+                    notifyDisarmResult(res)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    Log.w("nokcam", "Биометрия отменена: $errString")
+                }
+            })
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Снять охрану?")
+            .setSubtitle("Подтвердите личность владельца устройства")
+            .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setAllowedAuthenticators(
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    setDeviceCredentialAllowed(true)
+                }
+            }
+            .build()
+        prompt.authenticate(info)
+    }
+
+    private fun notifyDisarmResult(resultJson: String) {
+        webView.evaluateJavascript(
+            "window.onDisarmResult && window.onDisarmResult($resultJson)",
+            null,
+        )
+    }
+
     inner class NokcamJsBridge {
         @JavascriptInterface
         fun status(): String = try {
@@ -143,7 +169,10 @@ class MainActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
-        fun hasCameraPermission(): Boolean = cameraController.hasPermission()
+        fun getHomeState(): String = NativeBridge.homeStateJson()
+
+        @JavascriptInterface
+        fun hasCameraPermission(): Boolean = GuardEngine.hasCameraPermission()
 
         @JavascriptInterface
         fun hasNotificationPermission(): Boolean = this@MainActivity.hasNotificationPermission()
@@ -184,8 +213,8 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun startCamera() {
             runOnUiThread {
-                if (cameraController.hasPermission()) {
-                    showCameraPreview()
+                if (GuardEngine.hasCameraPermission()) {
+                    GuardEngine.startCamera()
                 } else {
                     cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                 }
@@ -194,19 +223,17 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun stopCamera() {
-            runOnUiThread {
-                cameraController.stop()
-                previewView.visibility = View.GONE
-            }
+            runOnUiThread { GuardEngine.stopCamera() }
         }
 
         @JavascriptInterface
         fun setPreviewEnabled(enabled: Boolean) {
-            cameraController.previewEnabled = enabled
+            GuardEngine.setPreviewEnabled(enabled)
         }
 
         @JavascriptInterface
-        fun snapshotCount(): Int = File(filesDir, "events").listFiles()?.size ?: 0
+        fun snapshotCount(): Int =
+            File(filesDir, "events/snapshots").listFiles()?.size ?: 0
 
         @JavascriptInterface
         fun openUrl(url: String) {
@@ -238,35 +265,77 @@ class MainActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
-        fun setPin(pin: String) {
-            if (pin.length == 4 && pin.all { it.isDigit() }) {
+        fun setPin(pin: String): Boolean {
+            return if (pin.length == 4 && pin.all { it.isDigit() }) {
                 secretStore.setPin(pin)
+                prefs.edit().putBoolean("pin_set", true).apply()
+                true
+            } else {
+                false
             }
         }
 
         @JavascriptInterface
-        fun armGuard() {
+        fun requestArm(delaySecs: Int): Boolean {
             prefs.edit().putBoolean("guard_armed", true).apply()
             GuardService.start(this@MainActivity)
+            return NativeBridge.requestArm(delaySecs)
         }
 
         @JavascriptInterface
-        fun disarmGuard() {
+        fun armNow(): Boolean = NativeBridge.armNow()
+
+        @JavascriptInterface
+        fun cancelArm(): Boolean {
             prefs.edit().putBoolean("guard_armed", false).apply()
-            GuardService.stop(this@MainActivity)
+            return NativeBridge.cancelArm()
         }
 
         @JavascriptInterface
-        fun isGuardArmed(): Boolean = prefs.getBoolean("guard_armed", false)
+        fun requestDisarm(pin: String) {
+            runOnUiThread { requestSecureDisarm(pin) }
+        }
+
+        @JavascriptInterface
+        fun isGuardArmed(): Boolean =
+            try {
+                org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard") == "armed"
+            } catch (e: Exception) {
+                false
+            }
+
+        @JavascriptInterface
+        fun markFalseAlarm(alertId: String): String = NativeBridge.markFalseAlarm(alertId)
+
+        @JavascriptInterface
+        fun undoFalseAlarm(alertId: String): Boolean = NativeBridge.undoFalseAlarm(alertId)
+
+        @JavascriptInterface
+        fun confirmAlert(alertId: String): Boolean {
+            val ok = NativeBridge.confirmAlert(alertId)
+            if (ok) GuardEngine.setEmergencyRecording(true)
+            return ok
+        }
+
+        @JavascriptInterface
+        fun setSensitivity(percent: Int): Boolean = NativeBridge.setSensitivity(percent)
+
+        @JavascriptInterface
+        fun setMaskedCells(maskCsv: String): String = NativeBridge.setMaskedCells(maskCsv)
 
         @JavascriptInterface
         fun testSirenQuiet() {
-            runOnUiThread { audioController.playSiren(3_000, testQuiet = true) }
+            runOnUiThread { GuardEngine.playSiren(3_000, testQuiet = true) }
+        }
+
+        @JavascriptInterface
+        fun startSiren(durationSecs: Int) {
+            runOnUiThread { GuardEngine.playSiren(durationSecs * 1_000L, testQuiet = false) }
         }
 
         @JavascriptInterface
         fun stopSiren() {
-            runOnUiThread { audioController.stopSiren() }
+            runOnUiThread { GuardEngine.stopSiren() }
         }
 
         @JavascriptInterface
