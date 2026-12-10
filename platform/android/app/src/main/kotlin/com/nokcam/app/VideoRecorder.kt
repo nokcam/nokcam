@@ -49,7 +49,12 @@ class VideoRecorder(
         analysis: ImageAnalysis,
     ): VideoCapture<Recorder> {
         val recorder = Recorder.Builder()
-            .setQualitySelector(QualitySelector.from(Quality.SD))
+            .setQualitySelector(
+                QualitySelector.fromOrderedList(
+                    listOf(Quality.SD, Quality.HD, Quality.FHD),
+                    androidx.camera.video.FallbackStrategy.lowerQualityOrHigherThan(Quality.SD),
+                )
+            )
             .build()
         val videoCapture = VideoCapture.withOutput(recorder)
         val group = UseCaseGroup.Builder()

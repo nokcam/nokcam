@@ -18,6 +18,8 @@
 | Компонент | Назначение | Лицензия |
 | --- | --- | --- |
 | AndroidX Core / Activity | Совместимость с Android 7.0+ | Apache-2.0 |
+| AndroidX Fragment (`1.8.6`) | Хост `FragmentActivity` для системных диалогов и совместимость с ActivityResultRegistry | Apache-2.0 |
+| AndroidX Biometric (`1.1.0`) | Подтверждение личности (отпечаток / код устройства) при снятии охраны | Apache-2.0 |
 | CameraX (`core`, `camera2`, `lifecycle`, `video`, `view`) | Предпросмотр, анализ кадров, аппаратная запись H.264 в MP4 | Apache-2.0 |
 | Kotlin / Kotlinx | Язык тонкой прослойки | Apache-2.0 |
 

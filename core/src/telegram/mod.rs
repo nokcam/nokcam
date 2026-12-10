@@ -49,6 +49,21 @@ impl std::fmt::Display for TelegramError {
 /// Транспорт Bot API: принимает имя метода и JSON-тело, возвращает поле `result`.
 pub trait Transport: Send + Sync {
     fn call(&self, method: &str, payload: &Value) -> Result<Value, TelegramError>;
+
+    /// Отправка снимка с подписью и клавиатурой одним сообщением (multipart в HTTP, заглушка в моках).
+    fn send_photo(
+        &self,
+        chat_id: i64,
+        caption: &str,
+        jpeg: &[u8],
+        reply_markup: &Value,
+    ) -> Result<Value, TelegramError> {
+        let _ = jpeg;
+        self.call(
+            "sendPhoto",
+            &json!({"chat_id": chat_id, "caption": caption, "reply_markup": reply_markup}),
+        )
+    }
 }
 
 /// Боевой HTTP-транспорт поверх `ureq` + `rustls` (без OpenSSL, подходит для Android 7).
@@ -73,9 +88,50 @@ impl HttpTransport {
             token: token.into(),
         }
     }
+
+    /// Получить пачку обновлений `getUpdates` (короткий опрос из фоновой службы).
+    pub fn get_updates(&self, offset: i64) -> Result<Vec<Update>, TelegramError> {
+        let value = self.call("getUpdates", &json!({"offset": offset, "timeout": 0}))?;
+        let arr = value.as_array().ok_or_else(|| TelegramError::Protocol("updates not array".into()))?;
+        Ok(arr
+            .iter()
+            .filter_map(|v| serde_json::from_value(v.clone()).ok())
+            .collect())
+    }
 }
 
 impl Transport for HttpTransport {
+    fn send_photo(
+        &self,
+        chat_id: i64,
+        caption: &str,
+        jpeg: &[u8],
+        reply_markup: &Value,
+    ) -> Result<Value, TelegramError> {
+        let boundary = format!("nokcam-{:x}", chat_id.unsigned_abs());
+        let mut body = Vec::with_capacity(jpeg.len() + 1024);
+        let mut add_field = |name: &str, value: &str| {
+            body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+        };
+        add_field("chat_id", &chat_id.to_string());
+        add_field("caption", caption);
+        add_field("reply_markup", &reply_markup.to_string());
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"event.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(jpeg);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let url = format!("{}/bot{}/sendPhoto", self.api_root, self.token);
+        let mut response = self
+            .agent
+            .post(&url)
+            .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
+            .send(body.as_slice())
+            .map_err(map_http_error)?;
+        parse_api_response(&mut response)
+    }
+
     fn call(&self, method: &str, payload: &Value) -> Result<Value, TelegramError> {
         let url = format!("{}/bot{}/{}", self.api_root, self.token, method);
         let body =
@@ -85,30 +141,36 @@ impl Transport for HttpTransport {
             .post(&url)
             .header("Content-Type", "application/json")
             .send(body.as_bytes())
-            .map_err(|e| match e {
-                ureq::Error::StatusCode(code @ (400..=499)) if code != 429 => {
-                    TelegramError::Fatal {
-                        status: code,
-                        description: format!("HTTP {code}"),
-                    }
-                }
-                other => TelegramError::Retryable {
-                    description: other.to_string(),
-                },
-            })?;
-        let text = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| TelegramError::Retryable {
-                description: e.to_string(),
-            })?;
-        let parsed: Value =
-            serde_json::from_str(&text).map_err(|e| TelegramError::Protocol(e.to_string()))?;
-        if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
-            return Err(TelegramError::Protocol("ok != true".to_string()));
-        }
-        Ok(parsed.get("result").cloned().unwrap_or(Value::Null))
+            .map_err(map_http_error)?;
+        parse_api_response(&mut response)
     }
+}
+
+fn map_http_error(e: ureq::Error) -> TelegramError {
+    match e {
+        ureq::Error::StatusCode(code @ (400..=499)) if code != 429 => TelegramError::Fatal {
+            status: code,
+            description: format!("HTTP {code}"),
+        },
+        other => TelegramError::Retryable {
+            description: other.to_string(),
+        },
+    }
+}
+
+fn parse_api_response(response: &mut ureq::http::Response<ureq::Body>) -> Result<Value, TelegramError> {
+    let text = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| TelegramError::Retryable {
+            description: e.to_string(),
+        })?;
+    let parsed: Value =
+        serde_json::from_str(&text).map_err(|e| TelegramError::Protocol(e.to_string()))?;
+    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(TelegramError::Protocol("ok != true".to_string()));
+    }
+    Ok(parsed.get("result").cloned().unwrap_or(Value::Null))
 }
 
 /// Действия, которые движок просит выполнить (в тестах проверяются напрямую).
@@ -198,6 +260,20 @@ impl<T: Transport> BotEngine<T> {
         &self.alerts
     }
 
+    /// Зарегистрировать активную тревогу из восстановленного состояния ядра без повторной отправки фото.
+    pub fn track_alert(&mut self, alert_id: &str, place: &str, started_at_ms: i64) {
+        if self.alerts.iter().any(|a| a.id == alert_id) {
+            return;
+        }
+        self.alerts.push(AlertEvent {
+            id: alert_id.to_string(),
+            place: place.to_string(),
+            started_at_ms,
+            status: EventStatus::Active,
+            message_ids: Vec::new(),
+        });
+    }
+
     pub fn create_invite(&mut self, code: &str, role: Role, now_ms: i64) -> Result<(), String> {
         if self.invites.iter().any(|i| i.code == code) {
             return Err("код уже существует".to_string());
@@ -235,13 +311,11 @@ impl<T: Transport> BotEngine<T> {
         };
         let mut actions = Vec::new();
         for person in self.active_people(now_ms) {
-            let result = self.transport.call(
-                "sendPhoto",
-                &json!({
-                    "chat_id": person.chat_id,
-                    "caption": caption,
-                    "reply_markup": reply_markup(alert_id, person.role),
-                }),
+            let result = self.transport.send_photo(
+                person.chat_id,
+                caption,
+                &jpeg,
+                &reply_markup(alert_id, person.role),
             );
             match result {
                 Ok(value) => {

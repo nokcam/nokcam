@@ -30,8 +30,9 @@ class CameraController(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
     private val previewView: PreviewView,
-    private val onMotionSnapshot: (File) -> Unit,
+    private val onMotionSnapshot: (String, File) -> Unit,
     private val onPreviewFrame: (String, Int) -> Unit,
+    private val onNewAlert: (String) -> Unit,
 ) {
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
@@ -40,6 +41,7 @@ class CameraController(
     private val videoRecorder = VideoRecorder(context, File(context.filesDir, "events/videos"))
     private var motionLatched = false
     @Volatile var previewEnabled = false
+    @Volatile var recordAudioEnabled = false
     private var lastPreviewAt = 0L
     private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
 
@@ -95,7 +97,7 @@ class CameraController(
     fun setEmergencyRecording(active: Boolean) {
         if (active) {
             videoCapture?.let { capture ->
-                videoRecorder.startEventRecording(capture, withAudio = true, emergency = true) { _, _ -> }
+                videoRecorder.startEventRecording(capture, withAudio = recordAudioEnabled, emergency = true) { _, _ -> }
             }
         } else {
             videoRecorder.stopEventRecording(keepEmergency = false)
@@ -115,7 +117,8 @@ class CameraController(
     private fun analyzeFrame(proxy: ImageProxy) {
         try {
             val gray = extractLuma(proxy) ?: return
-            val motion = NativeBridge.processGrayFrame(gray, proxy.width, proxy.height)
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            val motion = NativeBridge.processGrayFrame(gray, proxy.width, proxy.height, hour)
             if (previewEnabled) {
                 val now = System.currentTimeMillis()
                 if (now - lastPreviewAt >= 200) {
@@ -124,12 +127,16 @@ class CameraController(
                     if (jpeg != null) onPreviewFrame(jpeg, motion)
                 }
             }
-            if (motion == 1 && !motionLatched) {
+            if (motion == 2) {
                 motionLatched = true
-                captureSnapshot()
+                val alertId = NativeBridge.takeLastAlertId() ?: return
+                captureSnapshot(alertId)
                 videoCapture?.let { capture ->
-                    videoRecorder.startEventRecording(capture, withAudio = true, emergency = false) { _, _ -> }
+                    videoRecorder.startEventRecording(capture, withAudio = recordAudioEnabled, emergency = false) { _, _ -> }
                 }
+                onNewAlert(alertId)
+            } else if (motion == 1) {
+                motionLatched = true
             } else if (motion == 0) {
                 motionLatched = false
             }
@@ -183,9 +190,9 @@ class CameraController(
         null
     }
 
-    private fun captureSnapshot() {
+    private fun captureSnapshot(alertId: String) {
         val capture = imageCapture ?: return
-        val dir = File(context.filesDir, "events").apply { mkdirs() }
+        val dir = File(context.filesDir, "events/snapshots").apply { mkdirs() }
         val file = File(dir, "event_${dateFormat.format(Date())}.jpg")
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
         capture.takePicture(
@@ -193,7 +200,7 @@ class CameraController(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    onMotionSnapshot(file)
+                    onMotionSnapshot(alertId, file)
                 }
 
                 override fun onError(exception: ImageCaptureException) {

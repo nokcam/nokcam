@@ -10,7 +10,58 @@ object NativeBridge {
     external fun abiVersion(): Int
 
     @JvmStatic
-    external fun processGrayFrame(data: ByteArray, width: Int, height: Int): Int
+    external fun initRuntime(rootPath: String): Boolean
+
+    @JvmStatic
+    external fun homeStateJson(): String
+
+    @JvmStatic
+    external fun requestArm(exitDelaySecs: Int): Boolean
+
+    @JvmStatic
+    external fun armNow(): Boolean
+
+    @JvmStatic
+    external fun cancelArm(): Boolean
+
+    @JvmStatic
+    external fun verifyPinAndDisarm(pin: String, hasPin: Boolean): String
+
+    @JvmStatic
+    external fun markFalseAlarm(alertId: String): String
+
+    @JvmStatic
+    external fun undoFalseAlarm(alertId: String): Boolean
+
+    @JvmStatic
+    external fun confirmAlert(alertId: String): Boolean
+
+    @JvmStatic
+    external fun setSensitivity(percent: Int): Boolean
+
+    @JvmStatic
+    external fun setMaskedCells(maskCsv: String): String
+
+    @JvmStatic
+    external fun sendTelegramAlert(
+        token: String,
+        ownerChatId: Long,
+        alertId: String,
+        caption: String,
+        jpegPath: String,
+    ): Boolean
+
+    @JvmStatic
+    external fun pollTelegram(token: String, ownerChatId: Long, offset: Long): String
+
+    @JvmStatic
+    external fun processGrayFrame(data: ByteArray, width: Int, height: Int, localHour: Int): Int
+
+    @JvmStatic
+    external fun takeLastAlertId(): String?
+
+    @JvmStatic
+    external fun markSnapshot(alertId: String, path: String): Boolean
 
     @JvmStatic
     external fun statusJson(): String
