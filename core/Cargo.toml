@@ -1,0 +1,14 @@
+[package]
+name = "nokcam_core"
+description = "Переносимое ядро nokcam: детектор движения, события, хранение и протоколы"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "nokcam_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]

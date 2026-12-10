@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>nokcam</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; background: #101418; color: #e8edf2; }
+    main { max-width: 480px; margin: 0 auto; padding: 24px 16px; }
+    h1 { font-size: 22px; margin: 0 0 8px; }
+    .status { padding: 12px; border-radius: 8px; background: #1c242c; margin-top: 16px; }
+    .muted { color: #9aa7b4; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>nokcam</h1>
+    <p class="muted">Open-source security for the devices you already have.</p>
+    <div class="status" id="status">Ядро загружается…</div>
+  </main>
+  <script>
+    (function () {
+      var el = document.getElementById("status");
+      if (window.NokcamBridge && typeof window.NokcamBridge.status === "function") {
+        el.textContent = window.NokcamBridge.status();
+      } else {
+        el.textContent = "Сборка 0.1 (pre-release): настройка камеры появится здесь.";
+      }
+    })();
+  </script>
+</body>
+</html>
