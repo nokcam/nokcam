@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var cameraController: CameraController
     private val prefs by lazy { getSharedPreferences("nokcam", Context.MODE_PRIVATE) }
     private val secretStore by lazy { SecretStore(this) }
+    private val audioController by lazy { AudioController(this) }
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -61,6 +62,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        audioController.stopSiren()
+        audioController.setSpeakerKeepAlive(false)
         cameraController.stop()
         webView.destroy()
         super.onDestroy()
@@ -161,5 +164,20 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun isGuardArmed(): Boolean = prefs.getBoolean("guard_armed", false)
+
+        @JavascriptInterface
+        fun testSirenQuiet() {
+            runOnUiThread { audioController.playSiren(3_000, testQuiet = true) }
+        }
+
+        @JavascriptInterface
+        fun stopSiren() {
+            runOnUiThread { audioController.stopSiren() }
+        }
+
+        @JavascriptInterface
+        fun shareDiagnostic() {
+            runOnUiThread { DiagnosticExporter.share(this@MainActivity) }
+        }
     }
 }
