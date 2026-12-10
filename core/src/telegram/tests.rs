@@ -1,0 +1,276 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use serde_json::{Value, json};
+
+use super::types::{CallbackQuery, Chat, Update, User};
+use super::{
+    BotAction, BotConfig, BotEngine, EventStatus, HttpTransport, Role, TelegramError, Transport,
+};
+
+#[derive(Default)]
+struct MockState {
+    calls: Vec<(String, Value)>,
+    fail_chat: Option<i64>,
+}
+
+struct MockTransport {
+    state: Arc<Mutex<MockState>>,
+}
+
+impl MockTransport {
+    fn new() -> (Self, Arc<Mutex<MockState>>) {
+        let state = Arc::new(Mutex::new(MockState::default()));
+        (
+            Self {
+                state: state.clone(),
+            },
+            state,
+        )
+    }
+}
+
+impl Transport for MockTransport {
+    fn call(&self, method: &str, payload: &Value) -> Result<Value, TelegramError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push((method.to_string(), payload.clone()));
+        if method == "sendPhoto"
+            && state.fail_chat == payload.get("chat_id").and_then(Value::as_i64)
+        {
+            return Err(TelegramError::Fatal {
+                status: 403,
+                description: "bot was blocked by the user".to_string(),
+            });
+        }
+        let next_id = state.calls.len() as i64 + 100;
+        Ok(json!({"message_id": next_id}))
+    }
+}
+
+fn callback(id: &str, user_id: i64, data: &str) -> Update {
+    Update {
+        update_id: user_id,
+        message: None,
+        callback_query: Some(CallbackQuery {
+            id: id.to_string(),
+            from: User {
+                id: user_id,
+                first_name: Some("Гость".to_string()),
+            },
+            data: data.to_string(),
+        }),
+    }
+}
+
+fn start_message(user_id: i64, chat_kind: &str, text: &str) -> Update {
+    Update {
+        update_id: user_id,
+        message: Some(super::types::IncomingMessage {
+            chat: Chat {
+                id: user_id,
+                kind: chat_kind.to_string(),
+            },
+            from: User {
+                id: user_id,
+                first_name: Some("Анна".to_string()),
+            },
+            text: text.to_string(),
+        }),
+        callback_query: None,
+    }
+}
+
+fn engine_with_family() -> (BotEngine<MockTransport>, Arc<Mutex<MockState>>) {
+    let (transport, state) = MockTransport::new();
+    let mut bot = BotEngine::new(transport, BotConfig::default(), 1);
+    bot.create_invite("view-code", Role::Viewer, 1_000).unwrap();
+    bot.create_invite("notify-code", Role::NotifyOnly, 1_000)
+        .unwrap();
+    bot.handle_updates(
+        &[
+            start_message(2, "private", "/start view-code"),
+            start_message(3, "private", "/start notify-code"),
+        ],
+        2_000,
+    );
+    (bot, state)
+}
+
+#[test]
+fn invite_roles_and_single_use_code() {
+    let (mut bot, _) = engine_with_family();
+    assert_eq!(bot.people().len(), 3);
+
+    // Повторное использование того же кода третьим человеком не срабатывает.
+    let actions = bot.handle_updates(&[start_message(4, "private", "/start view-code")], 3_000);
+    assert!(actions.is_empty());
+    assert_eq!(bot.people().len(), 3);
+}
+
+#[test]
+fn expired_invite_is_rejected() {
+    let (transport, _) = MockTransport::new();
+    let mut bot = BotEngine::new(transport, BotConfig::default(), 1);
+    bot.create_invite("old", Role::Viewer, 1_000).unwrap();
+    let day_ms = 24 * 60 * 60 * 1000;
+    let actions = bot.handle_updates(
+        &[start_message(2, "private", "/start old")],
+        1_000 + day_ms + 1,
+    );
+    assert!(actions.is_empty());
+    assert_eq!(bot.people().len(), 1);
+}
+
+#[test]
+fn group_chats_are_ignored() {
+    let (mut bot, _) = engine_with_family();
+    let actions = bot.handle_updates(
+        &[start_message(50, "supergroup", "/start view-code")],
+        3_000,
+    );
+    assert!(actions.is_empty());
+}
+
+#[test]
+fn alert_keyboard_depends_on_role_and_merge_window_works() {
+    let (mut bot, state) = engine_with_family();
+    bot.send_alert("a1", "🚪 Движение Камера 1!", vec![1, 2, 3], 10_000)
+        .unwrap();
+
+    let guard = state.lock().unwrap();
+    assert_eq!(guard.calls.len(), 3);
+    let owner_markup = &guard.calls[0].1["reply_markup"]["inline_keyboard"];
+    let viewer_markup = &guard.calls[1].1["reply_markup"]["inline_keyboard"];
+    let notify_markup = &guard.calls[2].1["reply_markup"]["inline_keyboard"];
+    assert_eq!(owner_markup.as_array().unwrap().len(), 2);
+    assert_eq!(viewer_markup.as_array().unwrap().len(), 1);
+    assert_eq!(notify_markup.as_array().unwrap().len(), 0);
+    drop(guard);
+
+    // Внутри 60-секундного окна повторное движение не шлёт новую тревогу.
+    bot.send_alert("a1", "повтор", vec![], 40_000).unwrap();
+    assert_eq!(state.lock().unwrap().calls.len(), 3);
+}
+
+#[test]
+fn false_alarm_edits_all_chats_and_viewer_cannot_dismiss() {
+    let (mut bot, state) = engine_with_family();
+    bot.send_alert("a1", "Движение", vec![], 10_000).unwrap();
+
+    // Роль «просмотр» не может отметить событие ложным.
+    let denied = bot.handle_updates(&[callback("cb0", 2, "ok:a1")], 12_000);
+    assert!(denied.is_empty());
+    assert_eq!(bot.alerts()[0].status, EventStatus::Active);
+
+    let actions = bot.handle_updates(&[callback("cb1", 1, "ok:a1")], 13_000);
+    let edits = actions
+        .iter()
+        .filter(|a| matches!(a, BotAction::EditAlertButtons { .. }))
+        .count();
+    assert_eq!(edits, 3);
+    assert_eq!(bot.alerts()[0].status, EventStatus::FalseAlarm);
+
+    // Повторное нажатие сообщает «уже отмечено».
+    let again = bot.handle_updates(&[callback("cb2", 1, "ok:a1")], 14_000);
+    assert!(matches!(&again[0], BotAction::AnswerCallback { text, .. } if text == "Уже отмечено"));
+
+    // Новое движение после ложного — новое событие и новая рассылка.
+    let before = state.lock().unwrap().calls.len();
+    bot.send_alert("a2", "Снова движение", vec![], 80_000)
+        .unwrap();
+    assert_eq!(state.lock().unwrap().calls.len(), before + 3);
+}
+
+#[test]
+fn confirm_alarm_starts_recording_and_notifies_others() {
+    let (mut bot, _) = engine_with_family();
+    bot.send_alert("a1", "Движение", vec![], 10_000).unwrap();
+    let actions = bot.handle_updates(&[callback("cb9", 1, "confirm:a1")], 11_000);
+
+    assert!(
+        actions.iter().any(
+            |a| matches!(a, BotAction::StartEmergencyRecording { alert_id } if alert_id == "a1")
+        )
+    );
+    assert_eq!(bot.alerts()[0].status, EventStatus::Confirmed);
+    // По ТЗ 5.5 оповещение продолжается остальным участникам с кнопками (кроме NotifyOnly).
+    let notices = actions
+        .iter()
+        .filter(
+            |a| matches!(a, BotAction::SendMessage { text, .. } if text.contains("запись идёт")),
+        )
+        .count();
+    assert_eq!(notices, 1);
+}
+
+#[test]
+fn fatal_error_from_blocked_recipient_is_surfaced() {
+    let (transport, state) = MockTransport::new();
+    state.lock().unwrap().fail_chat = Some(1);
+    let mut bot = BotEngine::new(transport, BotConfig::default(), 1);
+    let err = bot
+        .send_alert("a1", "Движение", vec![], 10_000)
+        .unwrap_err();
+    assert!(matches!(err, TelegramError::Fatal { status: 403, .. }));
+}
+
+/// Минимальный локальный HTTP-сервер Bot API на 127.0.0.1 для проверки реального HTTP-обмена.
+fn spawn_local_bot_api(status_code: u16) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming().take(4).flatten() {
+            handle_http(stream, status_code);
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn handle_http(mut stream: TcpStream, status_code: u16) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut content_length = 0usize;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            content_length = v.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = vec![0u8; content_length];
+    let _ = reader.read_exact(&mut body);
+    let (status_text, payload) = if status_code == 200 {
+        ("200 OK", r#"{"ok":true,"result":{"message_id":777}}"#)
+    } else {
+        (
+            "403 Forbidden",
+            r#"{"ok":false,"description":"Forbidden: bot was blocked"}"#,
+        )
+    };
+    let response = format!(
+        "HTTP/1.1 {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+}
+
+#[test]
+fn http_transport_works_against_local_server() {
+    let root = spawn_local_bot_api(200);
+    let transport = HttpTransport::with_api_root(root, "test-token");
+    let result = transport.call("sendPhoto", &json!({"chat_id": 1})).unwrap();
+    assert_eq!(result["message_id"], 777);
+}
+
+#[test]
+fn http_transport_maps_403_to_fatal() {
+    let root = spawn_local_bot_api(403);
+    let transport = HttpTransport::with_api_root(root, "test-token");
+    let err = transport
+        .call("sendPhoto", &json!({"chat_id": 1}))
+        .unwrap_err();
+    assert!(matches!(err, TelegramError::Fatal { status: 403, .. }));
+}

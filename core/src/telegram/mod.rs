@@ -1,0 +1,428 @@
+//! Telegram Bot API: роли, приглашения, тревоги с кнопками и простая очередь (ТЗ, п. 5.5).
+//! Ядро общается с Telegram только через трейт `Transport`; в тестах используется локальный сервер.
+
+#[cfg(test)]
+mod tests;
+mod types;
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+pub use types::{AlertEvent, EventStatus, Invite, Person, Role};
+
+use types::{CallbackQuery, Update};
+
+const CALLBACK_OK: &str = "ok";
+const CALLBACK_CONFIRM: &str = "confirm";
+const CALLBACK_CLIP: &str = "clip";
+const CALLBACK_LIVE: &str = "live";
+
+/// Ошибки взаимодействия с Bot API (ТЗ, п. 5.5 и 5.10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TelegramError {
+    /// HTTP 400/401/403 — повторять бессмысленно, фиксируем и сообщаем карточкой TG.
+    Fatal {
+        status: u16,
+        description: String,
+    },
+    /// Сетевой сбой или 429/5xx — допускается повтор с паузой.
+    Retryable {
+        description: String,
+    },
+    Protocol(String),
+}
+
+impl std::fmt::Display for TelegramError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fatal {
+                status,
+                description,
+            } => write!(f, "Telegram {status}: {description}"),
+            Self::Retryable { description } => write!(f, "Telegram retryable: {description}"),
+            Self::Protocol(msg) => write!(f, "Telegram protocol: {msg}"),
+        }
+    }
+}
+
+/// Транспорт Bot API: принимает имя метода и JSON-тело, возвращает поле `result`.
+pub trait Transport: Send + Sync {
+    fn call(&self, method: &str, payload: &Value) -> Result<Value, TelegramError>;
+}
+
+/// Боевой HTTP-транспорт поверх `ureq` + `rustls` (без OpenSSL, подходит для Android 7).
+pub struct HttpTransport {
+    agent: ureq::Agent,
+    api_root: String,
+    token: String,
+}
+
+impl HttpTransport {
+    pub fn new(token: impl Into<String>) -> Self {
+        Self::with_api_root("https://api.telegram.org", token)
+    }
+
+    pub fn with_api_root(api_root: impl Into<String>, token: impl Into<String>) -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(40)))
+            .build();
+        Self {
+            agent: config.into(),
+            api_root: api_root.into().trim_end_matches('/').to_string(),
+            token: token.into(),
+        }
+    }
+}
+
+impl Transport for HttpTransport {
+    fn call(&self, method: &str, payload: &Value) -> Result<Value, TelegramError> {
+        let url = format!("{}/bot{}/{}", self.api_root, self.token, method);
+        let body =
+            serde_json::to_string(payload).map_err(|e| TelegramError::Protocol(e.to_string()))?;
+        let mut response = self
+            .agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .send(body.as_bytes())
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(code @ (400..=499)) if code != 429 => {
+                    TelegramError::Fatal {
+                        status: code,
+                        description: format!("HTTP {code}"),
+                    }
+                }
+                other => TelegramError::Retryable {
+                    description: other.to_string(),
+                },
+            })?;
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| TelegramError::Retryable {
+                description: e.to_string(),
+            })?;
+        let parsed: Value =
+            serde_json::from_str(&text).map_err(|e| TelegramError::Protocol(e.to_string()))?;
+        if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(TelegramError::Protocol("ok != true".to_string()));
+        }
+        Ok(parsed.get("result").cloned().unwrap_or(Value::Null))
+    }
+}
+
+/// Действия, которые движок просит выполнить (в тестах проверяются напрямую).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BotAction {
+    SendMessage {
+        chat_id: i64,
+        text: String,
+        alert_id: Option<String>,
+        role: Role,
+    },
+    SendPhoto {
+        chat_id: i64,
+        caption: String,
+        jpeg: Vec<u8>,
+        alert_id: Option<String>,
+        role: Role,
+    },
+    EditAlertButtons {
+        chat_id: i64,
+        message_id: i64,
+        alert_id: String,
+        status: EventStatus,
+    },
+    AnswerCallback {
+        callback_id: String,
+        text: String,
+    },
+    StartEmergencyRecording {
+        alert_id: String,
+    },
+}
+
+/// Настройки движка Telegram.
+#[derive(Debug, Clone)]
+pub struct BotConfig {
+    pub place: String,
+    /// Окно слияния повторных событий в одно, миллисекунды (по умолчанию 60 с).
+    pub merge_window_ms: i64,
+    /// Пауза простой очереди перед следующим получателем, миллисекунды.
+    pub queue_step_ms: i64,
+}
+
+impl Default for BotConfig {
+    fn default() -> Self {
+        Self {
+            place: "Камера 1".to_string(),
+            merge_window_ms: 60_000,
+            queue_step_ms: 180_000,
+        }
+    }
+}
+
+/// Движок бота: хранит людей, приглашения и активные события.
+pub struct BotEngine<T: Transport> {
+    transport: T,
+    config: BotConfig,
+    owner_chat_id: i64,
+    people: Vec<Person>,
+    invites: Vec<Invite>,
+    alerts: Vec<AlertEvent>,
+}
+
+impl<T: Transport> BotEngine<T> {
+    pub fn new(transport: T, config: BotConfig, owner_chat_id: i64) -> Self {
+        Self {
+            transport,
+            config,
+            owner_chat_id,
+            people: vec![Person {
+                chat_id: owner_chat_id,
+                user_id: owner_chat_id,
+                display_name: "Владелец".to_string(),
+                role: Role::Full,
+                expires_at_ms: None,
+            }],
+            invites: Vec::new(),
+            alerts: Vec::new(),
+        }
+    }
+
+    pub fn people(&self) -> &[Person] {
+        &self.people
+    }
+
+    pub fn alerts(&self) -> &[AlertEvent] {
+        &self.alerts
+    }
+
+    pub fn create_invite(&mut self, code: &str, role: Role, now_ms: i64) -> Result<(), String> {
+        if self.invites.iter().any(|i| i.code == code) {
+            return Err("код уже существует".to_string());
+        }
+        self.invites.push(Invite {
+            code: code.to_string(),
+            role,
+            expires_at_ms: now_ms + 24 * 60 * 60 * 1000,
+            used: false,
+        });
+        Ok(())
+    }
+
+    pub fn send_alert(
+        &mut self,
+        alert_id: &str,
+        caption: &str,
+        jpeg: Vec<u8>,
+        now_ms: i64,
+    ) -> Result<Vec<BotAction>, TelegramError> {
+        if let Some(existing) = self.alerts.iter_mut().find(|a| a.id == alert_id) {
+            if existing.started_at_ms + self.config.merge_window_ms > now_ms
+                && existing.status == EventStatus::Active
+            {
+                return Ok(Vec::new());
+            }
+        }
+
+        let mut alert = AlertEvent {
+            id: alert_id.to_string(),
+            place: self.config.place.clone(),
+            started_at_ms: now_ms,
+            status: EventStatus::Active,
+            message_ids: Vec::new(),
+        };
+        let mut actions = Vec::new();
+        for person in self.active_people(now_ms) {
+            let result = self.transport.call(
+                "sendPhoto",
+                &json!({
+                    "chat_id": person.chat_id,
+                    "caption": caption,
+                    "reply_markup": reply_markup(alert_id, person.role),
+                }),
+            );
+            match result {
+                Ok(value) => {
+                    if let Some(msg_id) = value.get("message_id").and_then(Value::as_i64) {
+                        alert.message_ids.push((person.chat_id, msg_id));
+                    }
+                }
+                Err(e @ TelegramError::Fatal { .. }) => {
+                    return Err(e);
+                }
+                Err(TelegramError::Retryable { .. }) | Err(TelegramError::Protocol(_)) => {}
+            }
+            actions.push(BotAction::SendPhoto {
+                chat_id: person.chat_id,
+                caption: caption.to_string(),
+                jpeg: jpeg.clone(),
+                alert_id: Some(alert_id.to_string()),
+                role: person.role,
+            });
+        }
+        self.alerts.push(alert);
+        Ok(actions)
+    }
+
+    /// Обработать пачку обновлений `getUpdates` и вернуть выполненные действия.
+    pub fn handle_updates(&mut self, updates: &[Update], now_ms: i64) -> Vec<BotAction> {
+        let mut actions = Vec::new();
+        for update in updates {
+            if let Some(msg) = &update.message {
+                // Работаем только с личными чатами, группы игнорируем (ТЗ, п. 5.5).
+                if msg.chat.kind != "private" {
+                    continue;
+                }
+                let text = msg.text.trim();
+                if let Some(code) = text.strip_prefix("/start ") {
+                    let code = code.trim();
+                    if let Some(invite) = self
+                        .invites
+                        .iter_mut()
+                        .find(|i| i.code == code && !i.used && i.expires_at_ms > now_ms)
+                    {
+                        invite.used = true;
+                        let role = invite.role;
+                        let name = msg
+                            .from
+                            .first_name
+                            .clone()
+                            .unwrap_or_else(|| "Гость".to_string());
+                        self.people.push(Person {
+                            chat_id: msg.chat.id,
+                            user_id: msg.from.id,
+                            display_name: name.clone(),
+                            role,
+                            expires_at_ms: None,
+                        });
+                        actions.push(BotAction::SendMessage {
+                            chat_id: msg.chat.id,
+                            text: format!("Вы подключены как {role}"),
+                            alert_id: None,
+                            role,
+                        });
+                        actions.push(BotAction::SendMessage {
+                            chat_id: self.owner_chat_id,
+                            text: format!("{name} присоединился к системе"),
+                            alert_id: None,
+                            role: Role::Full,
+                        });
+                    }
+                } else if let Some(name) = text.strip_prefix("/name ") {
+                    if let Some(person) = self.people.iter_mut().find(|p| p.chat_id == msg.chat.id)
+                    {
+                        person.display_name = name.trim().to_string();
+                    }
+                }
+            } else if let Some(cb) = &update.callback_query {
+                self.handle_callback(cb, now_ms, &mut actions);
+            }
+        }
+        actions
+    }
+
+    fn handle_callback(&mut self, cb: &CallbackQuery, now_ms: i64, actions: &mut Vec<BotAction>) {
+        let Some((command, alert_id)) = cb.data.split_once(':') else {
+            return;
+        };
+        let Some(person) = self.active_people(now_ms).find(|p| p.user_id == cb.from.id) else {
+            return;
+        };
+        let person_chat_id = person.chat_id;
+        let role = person.role;
+        let name = person.display_name.clone();
+        let Some(alert) = self.alerts.iter_mut().find(|a| a.id == alert_id) else {
+            return;
+        };
+
+        match command {
+            CALLBACK_OK if role == Role::Full => {
+                if alert.status == EventStatus::FalseAlarm {
+                    actions.push(BotAction::AnswerCallback {
+                        callback_id: cb.id.clone(),
+                        text: "Уже отмечено".to_string(),
+                    });
+                    return;
+                }
+                alert.status = EventStatus::FalseAlarm;
+                for (chat_id, message_id) in &alert.message_ids {
+                    actions.push(BotAction::EditAlertButtons {
+                        chat_id: *chat_id,
+                        message_id: *message_id,
+                        alert_id: alert_id.to_string(),
+                        status: EventStatus::FalseAlarm,
+                    });
+                }
+                actions.push(BotAction::AnswerCallback {
+                    callback_id: cb.id.clone(),
+                    text: "👍 Отмечено: ложное срабатывание".to_string(),
+                });
+                actions.push(BotAction::SendMessage {
+                    chat_id: self.owner_chat_id,
+                    text: format!("👍 {name}: ложное срабатывание ({alert_id})"),
+                    alert_id: None,
+                    role: Role::Full,
+                });
+            }
+            CALLBACK_CONFIRM if role == Role::Full => {
+                alert.status = EventStatus::Confirmed;
+                actions.push(BotAction::StartEmergencyRecording {
+                    alert_id: alert_id.to_string(),
+                });
+                actions.push(BotAction::AnswerCallback {
+                    callback_id: cb.id.clone(),
+                    text: "Тревога подтверждена — запись идёт".to_string(),
+                });
+                // Сигнал не глохнет на одном человеке: остальные получают подтверждение (ТЗ, п. 5.5).
+                for other in self.active_people(now_ms) {
+                    if other.chat_id != person_chat_id && other.role != Role::NotifyOnly {
+                        actions.push(BotAction::SendMessage {
+                            chat_id: other.chat_id,
+                            text: format!("{name} подтвердил(а) тревогу — запись идёт"),
+                            alert_id: Some(alert_id.to_string()),
+                            role: other.role,
+                        });
+                    }
+                }
+            }
+            CALLBACK_CLIP if role != Role::NotifyOnly => {
+                actions.push(BotAction::AnswerCallback {
+                    callback_id: cb.id.clone(),
+                    text: "Готовлю ролик события…".to_string(),
+                });
+            }
+            CALLBACK_LIVE if role != Role::NotifyOnly => {
+                actions.push(BotAction::AnswerCallback {
+                    callback_id: cb.id.clone(),
+                    text: "Открываю просмотр…".to_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn active_people(&self, now_ms: i64) -> impl Iterator<Item = &Person> {
+        self.people
+            .iter()
+            .filter(move |p| p.expires_at_ms.map(|exp| exp > now_ms).unwrap_or(true))
+    }
+}
+
+fn reply_markup(alert_id: &str, role: Role) -> Value {
+    if role == Role::NotifyOnly {
+        return json!({"inline_keyboard": []});
+    }
+    let mut rows = vec![json!([
+        {"text": "Прислать ролик", "callback_data": format!("{CALLBACK_CLIP}:{alert_id}")},
+        {"text": "Вживую", "callback_data": format!("{CALLBACK_LIVE}:{alert_id}")},
+    ])];
+    if role == Role::Full {
+        rows.insert(0, json!([
+            {"text": "Всё в порядке", "callback_data": format!("{CALLBACK_OK}:{alert_id}")},
+            {"text": "Подтвердить тревогу", "callback_data": format!("{CALLBACK_CONFIRM}:{alert_id}")},
+        ]));
+    }
+    json!({"inline_keyboard": rows})
+}
