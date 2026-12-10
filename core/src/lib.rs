@@ -9,6 +9,7 @@ pub mod platform;
 pub mod ram;
 pub mod storage;
 pub mod telegram;
+pub mod wizard;
 
 /// Версия ядра, совпадает с версией пакета в Cargo.toml.
 pub const fn version() -> &'static str {
