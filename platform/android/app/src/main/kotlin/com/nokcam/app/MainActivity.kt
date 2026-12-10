@@ -55,10 +55,30 @@ class MainActivity : ComponentActivity() {
         }
         setContentView(root)
 
-        cameraController = CameraController(this, this, previewView) { file ->
-            Log.i("nokcam", "Сохранён снимок события: ${file.name}")
-        }
+        cameraController = CameraController(
+            this,
+            this,
+            previewView,
+            onMotionSnapshot = { file ->
+                Log.i("nokcam", "Сохранён снимок события: ${file.name}")
+            },
+            onPreviewFrame = { base64, motion ->
+                runOnUiThread {
+                    webView.evaluateJavascript(
+                        "window.onPreviewFrame && window.onPreviewFrame('$base64', $motion)",
+                        null,
+                    )
+                }
+            },
+        )
         webView.loadUrl("file:///android_asset/index.html")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::cameraController.isInitialized) {
+            notifyPermissionResult(cameraController.hasPermission())
+        }
     }
 
     override fun onDestroy() {
@@ -114,6 +134,11 @@ class MainActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
+        fun setPreviewEnabled(enabled: Boolean) {
+            cameraController.previewEnabled = enabled
+        }
+
+        @JavascriptInterface
         fun snapshotCount(): Int = File(filesDir, "events").listFiles()?.size ?: 0
 
         @JavascriptInterface
@@ -128,11 +153,13 @@ class MainActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
-        fun saveBotToken(token: String) {
-            if (token.matches(Regex("^\\d{6,12}:[A-Za-z0-9_-]{30,}$"))) {
+        fun saveBotToken(token: String): Boolean {
+            return if (token.matches(Regex("^\\d{6,12}:[A-Za-z0-9_-]{30,}$"))) {
                 secretStore.putToken(token)
+                true
             } else {
                 Log.w("nokcam", "Отклонён некорректный формат ключа бота")
+                false
             }
         }
 

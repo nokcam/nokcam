@@ -101,6 +101,8 @@ pub enum MotionTestState {
     MotionSeen { elapsed_ms: i64 },
     JitterWarning,
     Passed { delivery_ms: Option<i64> },
+    /// Владелец посмотрел превью на месте и пошёл дальше без похода перед камерой.
+    Skipped,
     FailedTimeout,
 }
 
@@ -200,6 +202,11 @@ impl Wizard {
         }
     }
 
+    /// Синхронизация фактического разрешения Android (включая выдачу в системных настройках).
+    pub fn set_camera_permission(&mut self, granted: bool) {
+        self.state.camera_granted = granted;
+    }
+
     /// К1: продолжить можно только с разрешением камеры (ТЗ, п. 5.3).
     pub fn confirm_permissions(&mut self) -> Result<(), &'static str> {
         if !self.state.camera_granted {
@@ -297,7 +304,18 @@ impl Wizard {
     }
 
     pub fn can_finish_test(&self) -> bool {
-        matches!(self.state.motion_test, MotionTestState::Passed { .. })
+        matches!(
+            self.state.motion_test,
+            MotionTestState::Passed { .. } | MotionTestState::Skipped
+        )
+    }
+
+    /// К4: пропуск живого теста движения — владелец проверяет ракурс по превью и идёт дальше.
+    pub fn skip_motion_test(&mut self) {
+        if self.state.step == WizardStep::MotionTest {
+            self.state.motion_test = MotionTestState::Skipped;
+            self.state.step = WizardStep::Summary;
+        }
     }
 
     pub fn finish_test(&mut self) {
@@ -347,6 +365,14 @@ impl Wizard {
             }
         }
         false
+    }
+
+    /// Отмена обратного отсчёта возвращает на сводку без включения охраны.
+    pub fn cancel_arm_countdown(&mut self) {
+        if self.state.arm_countdown_remaining_secs.is_some() {
+            self.state.arm_countdown_remaining_secs = None;
+            self.state.step = WizardStep::Summary;
+        }
     }
 }
 
@@ -427,6 +453,24 @@ mod tests {
             w.feed_motion_test_frame(0.08, false, 1_000, None);
         }
         assert_eq!(w.state().motion_test, MotionTestState::JitterWarning);
+    }
+
+    #[test]
+    fn skip_motion_test_and_cancel_countdown() {
+        let mut w = Wizard::new();
+        w.start();
+        w.set_camera_permission(true);
+        w.confirm_permissions().unwrap();
+        w.choose_destination(AlertDestination::Nowhere);
+        w.confirm_nowhere();
+        w.placement_done();
+        assert!(!w.can_finish_test());
+        w.skip_motion_test();
+        assert_eq!(w.state().step, WizardStep::Summary);
+        w.start_arm_countdown(60);
+        w.cancel_arm_countdown();
+        assert_eq!(w.state().arm_countdown_remaining_secs, None);
+        assert_eq!(w.state().step, WizardStep::Summary);
     }
 
     #[test]

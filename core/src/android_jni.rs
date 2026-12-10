@@ -16,6 +16,7 @@ struct CoreState {
     motion_active: bool,
     last_changed_ratio: f32,
     last_mean_luma: f32,
+    last_changed_map: String,
 }
 
 impl Default for CoreState {
@@ -26,18 +27,29 @@ impl Default for CoreState {
             motion_active: false,
             last_changed_ratio: 0.0,
             last_mean_luma: 0.0,
+            last_changed_map: "0".repeat(144),
         }
     }
 }
 
+fn changed_map_string(bits: [u64; 3]) -> String {
+    let mut out = String::with_capacity(144);
+    for i in 0..144 {
+        out.push(if (bits[i / 64] >> (i % 64)) & 1 != 0 { '1' } else { '0' });
+    }
+    out
+}
+
 #[derive(Serialize)]
-struct StatusJson<'a> {
-    version: &'a str,
+struct StatusJson {
+    version: &'static str,
     abi: u32,
     frames_processed: u64,
     motion_active: bool,
     changed_ratio: f32,
     mean_luma: f32,
+    /// Строка из 144 символов '0'/'1' — какие клетки сетки 16×9 изменились.
+    changed_map: String,
 }
 
 fn state() -> &'static Mutex<CoreState> {
@@ -92,6 +104,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processGrayFrame(
     guard.motion_active = result.is_motion;
     guard.last_changed_ratio = result.changed_ratio;
     guard.last_mean_luma = result.mean_luma;
+    guard.last_changed_map = changed_map_string(result.changed_cells);
     if result.is_motion { 1 } else { 0 }
 }
 
@@ -108,6 +121,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_statusJson(
             motion_active: guard.motion_active,
             changed_ratio: guard.last_changed_ratio,
             mean_luma: guard.last_mean_luma,
+            changed_map: guard.last_changed_map.clone(),
         },
         Err(_) => StatusJson {
             version: crate::version(),
@@ -116,6 +130,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_statusJson(
             motion_active: false,
             changed_ratio: 0.0,
             mean_luma: 0.0,
+            changed_map: "0".repeat(144),
         },
     };
     let Ok(json) = serde_json::to_string(&payload) else {
