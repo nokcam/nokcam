@@ -3,6 +3,8 @@ package com.nokcam.app
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.util.Base64
 import android.util.Log
 import android.util.Size
 import androidx.camera.core.CameraSelector
@@ -15,6 +17,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -28,6 +31,7 @@ class CameraController(
     private val lifecycleOwner: LifecycleOwner,
     private val previewView: PreviewView,
     private val onMotionSnapshot: (File) -> Unit,
+    private val onPreviewFrame: (String, Int) -> Unit,
 ) {
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
@@ -35,6 +39,8 @@ class CameraController(
     private var videoCapture: androidx.camera.video.VideoCapture<androidx.camera.video.Recorder>? = null
     private val videoRecorder = VideoRecorder(context, File(context.filesDir, "events/videos"))
     private var motionLatched = false
+    @Volatile var previewEnabled = false
+    private var lastPreviewAt = 0L
     private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
 
     fun hasPermission(): Boolean =
@@ -110,6 +116,14 @@ class CameraController(
         try {
             val gray = extractLuma(proxy) ?: return
             val motion = NativeBridge.processGrayFrame(gray, proxy.width, proxy.height)
+            if (previewEnabled) {
+                val now = System.currentTimeMillis()
+                if (now - lastPreviewAt >= 200) {
+                    lastPreviewAt = now
+                    val jpeg = lumaToJpegBase64(gray, proxy.width, proxy.height)
+                    if (jpeg != null) onPreviewFrame(jpeg, motion)
+                }
+            }
             if (motion == 1 && !motionLatched) {
                 motionLatched = true
                 captureSnapshot()
@@ -150,6 +164,23 @@ class CameraController(
             }
         }
         return out
+    }
+
+    /** Маленький кадр яркости 160×90 в JPEG для превью мастера — дёшево и работает на Android 7. */
+    private fun lumaToJpegBase64(gray: ByteArray, width: Int, height: Int): String? = try {
+        val pixels = IntArray(width * height)
+        for (i in gray.indices) {
+            val g = gray[i].toInt() and 0xFF
+            pixels[i] = 0xFF000000.toInt() or (g shl 16) or (g shl 8) or g
+        }
+        val bitmap = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 70, out)
+        bitmap.recycle()
+        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    } catch (e: Exception) {
+        Log.w("nokcam", "Не удалось закодировать кадр превью", e)
+        null
     }
 
     private fun captureSnapshot() {
