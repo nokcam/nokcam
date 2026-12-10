@@ -1,8 +1,10 @@
 //! Ночной режим и «ночной слух» (ТЗ, п. 5.4).
 //! Расписание ночи, адаптивный порог уровня звука по часам суток и детекция света в темноте.
 
+use serde::{Deserialize, Serialize};
+
 /// Расписание ночного режима в минутах от полуночи (поддерживает переход через полночь).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NightSchedule {
     pub start_min: u16,
     pub end_min: u16,
@@ -40,7 +42,7 @@ impl NightSchedule {
 }
 
 /// Настраиваемые параметры ночи (ТЗ, п. 5.4 — регуляторы в «Дополнительно»).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NightConfig {
     /// Длительность свечения фонарика при срабатывании, миллисекунды (по умолчанию 7 с).
     pub torch_duration_ms: i64,
