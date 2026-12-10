@@ -1,0 +1,148 @@
+package com.nokcam.app
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.util.Log
+import android.util.Size
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+/** Прослойка камеры на CameraX: предпросмотр, кадры яркости в ядро и JPEG при движении (ТЗ, 5.3–5.6). */
+class CameraController(
+    private val context: Context,
+    private val lifecycleOwner: LifecycleOwner,
+    private val previewView: PreviewView,
+    private val onMotionSnapshot: (File) -> Unit,
+) {
+    private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var imageCapture: ImageCapture? = null
+    private var motionLatched = false
+    private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+
+    fun hasPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun start() {
+        if (!hasPermission()) return
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+            try {
+                val provider = future.get()
+                cameraProvider = provider
+
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                imageCapture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .build()
+
+                val analysis = ImageAnalysis.Builder()
+                    .setTargetResolution(Size(160, 90))
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                analysis.setAnalyzer(analysisExecutor, ::analyzeFrame)
+
+                provider.unbindAll()
+                provider.bindToLifecycle(
+                    lifecycleOwner,
+                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    preview,
+                    imageCapture,
+                    analysis,
+                )
+            } catch (e: Exception) {
+                Log.e("nokcam", "Не удалось запустить камеру", e)
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    fun stop() {
+        try {
+            cameraProvider?.unbindAll()
+        } catch (e: Exception) {
+            Log.w("nokcam", "Ошибка остановки камеры", e)
+        }
+        motionLatched = false
+    }
+
+    private fun analyzeFrame(proxy: ImageProxy) {
+        try {
+            val gray = extractLuma(proxy) ?: return
+            val motion = NativeBridge.processGrayFrame(gray, proxy.width, proxy.height)
+            if (motion == 1 && !motionLatched) {
+                motionLatched = true
+                captureSnapshot()
+            } else if (motion == 0) {
+                motionLatched = false
+            }
+        } catch (e: Exception) {
+            Log.e("nokcam", "Ошибка анализа кадра", e)
+        } finally {
+            proxy.close()
+        }
+    }
+
+    /** В YUV_420_888 первый план — это и есть чёрно-белая яркость без лишних вычислений. */
+    private fun extractLuma(proxy: ImageProxy): ByteArray? {
+        val plane = proxy.planes.firstOrNull() ?: return null
+        val buffer = plane.buffer
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        val width = proxy.width
+        val height = proxy.height
+        val out = ByteArray(width * height)
+        val row = ByteArray(rowStride)
+        var pos = 0
+        for (y in 0 until height) {
+            buffer.position(y * rowStride)
+            buffer.get(row, 0, minOf(rowStride, buffer.remaining()))
+            if (pixelStride == 1) {
+                System.arraycopy(row, 0, out, pos, width)
+                pos += width
+            } else {
+                for (x in 0 until width) {
+                    out[pos++] = row[x * pixelStride]
+                }
+            }
+        }
+        return out
+    }
+
+    private fun captureSnapshot() {
+        val capture = imageCapture ?: return
+        val dir = File(context.filesDir, "events").apply { mkdirs() }
+        val file = File(dir, "event_${dateFormat.format(Date())}.jpg")
+        val options = ImageCapture.OutputFileOptions.Builder(file).build()
+        capture.takePicture(
+            options,
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    onMotionSnapshot(file)
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    Log.e("nokcam", "Не удалось сохранить снимок события", exception)
+                }
+            },
+        )
+    }
+}

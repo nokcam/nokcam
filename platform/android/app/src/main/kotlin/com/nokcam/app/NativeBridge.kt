@@ -8,4 +8,10 @@ object NativeBridge {
 
     @JvmStatic
     external fun abiVersion(): Int
+
+    @JvmStatic
+    external fun processGrayFrame(data: ByteArray, width: Int, height: Int): Int
+
+    @JvmStatic
+    external fun statusJson(): String
 }
