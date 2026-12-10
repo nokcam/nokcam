@@ -40,7 +40,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            assets.srcDir("../../ui")
+            assets.srcDir("../../../ui")
         }
     }
 }
