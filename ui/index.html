@@ -75,6 +75,13 @@
       var saved = {};
       try { saved = JSON.parse(localStorage.getItem("nokcam_wizard") || "{}"); } catch (e) { saved = {}; }
 
+      var I18N = {
+        ru: {nav_home:"Главная",nav_events:"События",nav_settings:"Настройки",nav_help:"Помощь",welcome_title:"Охрана из устройства, которое уже у вас",welcome_body:"Старый телефон станет камерой за 5 минут. Записи остаются у вас, без обязательной подписки и чужого облака.",start_new:"Начать новую систему",language:"Язык"},
+        en: {nav_home:"Home",nav_events:"Events",nav_settings:"Settings",nav_help:"Help",welcome_title:"Security from the device you already have",welcome_body:"Turn an old phone into a security camera in 5 minutes. Recordings stay with you, with no mandatory subscription or third-party cloud.",start_new:"Start a new system",language:"Language"}
+      };
+      var lang = saved.lang || "ru";
+      function tr(key) { return (I18N[lang] && I18N[lang][key]) || I18N.ru[key] || key; }
+
       var state = {
         step: saved.step || "welcome",
         tab: "home",
@@ -146,9 +153,11 @@
 
         var html = "";
         if (state.step === "welcome") {
-          html = '<div class="screen"><div class="card"><h1>Охрана из устройства, которое уже у вас</h1>' +
-            '<p>Старый телефон станет камерой за 5 минут. Записи остаются у вас, без обязательной подписки и чужого облака.</p>' +
-            '<button onclick="NokcamUI.go(\'permissions\')">Начать новую систему</button></div></div>';
+          html = '<div class="screen"><div class="card"><h1>' + tr("welcome_title") + '</h1>' +
+            '<p>' + tr("welcome_body") + '</p>' +
+            '<button onclick="NokcamUI.go(\'permissions\')">' + tr("start_new") + '</button></div>' +
+            '<div class="chips"><button class="chip ' + (lang === "ru" ? "active" : "") + '" onclick="NokcamUI.setLang(\'ru\')">Русский</button>' +
+            '<button class="chip ' + (lang === "en" ? "active" : "") + '" onclick="NokcamUI.setLang(\'en\')">English</button></div></div>';
         } else if (state.step === "permissions") {
           html = '<div class="screen"><div class="card"><h1>Доступ к камере</h1>' +
             '<p>Нужен, чтобы видеть движение и записывать события. Запрашивается только сейчас, когда вы его настраиваете.</p>' +
@@ -258,6 +267,7 @@
 
       window.NokcamUI = {
         go: go,
+        setLang: function (l) { lang = l; state.lang = l; persist(); render(); },
         tab: function (t) {
           if (t !== "home" && state.step === "summary") { state.step = "main"; persist(); }
           state.tab = t;
