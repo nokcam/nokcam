@@ -3,6 +3,7 @@ package com.nokcam.app
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.os.Bundle
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -29,7 +30,8 @@ class MainActivity : Activity() {
         fun status(): String {
             val abi = try {
                 NativeBridge.abiVersion().toString()
-            } catch (_: UnsatisfiedLinkError) {
+            } catch (e: UnsatisfiedLinkError) {
+                Log.w("nokcam", "Не удалось загрузить нативную библиотеку nokcam_core", e)
                 "native library unavailable"
             }
             return "nokcam ${BuildConfig.VERSION_NAME} • core ABI $abi"
