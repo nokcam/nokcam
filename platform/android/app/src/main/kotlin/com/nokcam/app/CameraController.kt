@@ -46,6 +46,7 @@ class CameraController(
     private val videoRecorder = VideoRecorder(context, File(context.filesDir, "events/videos"))
     private var motionLatched = false
     @Volatile var previewEnabled = false
+    @Volatile var lastAnalysisAtMs = 0L
     @Volatile var recordAudioEnabled = false
     @Volatile var flashInDark = false
     @Volatile var eventClipSecs: Long = 15L
@@ -197,6 +198,7 @@ class CameraController(
     }
 
     private fun analyzeFrame(proxy: ImageProxy) {
+        lastAnalysisAtMs = System.currentTimeMillis()
         try {
             val rawGray = extractLuma(proxy) ?: return
             val rotation = proxy.imageInfo.rotationDegrees
