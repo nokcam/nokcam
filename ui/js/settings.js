@@ -292,7 +292,7 @@
     toggleCamTile: function (id) { state.expandedCam = state.expandedCam === id ? null : id; NK.render(); },
     unlockScreen: function () {
       if (!state.pinSet) {
-        state.controlUnlockedUntil = Date.now() + 120_000;
+        state.controlUnlockedUntil = Date.now() + 120000;
         NK.render();
         return;
       }

@@ -117,7 +117,7 @@ p { margin: 0 0 10px; color: var(--on-surface-variant); }
 .hero-top { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; }
 .hero:last-child { margin-bottom: 0; }
 .hero-icon {
-  width: 48px; height: 48px; border-radius: var(--shape-md); display: grid; place-items: center;
+  width: 48px; height: 48px; border-radius: var(--shape-md); display: grid; align-items: center; justify-content: center;
   background: var(--surface-lowest); color: var(--primary); flex: none;
 }
 .hero.alert .hero-icon { color: var(--warning); }
@@ -182,20 +182,27 @@ input[type="range"] { width: 100%; accent-color: var(--primary); margin: 10px 0 
 @media (min-width: 700px) {
   .preview-wrap { aspect-ratio: 16 / 9; max-height: none; }
 }
+/* WebView Chromium < 88 (Android 7.0) не знает aspect-ratio: задаём явную высоту. */
+@supports not (aspect-ratio: 1 / 1) {
+  .preview-wrap { height: 200px; }
+  .cam-tile-empty, .cam-tile > img { height: 112px; }
+  .cam-tile .preview-wrap { height: 135px; }
+  .cam-tile.expanded .preview-wrap { height: 200px; }
+}
 .preview-wrap img { width: 100%; height: 100%; display: block; object-fit: cover; }
-.preview-mjpeg { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; z-index: 0; background: #0b0f12; }
+.preview-mjpeg { position: absolute; top: 0; right: 0; bottom: 0; left: 0; inset: 0; width: 100%; height: 100%; border: 0; z-index: 0; background: #0b0f12; }
 .preview-flip-btn {
   position: absolute; top: 10px; right: 10px; z-index: 3; width: 38px; height: 38px;
-  display: grid; place-items: center; border-radius: 50%; border: 1px solid rgba(255,255,255,0.25);
+  display: grid; align-items: center; justify-content: center; border-radius: 50%; border: 1px solid rgba(255,255,255,0.25);
   background: rgba(11, 15, 18, 0.62); color: #fff; padding: 0;
 }
 .preview-flip-btn svg { width: 22px; height: 22px; }
 .preview-wrap .grid { z-index: 1; }
 .preview-wrap.switching::after {
-  content: "Переключаем камеру…"; position: absolute; inset: 0; z-index: 4;
-  display: grid; place-items: center; background: rgba(11, 15, 18, 0.72); color: #e2e8f0; font-size: 14px;
+  content: "Переключаем камеру…"; position: absolute; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 4;
+  display: grid; align-items: center; justify-content: center; background: rgba(11, 15, 18, 0.72); color: #e2e8f0; font-size: 14px;
 }
-.grid { position: absolute; inset: 0; width: 100%; height: 100%; display: grid; grid-template-columns: repeat(16, 1fr); grid-template-rows: repeat(9, 1fr); pointer-events: none; }
+.grid { position: absolute; top: 0; right: 0; bottom: 0; left: 0; inset: 0; width: 100%; height: 100%; display: grid; grid-template-columns: repeat(16, 1fr); grid-template-rows: repeat(9, 1fr); pointer-events: none; }
 .grid.interactive { pointer-events: auto; touch-action: none; }
 .grid.interactive > div { border: 0.5px solid rgba(255,255,255,0.18); }
 .grid .cell-mask { border: 0.5px solid rgba(255,255,255,0.25); background: rgba(79, 131, 255, 0.55); }
@@ -209,7 +216,7 @@ input[type="range"] { width: 100%; accent-color: var(--primary); margin: 10px 0 
 }
 .rec-line { color: var(--error); font-weight: 600; font-size: var(--fs-label); margin-bottom: 10px; }
 .preview-placeholder {
-  position: absolute; inset: 0; display: grid; place-items: center;
+  position: absolute; top: 0; right: 0; bottom: 0; left: 0; inset: 0; display: grid; align-items: center; justify-content: center;
   color: #9aa7b5; font-size: var(--fs-label); pointer-events: none;
 }
 .legend { display: flex; gap: 16px; align-items: center; font-size: var(--fs-label); color: var(--on-surface-variant); margin: 6px 0 10px; }
@@ -224,7 +231,7 @@ input[type="time"] { width: 112px !important; padding: 10px 8px !important; }
 .quota-fill { height: 100%; background: var(--primary); }
 
 .thumb { width: 76px; height: 56px; border-radius: var(--shape-sm); object-fit: cover; background: var(--surface-container); flex: none; }
-.thumb-empty { width: 76px; height: 56px; border-radius: var(--shape-sm); background: var(--surface-container); display: grid; place-items: center; color: var(--on-surface-variant); flex: none; }
+.thumb-empty { width: 76px; height: 56px; border-radius: var(--shape-sm); background: var(--surface-container); display: grid; align-items: center; justify-content: center; color: var(--on-surface-variant); flex: none; }
 
 details.accordion { border-top: 1px solid var(--outline-variant); padding: 2px 0; }
 details.accordion:first-of-type { border-top: 0; }
@@ -247,7 +254,7 @@ nav.tabs button {
   display: flex; flex-direction: column; align-items: center; gap: 4px;
   font-size: var(--fs-caption); font-weight: 500;
 }
-nav.tabs .tab-pill { width: 56px; height: 30px; border-radius: 999px; display: grid; place-items: center; transition: background 0.15s ease; }
+nav.tabs .tab-pill { width: 56px; height: 30px; border-radius: 999px; display: grid; align-items: center; justify-content: center; transition: background 0.15s ease; }
 nav.tabs button.active { color: var(--primary); }
 nav.tabs button.active .tab-pill { background: var(--primary-container); color: var(--on-primary-container); }
 nav.tabs .nav-brand { display: none; }
@@ -256,7 +263,7 @@ nav.tabs .nav-brand { display: none; }
 body.standby-active { padding-left: 0; }
 body.standby-active main { padding: 0; max-width: none; }
 .standby-screen {
-  position: fixed; inset: 0; z-index: 20; background: #050708; color: #c6d0d6;
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 20; background: #050708; color: #c6d0d6;
   display: flex; flex-direction: column; justify-content: space-between;
   height: 100vh; height: 100dvh;
   padding: max(18px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
@@ -270,7 +277,7 @@ body.standby-active main { padding: 0; max-width: none; }
 .standby-conn.warn { color: #e6b45c; }
 .standby-conn.warn i { background: #e6b45c; }
 .standby-center { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
-.standby-shield { width: 64px; height: 64px; border-radius: 20px; display: grid; place-items: center; background: rgba(126,217,191,0.08); color: #6ec7ac; margin-bottom: 6px; }
+.standby-shield { width: 64px; height: 64px; border-radius: 20px; display: grid; align-items: center; justify-content: center; background: rgba(126,217,191,0.08); color: #6ec7ac; margin-bottom: 6px; }
 .standby-shield svg { width: 32px; height: 32px; opacity: 0.85; }
 .standby-title { font-size: 20px; font-weight: 500; color: #dfe6ea; }
 .standby-sub { font-size: 13px; color: #74828c; }
@@ -308,7 +315,7 @@ body.standby-active main { padding: 0; max-width: none; }
 
 .countdown { font-size: 52px; font-weight: 600; text-align: center; padding: 8px 0; letter-spacing: -0.02em; color: var(--primary); }
 .sheet-backdrop {
-  position: fixed; inset: 0; background: var(--scrim); z-index: 30;
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; background: var(--scrim); z-index: 30;
   display: flex; align-items: flex-end; justify-content: center; animation: fade 0.15s ease;
 }
 .sheet {
