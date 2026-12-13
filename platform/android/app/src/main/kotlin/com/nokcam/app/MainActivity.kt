@@ -186,7 +186,8 @@ class MainActivity : FragmentActivity() {
             val guard = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off")
             val active = guard == "armed" || guard == "arming"
             prefs.edit().putBoolean("guard_armed", active).apply()
-            if (active) GuardService.start(applicationContext)
+            // Бот должен принимать /arm и /status из Telegram даже при выключенной охране.
+            if (active || secretStore.hasToken()) GuardService.start(applicationContext)
         } catch (e: Exception) {
             Log.w("nokcam", "Не удалось синхронизировать состояние охраны", e)
         }
@@ -386,6 +387,7 @@ class MainActivity : FragmentActivity() {
         fun saveBotToken(token: String): Boolean {
             return if (token.matches(Regex("^\\d{6,12}:[A-Za-z0-9_-]{30,}$"))) {
                 secretStore.putToken(token)
+                GuardService.start(applicationContext)
                 true
             } else {
                 Log.w("nokcam", "Отклонён некорректный формат ключа бота")

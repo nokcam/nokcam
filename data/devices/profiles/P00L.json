@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "manufacturer": "ASUS",
+  "model": "Z301MFL",
+  "device": "P00L",
+  "name": "ASUS ZenPad 10",
+  "family": "asus",
+  "android_min": 7,
+  "android_max": 7,
+  "ram_mb": 2048,
+  "quirks": [
+    "aggressive_doze",
+    "low_memory"
+  ],
+  "features": {
+    "h264": true,
+    "hevc": false,
+    "flash": false,
+    "accel": true,
+    "gyro": false,
+    "multi_cam": false,
+    "api24_css_fallback": true
+  },
+  "verified_on": [
+    {
+      "os_build": "Android 7.0 (SDK 24)",
+      "date": "2026-12-13",
+      "result": "pass",
+      "notes": "Профиль для эмулятора API 24 с 2 ГБ ОЗУ"
+    }
+  ]
+}
