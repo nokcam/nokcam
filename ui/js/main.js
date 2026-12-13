@@ -1,0 +1,272 @@
+/* Основные экраны: тёмный охранный экран, Главная, мультикамера, События, Зоны. */
+(function () {
+  "use strict";
+  var NK = window.NK, state = NK.state, bridge = NK.bridge;
+  var t = NK.t, esc = NK.esc, ic = NK.ic, fmtTime = NK.fmtTime, fmtElapsed = NK.fmtElapsed;
+
+  function cameraGridHtml(core) {
+    var lang = state.lang;
+    var devices = core.devices || [];
+    var tiles = [];
+    tiles.push('<div class="cam-tile' + (state.expandedCam === "local" ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'local\')">' +
+      NK.gridHtml() +
+      '<div class="cam-tile-meta"><b>' + esc(core.place_name || state.place) + '</b>' +
+      '<span class="standby-conn ' + (core.connection_online !== false ? "ok" : "warn") + '"><i></i>' + (lang === "ru" ? "Это устройство" : "This device") + "</span></div></div>");
+    for (var i = 0; i < devices.length; i++) {
+      var d = devices[i];
+      var thumb = bridge && bridge.getPeerThumb ? bridge.getPeerThumb(d.id) : "";
+      tiles.push('<div class="cam-tile' + (state.expandedCam === d.id ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'' + esc(d.id) + '\')">' +
+        (thumb ? '<img src="' + thumb + '" alt="">' : '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Ждём снимок" : "Waiting for snapshot") + "</span></div>") +
+        '<div class="cam-tile-meta"><b>' + esc(d.name) + '</b>' +
+        '<span class="standby-conn ' + (d.online ? "ok" : "warn") + '"><i></i>' + (d.online ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span></div></div>");
+    }
+    return '<div class="cam-grid">' + tiles.join("") + "</div>";
+  }
+
+  function openPairSheet() {
+    var lang = state.lang;
+    var qr = null;
+    try { qr = bridge && bridge.getPairingQr ? JSON.parse(bridge.getPairingQr()) : null; } catch (e) {}
+    var qrBlock = qr && qr.ok
+      ? '<p class="muted">' + (lang === "ru" ? "Отсканируйте этот код камерой второго телефона в приложении nokcam (или введите код вручную)." : "Scan this code from the second phone in nokcam.") + '</p>' +
+        '<img class="qr-img" src="' + qr.png + '" alt="QR"><div class="pair-code">' + esc(qr.code) + '</div><p class="muted" style="text-align:center">' + esc(qr.ip) + '</p>'
+      : '<p class="muted">' + (lang === "ru" ? "QR доступен в приложении на устройстве." : "QR is available in the device app.") + '</p>';
+    NK.openSheet('<h2>' + ic("camera", true) + " " + (lang === "ru" ? "Добавить камеру" : "Add camera") + '</h2>' +
+      '<div class="chips"><button class="chip ' + (state.pairTab !== "join" ? "active" : "") + '" onclick="NokcamUI.setPairTab(\'host\')">' + (lang === "ru" ? "Показать QR" : "Show QR") + '</button>' +
+      '<button class="chip ' + (state.pairTab === "join" ? "active" : "") + '" onclick="NokcamUI.setPairTab(\'join\')">' + (lang === "ru" ? "Подключиться к системе" : "Join system") + "</button></div>" +
+      (state.pairTab === "join"
+        ? '<button class="btn secondary" onclick="NokcamUI.scanQr()">' + ic("camera", true) + (lang === "ru" ? "Сканировать QR-код" : "Scan QR code") + '</button>' +
+          '<label class="field-label">' + (lang === "ru" ? "Адрес головного устройства" : "Hub IP address") + '</label><input type="text" id="pairIp" placeholder="192.168.1.10" inputmode="decimal">' +
+          '<label class="field-label">' + (lang === "ru" ? "6-значный код" : "6-digit code") + '</label><input type="password" id="pairCode" maxlength="6" inputmode="numeric" placeholder="••••••">' +
+          '<button class="btn" onclick="NokcamUI.submitManualPair()">' + (lang === "ru" ? "Подключить" : "Connect") + "</button>"
+        : qrBlock) +
+      '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + "</button>");
+  }
+  NK.openPairSheet = openPairSheet;
+
+  window.onLanPaired = function (res) {
+    if (res && res.ok) {
+      NK.closeSheet();
+      NK.toast(state.lang === "ru" ? "Устройство подключено к системе" : "Device joined the system");
+      NK.render();
+    } else {
+      NK.toast((res && res.error) || (state.lang === "ru" ? "Не удалось подключиться" : "Pairing failed"));
+    }
+  };
+
+  NK.renderHome = function (core) {
+    var lang = state.lang;
+    var guard = core.guard || "off";
+    var alerts = core.active_alerts || [];
+    var place = core.place_name || state.place || "Камера 1";
+    var last = core.last_event;
+
+    var hero = "";
+    var hasAlert = alerts.length > 0;
+    if (hasAlert) {
+      var a = alerts[0];
+      var nowCore = core.now_ms || Date.now();
+      var lastSeen = a.last_seen_ms || a.started_at_ms;
+      var isFresh = (nowCore - lastSeen) < 90_000;
+      var title = isFresh
+        ? (lang === "ru" ? "Движение" : "Motion") + " · " + esc(place)
+        : (lang === "ru" ? "Движение было" : "Motion earlier") + " · " + esc(place);
+      var sub = a.emergency_recording
+        ? (lang === "ru" ? "Идёт непрерывная запись" : "Continuous recording")
+        : isFresh
+          ? fmtTime(a.started_at_ms) + " · " + (lang === "ru" ? "Ожидает реакции" : "Awaiting response")
+          : fmtTime(a.started_at_ms) + " · " + (lang === "ru" ? "Уже не длится — проверьте и закройте" : "No longer active — review and close");
+      hero = '<div class="hero alert"><div class="hero-top"><div class="hero-icon">' + ic("alert") + '</div><div>' +
+        '<div class="hero-title">' + title + '</div>' +
+        '<div class="hero-sub">' + sub + "</div></div></div>" +
+        '<button class="btn" onclick="NokcamUI.markFalse(\'' + a.id + '\')">' + ic("check", true) + (lang === "ru" ? "Всё в порядке" : "All clear") + "</button>" +
+        '<button class="btn secondary" onclick="NokcamUI.openSirenSheet()">' + ic("alert", true) + t("siren") + "</button></div>";
+    } else if (guard === "arming") {
+      var rem = Math.max(0, Math.ceil((core.arming_remaining_ms || 0) / 1000));
+      hero = '<div class="hero"><div class="hero-top"><div class="hero-icon">' + ic("shield") + '</div><div>' +
+        '<div class="hero-title">' + (lang === "ru" ? "Выходите из комнаты" : "Please leave the room") + '</div>' +
+        '<div class="hero-sub">' + (lang === "ru" ? "Запись уже идёт, тревоги — после отсчёта" : "Recording is on, alerts start after countdown") + '</div></div></div>' +
+        '<div class="countdown"><span id="countdownSec">' + rem + '</span> ' + (lang === "ru" ? "с" : "s") + '</div>' +
+        '<button class="btn" onclick="NokcamUI.armNow()">' + t("arm_now") + '</button>' +
+        '<button class="btn secondary" onclick="NokcamUI.cancelArm()">' + t("cancel") + "</button></div>";
+    } else {
+      var armed = guard === "armed";
+      var since = core.armed_since_ms ? fmtTime(core.armed_since_ms) : "";
+      hero = '<div class="hero' + (armed ? " armed" : "") + '"><div class="hero-top" style="margin-bottom:0"><div class="hero-icon">' + ic(armed ? "shield" : "eye") + '</div><div>' +
+        '<div class="hero-title">' + (armed ? (lang === "ru" ? "Охрана активна" : "Guard is active") : (lang === "ru" ? "Наблюдение" : "Monitoring")) + '</div>' +
+        '<div class="hero-sub">' + (armed ? (lang === "ru" ? "Детектор и запись работают · с " : "Detector and recording on · since ") + since : (lang === "ru" ? "Камера смотрит, тревоги не отправляются" : "Camera is watching, alerts are off")) + "</div></div></div></div>";
+    }
+
+    var lastHtml = "";
+    if (last && !(hasAlert && last.id === alerts[0].id)) {
+      var stKey = last.status === "false_alarm" ? (lang === "ru" ? "Ложная" : "False alarm") : last.status === "confirmed" ? (lang === "ru" ? "Подтверждена" : "Confirmed") : last.status === "active" ? (lang === "ru" ? "Ждёт реакции" : "Active") : (lang === "ru" ? "Закрыта" : "Closed");
+      lastHtml = '<div class="card"><h2>' + (lang === "ru" ? "Последнее событие" : "Last event") + '</h2>' +
+        '<div class="row" style="border:0;padding:4px 0"><div style="display:flex;gap:12px;align-items:center">' + NK.thumbFor(last) +
+        '<div><b>' + fmtTime(last.started_at_ms) + '</b><div class="muted">' + stKey + '</div></div></div>' +
+        '<button class="btn sm secondary" onclick="NokcamUI.tab(\'events\')">' + ic("chevron", true) + '</button></div></div>';
+    }
+
+    var alertActions = "";
+    if (hasAlert) {
+      var al = alerts[0];
+      var recStatus = core.recording
+        ? '<div class="rec-line">● ' + (lang === "ru" ? "Запись" : "REC") + ' ' + fmtElapsed(Date.now() - (core.recording_since_ms || Date.now())) + '</div>'
+        : ((al.videos && al.videos.length) ? '<span class="muted">✓ ' + (lang === "ru" ? "Ролик сохранён" : "Clip saved") + '</span>' : "");
+      alertActions = '<div class="card compact-actions"><div class="row" style="border:0;padding:0">' + recStatus +
+        '<button class="btn sm secondary" style="margin-left:auto" onclick="NokcamUI.tab(\'events\')">' + (lang === "ru" ? "В события" : "Events") + '</button></div>' +
+        (al.after_false_alarm ? '<p class="muted" style="margin:6px 0 0">' + (lang === "ru" ? "Повтор после отметки «ложное»" : "Motion after a false-alarm mark") + "</p>" : "") +
+        (al.status !== "confirmed" ? '<button class="btn sm secondary" style="margin-top:8px" onclick="NokcamUI.confirmAlert(\'' + al.id + '\')">' + (lang === "ru" ? "Подтвердить угрозу — непрерывная запись" : "Confirm threat — continuous recording") + "</button>" : "") +
+        "</div>";
+    }
+
+    var noTgWarn = (guard === "armed" && state.dest === "nowhere")
+      ? '<div class="card filled" style="background:var(--warning-container);color:var(--on-warning-container)"><p style="color:inherit;margin:0">' +
+        (lang === "ru" ? "Тревоги сохраняются только на устройстве — Telegram не подключён. " : "Alerts are stored locally only — Telegram is not connected. ") +
+        '<a href="#" onclick="NokcamUI.go(\'telegram\');return false" style="color:inherit;font-weight:600">' + (lang === "ru" ? "Подключить" : "Connect") + "</a></p></div>"
+      : "";
+
+    var bulkClear = (alerts.length > 1)
+      ? '<button class="btn tonal" style="margin:-4px 0 14px" onclick="NokcamUI.markAllFalse()">' + ic("check", true) + (lang === "ru" ? "Закрыть все события (" : "Close all events (") + alerts.length + ")</button>"
+      : "";
+
+    return '<div class="home-top"><b>' + esc(place) + '</b>' +
+      '<span class="standby-conn ' + (core.connection_online !== false ? "ok" : "warn") + '"><i></i>' +
+      (core.connection_online !== false ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span>" +
+      (guard === "armed" ? '<button class="btn sm secondary" onclick="NokcamUI.lockScreen()">' + ic("lock", true) + "</button>" : "") + "</div>" +
+      noTgWarn + hero +
+      ((core.devices || []).length > 0 && !hasAlert
+        ? '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b>' + (lang === "ru" ? "Камеры системы" : "System cameras") + '</b><button class="btn sm secondary" onclick="NokcamUI.openPairSheet()">+ ' + (lang === "ru" ? "Добавить" : "Add") + '</button></div>' + cameraGridHtml(core) + "</div>"
+        : "") +
+      (guard !== "armed" || hasAlert ? '<div class="card ' + (hasAlert ? "alert-preview" : "") + '">' + NK.gridHtml() +
+        '<div style="display:flex;gap:8px;margin-top:6px">' +
+          '<button class="btn sm secondary" onclick="NokcamUI.takeSnapshot()">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + "</button>" +
+          (core.has_flash ? '<button class="btn sm ' + (state.torchOn ? "tonal" : "secondary") + '" onclick="NokcamUI.toggleTorch()">' + (state.torchOn ? (lang === "ru" ? "Фонарик вкл" : "Torch on") : (lang === "ru" ? "Фонарик" : "Torch")) + "</button>" : "") +
+        "</div></div>" : "") +
+      bulkClear + alertActions + (!hasAlert ? lastHtml : "") +
+      '<div class="home-actions">' +
+        '<button class="btn secondary" style="margin:0" onclick="NokcamUI.openSirenSheet()">' + ic("alert", true) + t("siren") + "</button>" +
+        (guard === "armed"
+          ? '<button class="btn" style="margin:0" onclick="NokcamUI.requestDisarm()">' + ic("lock", true) + t("disarm") + "</button>"
+          : '<button class="btn" style="margin:0" onclick="NokcamUI.startPreFlight()">' + ic("shield", true) + t("arm_60") + "</button>") +
+      "</div>";
+  };
+
+  NK.thumbFor = function (e) {
+    var src = e.snapshot && bridge && bridge.getSnapshotThumb ? bridge.getSnapshotThumb(e.snapshot) : "";
+    return src ? '<img class="thumb" src="' + src + '" alt="">' : '<div class="thumb-empty">' + ic("camera") + "</div>";
+  };
+
+  NK.renderEvents = function (core) {
+    var lang = state.lang;
+    var events = core.recent_events || [];
+    var weekAgo = Date.now() - 7 * 86400 * 1000;
+    var week = events.filter(function (e) { return e.started_at_ms >= weekAgo; });
+    var falseN = week.filter(function (e) { return e.status === "false_alarm"; }).length;
+    var confN = week.filter(function (e) { return e.status === "confirmed"; }).length;
+    var f = state.eventFilter;
+    var filtered = events.filter(function (e) {
+      if (f === "confirmed") return e.status === "confirmed";
+      if (f === "false") return e.status === "false_alarm";
+      if (f === "active") return e.status === "active";
+      return true;
+    });
+
+    var summary = week.length === 0
+      ? '<p style="margin:0"><b>' + (lang === "ru" ? "За последние 7 дней:" : "Last 7 days:") + '</b> ' + (lang === "ru" ? "тревог не было — всё спокойно." : "no alarms — all calm.") + "</p>"
+      : '<p style="margin:0"><b>' + (lang === "ru" ? "За последние 7 дней:" : "Last 7 days:") + '</b> ' + (lang === "ru" ? "тревог" : "alarms") + ": <b>" + week.length + "</b> · " + (lang === "ru" ? "ложных" : "false") + ": <b>" + falseN + "</b> · " + (lang === "ru" ? "подтверждено" : "confirmed") + ": <b>" + confN + "</b></p>";
+
+    var chips = [["all", lang === "ru" ? "Все" : "All"], ["confirmed", lang === "ru" ? "Подтверждённые" : "Confirmed"], ["active", lang === "ru" ? "Ждут реакции" : "Unanswered"], ["false", lang === "ru" ? "Ложные" : "False"]]
+      .map(function (c) { return '<button class="chip ' + (f === c[0] ? "active" : "") + '" onclick="NokcamUI.setFilter(\'' + c[0] + '\')">' + c[1] + "</button>"; }).join("");
+
+    var list = filtered.length === 0
+      ? '<p class="muted" style="margin:8px 0 0">' + (lang === "ru" ? "Под выбранный фильтр ничего не попало." : "Nothing matches this filter.") + "</p>"
+      : filtered.map(function (e) {
+          var st = e.status === "false_alarm" ? '<span class="muted">' + (lang === "ru" ? "Ложная" : "False") + "</span>"
+            : e.status === "confirmed" ? '<span class="ok-text">' + (lang === "ru" ? "Подтверждена" : "Confirmed") + "</span>"
+            : e.status === "active" ? '<span class="warn-text">' + (lang === "ru" ? "Ждёт реакции" : "Active") + "</span>"
+            : '<span class="muted">' + (lang === "ru" ? "Закрыта" : "Closed") + "</span>";
+          return '<div class="row" style="cursor:pointer" onclick="NokcamUI.openEvent(\'' + e.id + '\')">' +
+            '<div style="display:flex;gap:12px;align-items:center;min-width:0">' + NK.thumbFor(e) +
+            '<div><b>' + fmtTime(e.started_at_ms) + ' · ' + (lang === "ru" ? "Движение" : "Motion") + '</b><div style="font-size:13px">' + st + '</div></div></div>' +
+            ic("chevron", true) + "</div>";
+        }).join("");
+
+    var activeCount = (core.active_alerts || []).length;
+    var bulkBtn = activeCount > 0
+      ? '<button class="btn tonal" style="margin:0 0 12px" onclick="NokcamUI.markAllFalse()">' + ic("check", true) + (lang === "ru" ? "Закрыть все ждущие (" : "Close all unanswered (") + activeCount + ")</button>"
+      : "";
+
+    return '<h1 style="margin:0 0 10px">' + t("nav_events") + '</h1><div class="card filled">' + summary + "</div>" +
+      '<div class="chips">' + chips + "</div>" + bulkBtn +
+      '<div class="card">' + list + "</div>";
+  };
+
+  NK.renderZones = function () {
+    var lang = state.lang;
+    var draft = state.zoneDraft || "0".repeat(144);
+    var count = draft.split("1").length - 1;
+    var cells = "";
+    for (var i = 0; i < 144; i++) {
+      var m = draft.charAt(i) === "1";
+      cells += '<div data-cell="' + i + '" class="' + (m ? "cell-mask" : "") + '" onpointerdown="NokcamUI.zonePaint(' + i + ',event)" onpointerenter="NokcamUI.zoneDrag(' + i + ')"></div>';
+    }
+    return '<div class="card"><h1>' + (lang === "ru" ? "Зоны «не следить»" : "Ignored zones") + '</h1>' +
+      "<p>" + (lang === "ru" ? "Нажмите или проведите пальцем по клеткам с окном или вентилятором. Янтарные клетки вспыхивают при движении." : "Tap or drag across windows or fans. Amber cells flash on motion.") + "</p>" +
+      '<div class="preview-wrap"><img id="camFrame" alt=""><div class="preview-placeholder" id="previewPh">' + (lang === "ru" ? "Камера подключается…" : "Connecting…") + '</div><div class="grid interactive" id="motionGrid">' + cells + "</div></div>" +
+      '<div class="legend"><span><i class="swatch" style="background:rgba(79,131,255,0.75)"></i>' + (lang === "ru" ? "Не следить" : "Ignored") + '</span><span><i class="swatch" style="background:rgba(255,190,60,0.85)"></i>' + (lang === "ru" ? "Движение сейчас" : "Motion now") + "</span></div>" +
+      '<p class="muted">' + (lang === "ru" ? "Закрыто клеток: " : "Masked cells: ") + "<b>" + count + "</b> / 144</p>" +
+      '<button class="btn" onclick="NokcamUI.saveZones()">' + t("save") + '</button>' +
+      '<button class="btn secondary" onclick="NokcamUI.closeZones()">' + t("cancel") + "</button></div>";
+  };
+
+  NK.renderStandby = function (core) {
+    var lang = state.lang;
+    var alerts = core.active_alerts || [];
+    var online = core.connection_online !== false;
+    var pending = core.pending_telegram_count || 0;
+    var connText = !bridge ? "Режим браузера"
+      : online ? (lang === "ru" ? "На связи" : "Online")
+      : (lang === "ru" ? "Нет связи · пишем локально" : "Offline · recording locally");
+    var alertStrip = alerts.length > 0
+      ? '<div class="standby-alert">' + ic("alert") + '<span>' +
+        (lang === "ru" ? "Движение · ждёт реакции (" : "Motion · awaiting response (") + alerts.length + ")</span></div>"
+      : "";
+    var recHtml = core.recording
+      ? '<div class="standby-rec">● REC ' + fmtElapsed(Date.now() - (core.recording_since_ms || Date.now())) + "</div>"
+      : "";
+    return '<div class="standby-screen" onclick="NokcamUI.unlockScreen()">' +
+      '<div class="standby-top"><span class="standby-place">' + esc(core.place_name || state.place) + '</span>' +
+      '<span class="standby-conn ' + (online ? "ok" : "warn") + '"><i></i>' + connText + (pending > 0 ? " (" + pending + ")" : "") + "</span></div>" +
+      '<div class="standby-center">' + alertStrip +
+      '<div class="standby-shield">' + ic("shield") + '</div>' +
+      '<div class="standby-title">' + (lang === "ru" ? "Охрана активна" : "Guard is active") + '</div>' +
+      '<div class="standby-sub">' + (core.armed_since_ms ? (lang === "ru" ? "с " : "since ") + fmtTime(core.armed_since_ms) : "") + '</div>' +
+      recHtml + "</div>" +
+      '<div class="standby-hint">' + ic("lock", true) + "<span>" + (lang === "ru" ? "Коснитесь экрана для управления" : "Tap to unlock controls") + "</span></div>" +
+      "</div>";
+  };
+
+  NK.openPinSheet = function (err) {
+    var lang = state.lang;
+    NK.openSheet('<h2>' + ic("lock", true) + " " + (lang === "ru" ? "Введите PIN владельца" : "Enter owner PIN") + '</h2>' +
+      '<input type="password" id="pinSheetInput" inputmode="numeric" maxlength="4" placeholder="••••" autocomplete="off">' +
+      (err ? '<p class="danger-text" style="font-size:13px;margin-top:6px">' + esc(err) + "</p>" : "") +
+      '<button class="btn" onclick="NokcamUI.submitPin()">' + (state.unlockIntent === "disarm" ? t("disarm") : t("unlock")) + '</button>' +
+      '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + "</button>");
+    var inp = document.getElementById("pinSheetInput");
+    if (inp) inp.focus();
+  };
+
+  window.onUnlockResult = function (res) {
+    if (res.result === "unlocked") {
+      state.pinSet = false;
+      state.controlUnlockedUntil = Date.now() + 120_000;
+      NK.closeSheet();
+      NK.render();
+    } else if (res.result === "wrong") {
+      NK.openPinSheet(res.pause_ms > 0 ? (state.lang === "ru" ? "Неверный PIN. Пауза " : "Wrong PIN. Wait ") + Math.ceil(res.pause_ms / 1000) + " " + (state.lang === "ru" ? "с" : "s") : (state.lang === "ru" ? "Неверный PIN" : "Wrong PIN"));
+    } else if (res.result === "wait") {
+      NK.openPinSheet((state.lang === "ru" ? "Подождите " : "Wait ") + Math.ceil(res.remaining_ms / 1000) + " " + (state.lang === "ru" ? "с" : "s"));
+    }
+  };
+})();

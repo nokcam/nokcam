@@ -1,0 +1,600 @@
+/* Настройки, возможности устройства, помощь, маршрутизация и обработчики NokcamUI. */
+(function () {
+  "use strict";
+  var NK = window.NK, state = NK.state, bridge = NK.bridge;
+  var t = NK.t, esc = NK.esc, ic = NK.ic, fmtTime = NK.fmtTime, toggleHtml = NK.toggleHtml;
+
+  function accItem(id, title, body) {
+    return '<details class="accordion"><summary><span>' + title + '</span><span class="chev">' + ic("chevron", true) + '</span></summary><div class="accordion-body">' + body + "</div></details>";
+  }
+
+  function cameraRowHtml(currentId) {
+    if (!bridge || !bridge.getCameraList) return "";
+    try {
+      var cams = JSON.parse(bridge.getCameraList());
+      if (!cams || cams.length <= 1) return "";
+      var opts = cams.map(function (c) {
+        var sel = (c.id === currentId) || (!currentId && c.label === "Задняя");
+        return '<option value="' + esc(c.id) + '"' + (sel ? " selected" : "") + '>' + esc(c.label) + "</option>";
+      }).join("");
+      return '<div class="row"><span class="label">' + (state.lang === "ru" ? "Камера" : "Camera") + '</span><select onchange="NokcamUI.switchCamera(this.value)" style="padding:8px;border-radius:8px;background:var(--surface-low);color:var(--on-surface);border:1px solid var(--outline-variant)">' + opts + "</select></div>";
+    } catch (e) { return ""; }
+  }
+
+  function capabilitiesHtml() {
+    var lang = state.lang;
+    if (!bridge || !bridge.getDeviceCapabilities) return "";
+    try {
+      var caps = JSON.parse(bridge.getDeviceCapabilities());
+      var rows = caps.items.map(function (it) {
+        var icon = it.status === "ok" ? '<span class="ok-text">' + ic("check", true) + '</span>'
+          : it.status === "warn" ? '<span class="warn-text">' + ic("alert", true) + '</span>'
+          : '<span class="muted">' + ic("x", true) + "</span>";
+        return '<div class="row"><span class="label">' + esc(it.title) + '<span class="sub">' + esc(it.detail) + '</span></span>' + icon + "</div>";
+      }).join("");
+      return '<div class="card"><h2>' + (lang === "ru" ? "Возможности устройства" : "Device capabilities") + '</h2>' +
+        '<p class="muted">' + esc(caps.device) + "</p>" + rows + "</div>";
+    } catch (e) { return ""; }
+  }
+
+  NK.renderSettings = function (core) {
+    var lang = state.lang;
+    var st = core.settings || {};
+    var sens = core.sensitivity != null ? core.sensitivity : 50;
+    var night = st.night_schedule || { start_min: 1320, end_min: 420 };
+    function hm(m) { return (m < 600 ? "0" : "") + Math.floor(m / 60) + ":" + (m % 60 < 10 ? "0" : "") + (m % 60); }
+    var masked = core.masked_count || 0;
+    var store = state.storage || {};
+    var usedMb = Math.round((store.used_bytes || 0) / 1048576);
+    var freeMb = Math.round((store.free_bytes || 0) / 1048576);
+    var quota = store.quota_mb || st.quota_mb || 512;
+
+    return '<h1 style="margin:0 0 10px">' + t("nav_settings") + '</h1><div class="card"><h2>' + (lang === "ru" ? "Место и детектор" : "Place & detector") + '</h2>' +
+      cameraRowHtml(st.camera_id) +
+      '<div class="row"><div><span class="label">' + (lang === "ru" ? "Название места" : "Place name") + '</span><span class="sub">' + esc(core.place_name || state.place) + '</span></div>' +
+        '<button class="btn sm secondary" onclick="NokcamUI.editPlaceName()">' + (lang === "ru" ? "Изменить" : "Edit") + "</button></div>" +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Чувствительность" : "Sensitivity") + '</span><span class="value">' + sens + '%</span></div>' +
+      '<input type="range" min="0" max="100" value="' + sens + '" onchange="NokcamUI.setSensitivity(this.value)">' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Только крупное движение" : "Large motion only") + '<span class="sub">' + (lang === "ru" ? "Игнорировать мелкие блики и тени" : "Ignore small glints and shadows") + '</span></span>' +
+        toggleHtml(!!st.large_only, "NokcamUI.toggleLargeOnly()") + "</div>" +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Время на выход" : "Exit delay") + '<span class="sub">' + (lang === "ru" ? "Сколько секунд есть, чтобы уйти до старта тревог" : "Time to leave before alerts start") + '</span></span><div class="chips" style="margin:0">' +
+        [30, 60, 120].map(function (s) { var cur = st.exit_delay_secs || 60; return '<button class="chip ' + (cur === s ? "active" : "") + '" onclick="NokcamUI.setExitDelay(' + s + ')">' + (s < 60 ? s + " " + (lang === "ru" ? "с" : "s") : (s / 60) + " " + (lang === "ru" ? "мин" : "min")) + "</button>"; }).join("") + "</div></div>" +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Зоны «не следить»" : "Ignored zones") + '<span class="sub">' + (lang === "ru" ? "Закрыто клеток: " : "Masked cells: ") + masked + " / 144</span></span>" +
+        '<button class="btn sm secondary" onclick="NokcamUI.openZones()">' + (lang === "ru" ? "Настроить" : "Edit") + "</button></div></div>" +
+
+      '<div class="card"><h2>' + (lang === "ru" ? "Ночной режим" : "Night mode") + '</h2>' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "По расписанию" : "Scheduled") + '</span>' + toggleHtml(st.night_enabled !== false, "NokcamUI.toggleSetting(\'night_enabled\')") + "</div>" +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Время ночи" : "Night hours") + '</span><div style="display:flex;gap:6px;align-items:center">' +
+        '<input type="time" style="width:96px;margin:0" value="' + hm(night.start_min) + '" onchange="NokcamUI.setNightTime(\'start\',this.value)">' +
+        '<span>—</span><input type="time" style="width:96px;margin:0" value="' + hm(night.end_min) + '" onchange="NokcamUI.setNightTime(\'end\',this.value)"></div></div>' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Ночной слух" : "Night hearing") + '<span class="sub">' + (lang === "ru" ? "Реагировать на резкий звук, не сохраняя аудио" : "React to sharp sounds without saving audio") + '</span></span>' +
+        toggleHtml(!!st.night_hearing, "NokcamUI.toggleSetting(\'night_hearing\')") + "</div>" +
+      (core.has_flash ? '<div class="row"><span class="label">' + (lang === "ru" ? "Подсвечивать в темноте" : "Flash in the dark") + '<span class="sub">' + (lang === "ru" ? "Вспышка при тревоге или шорохе ночью" : "Torch on alert or night sound") + '</span></span>' + toggleHtml(!!st.flash_in_dark, "NokcamUI.toggleSetting(\'flash_in_dark\')") + "</div>" +
+        '<div class="row"><span class="label">' + (lang === "ru" ? "Свечение фонарика" : "Torch duration") + '</span><div style="display:flex;gap:6px;align-items:center"><input type="number" min="2" max="30" style="width:72px;margin:0" value="' + Math.round(((st.night_config && st.night_config.torch_duration_ms) || 7000) / 1000) + '" onchange="NokcamUI.setNightParam(\'torch_duration_ms\',this.value)"><span class="muted">' + (lang === "ru" ? "с" : "s") + '</span></div></div>' : "") + "</div>" +
+
+      '<div class="card"><h2>' + (lang === "ru" ? "Звук и сирена" : "Sound & siren") + '</h2>' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Звук в записях" : "Record audio") + '<span class="sub">' + (lang === "ru" ? "В ряде стран требует предупреждения людей" : "May require notifying people by law") + '</span></span>' +
+        toggleHtml(!!st.record_audio, "NokcamUI.toggleRecordAudio()") + "</div>" +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Сирена по умолчанию" : "Default siren") + '</span><span class="value">' + (st.siren_default_secs || 30) + " " + (lang === "ru" ? "с" : "s") + '</span></div>' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Ролик события" : "Event clip length") + '<span class="sub">' + (lang === "ru" ? "Короткий ролик сразу открывается в Telegram" : "Short clip plays right in Telegram") + '</span></span><div class="chips" style="margin:0">' +
+        [10, 15, 30].map(function (s) { var cur = st.event_clip_secs || 15; return '<button class="chip ' + (cur === s ? "active" : "") + '" onclick="NokcamUI.setEventClip(' + s + ')">' + s + " " + (lang === "ru" ? "с" : "s") + "</button>"; }).join("") + "</div></div>" +
+      '<button class="btn secondary" onclick="NokcamUI.testSiren()">' + (lang === "ru" ? "Проверить тихо (3 с)" : "Quiet test (3 s)") + '</button></div>' +
+
+      '<div class="card"><h2>' + (lang === "ru" ? "Хранение" : "Storage") + '</h2>' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Занято записей" : "Used by recordings") + '</span><span class="value">' + usedMb + " / " + quota + " " + (lang === "ru" ? "МБ" : "MB") + '</span></div>' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Свободно на устройстве" : "Free on device") + '</span><span class="value">' + freeMb + " " + (lang === "ru" ? "МБ" : "MB") + '</span></div>' +
+      '<label class="field-label" style="display:flex;justify-content:space-between">' + (lang === "ru" ? "Квота записей" : "Recording quota") + " <b>" + quota + " " + (lang === "ru" ? "МБ" : "MB") + '</b></label>' +
+      '<input type="range" min="128" max="4096" step="64" value="' + quota + '" onchange="NokcamUI.setQuota(this.value)">' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Экономить батарею без розетки" : "Save battery on battery power") + '</span>' + toggleHtml(st.power_saving !== false, "NokcamUI.toggleSetting(\'power_saving\')") + "</div></div>" +
+
+      '<div class="card"><h2>' + (lang === "ru" ? "Дополнительно" : "Advanced") + '</h2>' +
+        accItem("tg", "Telegram", '<div class="row"><span class="label">' + (lang === "ru" ? "Ключ бота" : "Bot token") + '</span><button class="btn sm secondary" onclick="NokcamUI.go(\'telegram\')">' + (lang === "ru" ? "Заменить" : "Replace") + '</button></div>' +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Отметка жизни раз в сутки" : "Daily heartbeat") + '</span>' + toggleHtml(st.heartbeat_enabled !== false, "NokcamUI.toggleSetting(\'heartbeat_enabled\')") + "</div>") +
+        accItem("sec", lang === "ru" ? "Безопасность и PIN" : "Security & PIN", '<button class="btn secondary" onclick="NokcamUI.changePin()">' + (lang === "ru" ? "Задать / изменить PIN" : "Set / change PIN") + "</button>") +
+        accItem("cams", lang === "ru" ? "Камеры системы" : "System cameras", '<p class="muted">' + (lang === "ru" ? "Подключено дополнительных камер: " : "Extra cameras connected: ") + ((core.devices || []).length) + '</p><button class="btn secondary" onclick="NokcamUI.openPairSheet()">' + (lang === "ru" ? "Добавить камеру по QR или коду" : "Add camera via QR or code") + "</button>") +
+        accItem("app", lang === "ru" ? "Приложение и тема" : "App & theme",
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Язык" : "Language") + '</span><div class="chips" style="margin:0"><button class="chip ' + (lang === "ru" ? "active" : "") + '" onclick="NokcamUI.setLang(\'ru\')">RU</button><button class="chip ' + (lang === "en" ? "active" : "") + '" onclick="NokcamUI.setLang(\'en\')">EN</button></div></div>' +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Тема оформления" : "Theme") + '</span><div class="chips" style="margin:0">' +
+            [["auto", "Auto"], ["light", "☀"], ["dark", "◐"]].map(function (th) { return '<button class="chip ' + (state.theme === th[0] ? "active" : "") + '" onclick="NokcamUI.setTheme(\'' + th[0] + '\')">' + th[1] + "</button>"; }).join("") + "</div></div>" +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Режим «Незаметно»" : "Stealth mode") + '</span>' + toggleHtml(!!st.stealth_mode, "NokcamUI.toggleStealth()") + "</div>" +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Перенос настроек" : "Transfer settings") + '</span><div style="display:flex;gap:6px"><button class="btn sm secondary" onclick="NokcamUI.exportSettings()">' + (lang === "ru" ? "Выгрузить" : "Export") + '</button><button class="btn sm secondary" onclick="NokcamUI.importSettings()">' + (lang === "ru" ? "Загрузить" : "Import") + "</button></div></div>" +
+          '<p class="muted">nokcam 0.1.0 · AGPL-3.0 · github.com/nokcam/nokcam</p>') +
+      "</div>";
+  };
+
+  NK.renderHelp = function () {
+    var lang = state.lang;
+    var healthHtml = "";
+    if (state.health && state.health.links) {
+      healthHtml = state.health.links.map(function (l) {
+        var icon = l.idle ? '<span class="muted">' + ic("check", true) + '</span>'
+          : l.ok ? '<span class="ok-text">' + ic("check", true) + '</span>'
+          : '<span class="warn-text">' + ic("alert", true) + "</span>";
+        var action = (!l.ok && l.code && l.code.indexOf("TG-") === 0)
+          ? '<button class="btn sm secondary" onclick="NokcamUI.go(\'telegram\')">' + (lang === "ru" ? "Подключить" : "Connect") + "</button>"
+          : (l.code ? '<span class="warn-text">' + l.code + "</span>" : icon);
+        return '<div class="row"><span class="label">' + esc(l.kind) + '<span class="sub">' + esc(l.detail) + '</span></span>' + action + "</div>";
+      }).join("");
+    }
+    var faq = NK.FAQ.map(function (f) { return accItem("faq", f[0], "<p>" + f[1] + "</p>"); }).join("");
+    var errs = NK.ERRORS.map(function (e) { return accItem("err", "<b>" + e[0] + "</b> · " + e[1], "<p>" + e[2] + "</p>"); }).join("");
+    return '<h1 style="margin:0 0 10px">' + t("nav_help") + '</h1>' + capabilitiesHtml() +
+      '<div class="card"><h2>' + (lang === "ru" ? "Самодиагностика" : "Self-diagnostics") + '</h2>' +
+      (healthHtml || '<p class="muted">' + (lang === "ru" ? "Проверим камеру, память, сеть, Telegram и туннель." : "Checks camera, storage, network, Telegram and tunnel.") + "</p>") +
+      '<button class="btn" onclick="NokcamUI.runHealth()">' + t("check_all") + '</button>' +
+      '<button class="btn secondary" onclick="NokcamUI.shareDiag()">' + ic("share", true) + t("export_diag") + "</button></div>" +
+      '<div class="card"><h2>' + (lang === "ru" ? "Коды неполадок" : "Error codes") + '</h2>' + errs + "</div>" +
+      '<div class="card"><h2>FAQ</h2>' + faq + "</div>";
+  };
+
+  NK.render = function () {
+    NK.applyTheme();
+    NK.refreshCore();
+    var app = document.getElementById("app");
+    var top = document.getElementById("topBar");
+    var tabs = document.getElementById("tabs");
+    var inWizard = state.step !== "main";
+    var showStandby = !inWizard && !state.subScreen && state.tab === "home" &&
+      state.core && state.core.guard === "armed" && Date.now() > state.controlUnlockedUntil;
+    if (document.body.classList) document.body.classList.toggle("standby-active", !!showStandby);
+
+    top.style.display = inWizard ? "flex" : "none";
+    tabs.style.display = inWizard ? "none" : "flex";
+    app.style.paddingTop = inWizard ? "4px" : "max(30px, env(safe-area-inset-top))";
+    for (var b in NK.STR.ru) {
+      var nodes = document.querySelectorAll('[data-i18n="' + b + '"]');
+      for (var i = 0; i < nodes.length; i++) nodes[i].textContent = t(b);
+    }
+
+    if (inWizard) {
+      NK.renderWizard();
+      return;
+    }
+    if (showStandby) {
+      top.style.display = "none";
+      tabs.style.display = "none";
+      app.style.paddingTop = "0";
+      app.innerHTML = NK.renderStandby(state.core);
+      if (bridge && bridge.setPreviewEnabled) bridge.setPreviewEnabled(false);
+      return;
+    }
+    if (state.subScreen === "zones") {
+      top.style.display = "flex";
+      document.getElementById("stepLabel").textContent = "";
+      var back = document.getElementById("backBtn");
+      back.style.display = "inline-flex";
+      back.innerHTML = ic("chevron", true) + "<span>" + t("back") + "</span>";
+      back.onclick = function () { NokcamUI.closeZones(); };
+      tabs.style.display = "none";
+      app.innerHTML = '<div class="screen">' + NK.renderZones() + "</div>";
+      NK.startPreview();
+      return;
+    }
+
+    var tabBtns = tabs.querySelectorAll("button[data-tab]");
+    for (var j = 0; j < tabBtns.length; j++) {
+      tabBtns[j].className = tabBtns[j].getAttribute("data-tab") === state.tab ? "active" : "";
+    }
+    if (state.tab === "events") app.innerHTML = '<div class="screen">' + NK.renderEvents(state.core || {}) + "</div>";
+    else if (state.tab === "settings") { NK.refreshStorage(); app.innerHTML = '<div class="screen">' + NK.renderSettings(state.core || {}) + "</div>"; }
+    else if (state.tab === "help") app.innerHTML = '<div class="screen">' + NK.renderHelp() + "</div>";
+    else {
+      app.innerHTML = '<div class="screen">' + NK.renderHome(state.core || {}) + "</div>";
+      NK.startPreview();
+      NK.refreshWifi();
+      NK.updateRecBadge();
+    }
+  };
+
+  window.onCameraPermission = function (granted) {
+    if (granted) { state.cameraGranted = true; NK.persist(); if (state.step === "permissions") NK.render(); }
+  };
+  window.onReliabilityState = function (s) {
+    var changed = false;
+    if (s.notifications && !state.notificationsGranted) { state.notificationsGranted = true; changed = true; }
+    if (s.batteryExempt && !state.batteryExempt) { state.batteryExempt = true; changed = true; }
+    if (changed) { NK.persist(); if (state.step === "permissions") NK.render(); }
+  };
+  window.onPreviewFrame = function (base64, motion) {
+    NK.setLastCamFrame(base64);
+    var img = document.getElementById("camFrame");
+    if (img) {
+      img.src = "data:image/jpeg;base64," + base64;
+      var ph = document.getElementById("previewPh");
+      if (ph) ph.style.display = "none";
+    }
+    var grid = document.getElementById("motionGrid");
+    if (grid && grid.getAttribute("data-hits") === "1" && bridge && bridge.status) {
+      try {
+        var st = JSON.parse(bridge.status());
+        var map = st.changed_map || "";
+        var cells = grid.children;
+        for (var i = 0; i < cells.length && i < map.length; i++) {
+          if (cells[i].className !== "cell-mask") cells[i].className = map.charAt(i) === "1" ? "hit" : "";
+        }
+      } catch (e) {}
+    }
+    if (motion >= 1 && state.step === "test" && !state.motionOk) {
+      state.motionOk = true;
+      var el = document.getElementById("testStatus");
+      if (el) { el.className = "ok-text"; el.innerHTML = ic("check", true) + " " + t("test_ok"); }
+    }
+  };
+  window.onDisarmResult = function (res) {
+    if (res.result === "disarmed") {
+      NK.closeSheet();
+      NK.toast(state.lang === "ru" ? "Охрана снята" : "Guard disarmed");
+      NK.render();
+    } else if (res.result === "wrong") {
+      NK.openPinSheet(res.pause_ms > 0 ? (state.lang === "ru" ? "Неверный PIN. Пауза " : "Wrong PIN. Wait ") + Math.ceil(res.pause_ms / 1000) + " " + (state.lang === "ru" ? "с" : "s") : (state.lang === "ru" ? "Неверный PIN" : "Wrong PIN"));
+    } else if (res.result === "wait") {
+      NK.openPinSheet((state.lang === "ru" ? "Подождите " : "Wait ") + Math.ceil(res.remaining_ms / 1000) + " " + (state.lang === "ru" ? "с" : "s"));
+    }
+  };
+
+  var painting = false;
+  var paintVal = "1";
+
+  window.NokcamUI = {
+    openPairSheet: function () { state.pairTab = "host"; NK.openPairSheet(); },
+    setPairTab: function (tab) { state.pairTab = tab; NK.openPairSheet(); },
+    scanQr: function () { if (bridge && bridge.startQrScan) bridge.startQrScan(); },
+    submitManualPair: function () {
+      var ip = document.getElementById("pairIp");
+      var code = document.getElementById("pairCode");
+      if (!ip || !ip.value.trim() || !code || !code.value.trim()) { NK.toast(state.lang === "ru" ? "Введите адрес и код" : "Enter IP and code"); return; }
+      if (bridge && bridge.pairWithCode) window.onLanPaired(JSON.parse(bridge.pairWithCode(ip.value.trim(), code.value.trim())));
+    },
+    toggleCamTile: function (id) { state.expandedCam = state.expandedCam === id ? null : id; NK.render(); },
+    unlockScreen: function () {
+      if (!state.pinSet) {
+        state.controlUnlockedUntil = Date.now() + 120_000;
+        NK.render();
+        return;
+      }
+      NK.openPinSheet("");
+    },
+    lockScreen: function () {
+      state.controlUnlockedUntil = 0;
+      NK.closeSheet();
+      NK.render();
+    },
+    go: NK.go,
+    closeSheet: NK.closeSheet,
+    tab: function (tab) {
+      state.step = "main";
+      if (tab === "home") state.onboarded = true;
+      state.tab = tab; state.subScreen = null;
+      NK.persist(); NK.render();
+    },
+    setLang: function (l) { state.lang = l; NK.persist(); NK.render(); },
+    setTheme: function (th) { state.theme = th; NK.persist(); NK.applyTheme(); NK.render(); },
+    enableCam: function () { if (bridge) bridge.startCamera(); else { state.cameraGranted = true; NK.persist(); NK.render(); } },
+    enableMic: function () { if (bridge && bridge.requestMicrophonePermission) bridge.requestMicrophonePermission(); },
+    startPreFlight: function () {
+      if (!bridge || !bridge.runPreFlightCheck) { NokcamUI.confirmArm(); return; }
+      state.armScheduled = false;
+      try { state.preFlight = JSON.parse(bridge.runPreFlightCheck()); } catch (e) { state.preFlight = { checks: [] }; }
+      NK.renderPreFlight();
+    },
+    enableNotif: function () { if (bridge && bridge.requestNotificationPermission) bridge.requestNotificationPermission(); else { state.notificationsGranted = true; NK.persist(); NK.render(); } },
+    enableBattery: function () { if (bridge && bridge.requestBatteryExemption) bridge.requestBatteryExemption(); else { state.batteryExempt = true; NK.persist(); NK.render(); } },
+    pickDest: function (d) { state.dest = d; NK.persist(); NK.go(d === "telegram" ? "telegram" : "nowhere"); },
+    openUrl: function (url) { if (bridge && bridge.openUrl) bridge.openUrl(url); else window.open(url, "_blank"); },
+    saveToken: function () {
+      var input = document.getElementById("tgToken");
+      var val = input ? input.value.trim() : "";
+      var ok = false;
+      if (bridge && bridge.saveBotToken && val) ok = bridge.saveBotToken(val);
+      else if (val) ok = /^\d{6,12}:[A-Za-z0-9_-]{30,}$/.test(val);
+      if (!ok) {
+        var err = document.getElementById("tokenError");
+        if (err) { err.style.display = "block"; err.textContent = state.lang === "ru" ? "Ключ вставлен не полностью. Скопируйте его из @BotFather ещё раз." : "The token looks incomplete. Copy it from @BotFather again."; }
+        return;
+      }
+      NK.go("place");
+    },
+    setKind: function (k) {
+      var el = document.getElementById("placeName");
+      if (el && el.value.trim()) state.place = el.value.trim();
+      state.placeKind = k; NK.persist(); NK.render();
+    },
+    pickPlace: function (p) {
+      var el = document.getElementById("placeName");
+      state.place = el && el.value.trim() ? el.value.trim() : p;
+      NK.persist();
+    },
+    savePlace: function () {
+      var el = document.getElementById("placeName");
+      state.place = el && el.value.trim() ? el.value.trim() : "Камера 1";
+      NK.persist();
+      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ place_name: state.place, place_outside: state.placeKind === "outside" }));
+      NK.go("test");
+    },
+    confirmArm: function () {
+      NK.closeSheet();
+      state.preFlight = null;
+      state.armScheduled = false;
+      var pin = document.getElementById("pinInput");
+      if (pin && pin.value) {
+        if (!/^\d{4}$/.test(pin.value)) { NK.toast(state.lang === "ru" ? "PIN должен быть из 4 цифр" : "PIN must be 4 digits"); return; }
+        if (bridge && bridge.setPin) bridge.setPin(pin.value);
+        state.pinSet = true;
+      }
+      var exitDelay = (state.core && state.core.settings && state.core.settings.exit_delay_secs != null) ? state.core.settings.exit_delay_secs : 60;
+      if (bridge && bridge.requestArm) bridge.requestArm(exitDelay);
+      state.step = "main"; state.tab = "home"; state.onboarded = true; NK.persist();
+      setTimeout(NK.render, 150);
+    },
+    skipPin: function () {
+      if (!confirm(state.lang === "ru" ? "Без PIN снять охрану сможет любой человек рядом с устройством. Продолжить?" : "Without a PIN anyone near the device can disarm it. Continue?")) return;
+      NokcamUI.confirmArm();
+    },
+    armNow: function () { if (bridge && bridge.armNow) bridge.armNow(); NK.render(); },
+    setExitDelay: function (secs) { if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ exit_delay_secs: secs })); NK.render(); },
+    setEventClip: function (secs) { if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ event_clip_secs: secs })); NK.render(); },
+    cancelArm: function () { if (bridge && bridge.cancelArm) bridge.cancelArm(); NK.render(); },
+    requestDisarm: function () {
+      if (state.pinSet) { state.unlockIntent = "disarm"; NK.openPinSheet(""); }
+      else if (bridge && bridge.requestDisarm) bridge.requestDisarm("");
+      else { state.unlockIntent = "disarm"; NK.openPinSheet(""); }
+    },
+    submitPin: function () {
+      var el = document.getElementById("pinSheetInput");
+      var val = el ? el.value.trim() : "";
+      var intent = state.unlockIntent;
+      state.unlockIntent = null;
+      if (intent === "disarm") {
+        if (bridge && bridge.requestDisarm) bridge.requestDisarm(val);
+        else { NK.closeSheet(); NK.toast(state.lang === "ru" ? "Охрана снята" : "Disarmed"); }
+      } else if (bridge && bridge.requestControlUnlock) {
+        bridge.requestControlUnlock(val);
+      } else {
+        NK.closeSheet();
+      }
+    },
+    markFalse: function (id) {
+      var res = bridge && bridge.markFalseAlarm ? JSON.parse(bridge.markFalseAlarm(id)) : { ok: true };
+      if (!res.ok) { NK.toast(res.error || "Error"); return; }
+      NK.render();
+      NK.toast(state.lang === "ru" ? "Событие закрыто. В этот час учтём ложную помеху" : "Event closed. Sensitivity adjusted for this hour", state.lang === "ru" ? "Отменить" : "Undo", function () { NokcamUI.undoFalse(id); });
+    },
+    markAllFalse: function () {
+      var ids = ((state.core && state.core.active_alerts) || []).map(function (a) { return a.id; });
+      if (!ids.length) return;
+      var n = bridge && bridge.markAllFalseAlarms ? bridge.markAllFalseAlarms() : ids.length;
+      NK.render();
+      NK.toast((state.lang === "ru" ? "Закрыто событий: " : "Events closed: ") + n, state.lang === "ru" ? "Отменить" : "Undo", function () {
+        if (bridge && bridge.undoFalseAlarm) ids.forEach(function (id) { bridge.undoFalseAlarm(id); });
+        NK.toast(state.lang === "ru" ? "Закрытие отменено" : "Undo complete");
+        NK.render();
+      });
+    },
+    runToastAction: function () {
+      var fn = state.toastAction;
+      state.toastAction = null;
+      if (!state.overlay) document.getElementById("overlay").innerHTML = "";
+      if (fn) fn();
+    },
+    undoFalse: function (id) {
+      if (bridge && bridge.undoFalseAlarm) bridge.undoFalseAlarm(id);
+      NK.closeSheet(); NK.toast(state.lang === "ru" ? "Отметка отменена" : "Mark undone"); NK.render();
+    },
+    confirmAlert: function (id) {
+      if (bridge && bridge.confirmAlert) bridge.confirmAlert(id);
+      NK.toast(state.lang === "ru" ? "Идёт непрерывная запись" : "Continuous recording started"); NK.render();
+    },
+    openSirenSheet: function () {
+      var lang = state.lang;
+      var active = state.sirenActiveUntil && state.sirenActiveUntil > Date.now();
+      NK.openSheet('<h2>' + ic("alert", true) + " " + t("siren") + '</h2>' +
+        '<p class="muted">' + (lang === "ru" ? "Звук пойдёт через Bluetooth-колонку или динамик телефона." : "Sound plays via Bluetooth speaker or phone speaker.") + '</p>' +
+        '<button class="btn danger" onpointerdown="NokcamUI.sirenHoldStart(30)" onpointerup="NokcamUI.sirenHoldEnd()" onpointerleave="NokcamUI.sirenHoldEnd()">' +
+        (lang === "ru" ? "Удерживайте 2 сек, чтобы включить на 30 сек" : "Hold for 2 sec to start a 30-sec siren") + '</button>' +
+        (active ? '<button class="btn secondary" onclick="NokcamUI.stopSiren()">' + t("stop_siren") + "</button>" : "") +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + "</button>");
+    },
+    sirenHoldStart: function (secs) {
+      var self = this;
+      this._sirenTimer = setTimeout(function () {
+        state.sirenActiveUntil = Date.now() + secs * 1000;
+        if (bridge && bridge.startSiren) bridge.startSiren(secs);
+        NK.closeSheet(); NK.toast(state.lang === "ru" ? "Сирена звучит 30 сек" : "Siren on for 30 sec");
+      }, 2000);
+    },
+    sirenHoldEnd: function () { if (this._sirenTimer) { clearTimeout(this._sirenTimer); this._sirenTimer = null; } },
+    stopSiren: function () { state.sirenActiveUntil = 0; if (bridge && bridge.stopSiren) bridge.stopSiren(); NK.closeSheet(); NK.toast(t("stop_siren")); },
+    testSiren: function () { if (bridge && bridge.testSirenQuiet) bridge.testSirenQuiet(); NK.toast(state.lang === "ru" ? "Тихая проверка 3 с" : "3 s quiet test"); },
+    setFilter: function (f) { state.eventFilter = f; NK.render(); },
+    openEvent: function (id) {
+      var lang = state.lang;
+      var events = (state.core && state.core.recent_events) || [];
+      var e = null;
+      for (var i = 0; i < events.length; i++) if (events[i].id === id) e = events[i];
+      if (!e) return;
+      var thumb = e.snapshot && bridge && bridge.getSnapshotThumb ? bridge.getSnapshotThumb(e.snapshot) : "";
+      var media = (e.videos || []).map(function (v, idx) {
+        return '<button class="btn secondary" onclick="NokcamUI.shareMedia(\'' + esc(v) + '\')">' + ic("share", true) + (lang === "ru" ? "Ролик, часть " : "Clip part ") + (idx + 1) + "</button>";
+      }).join("");
+      NK.openSheet('<h2>' + (lang === "ru" ? "Движение" : "Motion") + " · " + fmtTime(e.started_at_ms) + '</h2>' +
+        (thumb ? '<img src="' + thumb + '" style="width:100%;border-radius:12px;margin:6px 0 10px" alt="">' : '<p class="muted">' + (lang === "ru" ? "Снимок отсутствует или удалён по кругу." : "Snapshot missing or cleaned up.") + "</p>") +
+        (e.after_false_alarm ? '<p class="muted">' + (lang === "ru" ? "Новое движение после отметки «ложное»" : "New motion after a false-alarm mark") + "</p>" : "") +
+        (e.status === "active" || e.status === "confirmed"
+          ? '<button class="btn" onclick="NokcamUI.closeSheet();NokcamUI.markFalse(\'' + e.id + '\')">' + t("false_mark") + "</button>"
+          : e.status === "false_alarm"
+            ? '<button class="btn secondary" onclick="NokcamUI.undoFalse(\'' + e.id + '\')">' + t("undo") + "</button>" : "") +
+        (e.snapshot ? '<button class="btn secondary" onclick="NokcamUI.shareMedia(\'' + esc(e.snapshot) + '\')">' + ic("share", true) + t("share") + "</button>" : "") +
+        media +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + "</button>");
+    },
+    shareMedia: function (path) { if (bridge && bridge.shareMedia) bridge.shareMedia(path); },
+    editPlaceName: function () {
+      var cur = (state.core && state.core.place_name) || state.place;
+      NK.openSheet('<h2>' + (state.lang === "ru" ? "Название места" : "Place name") + '</h2><input type="text" id="newPlace" value="' + esc(cur) + '" maxlength="40">' +
+        '<button class="btn" onclick="NokcamUI.savePlaceName()">' + t("save") + '</button><button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + "</button>");
+    },
+    savePlaceName: function () {
+      var el = document.getElementById("newPlace");
+      var name = el && el.value.trim();
+      if (!name) return;
+      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ place_name: name }));
+      state.place = name; NK.persist(); NK.closeSheet(); NK.toast(t("save")); NK.render();
+    },
+    setSensitivity: function (v) {
+      if (bridge && bridge.setSensitivity) bridge.setSensitivity(Number(v));
+      NK.toast((state.lang === "ru" ? "Чувствительность: " : "Sensitivity: ") + v + "%");
+    },
+    toggleLargeOnly: function () {
+      var cur = !!(state.core && state.core.settings && state.core.settings.large_only);
+      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ large_only: !cur }));
+      setTimeout(NK.render, 120);
+    },
+    toggleSetting: function (key) {
+      var cur = state.core && state.core.settings ? state.core.settings[key] : false;
+      if (!cur && (key === "night_hearing" || key === "record_audio") && bridge && bridge.requestMicrophonePermission && !bridge.hasMicrophonePermission()) {
+        bridge.requestMicrophonePermission();
+      }
+      var patch = {}; patch[key] = !cur;
+      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify(patch));
+      setTimeout(NK.render, 120);
+    },
+    switchCamera: function (id) {
+      if (!confirm(state.lang === "ru" ? "Камера перезапустится на 2–3 секунды, а разметка зон сбросится. Продолжить?" : "The camera will restart for 2–3 seconds and zone masks will reset. Continue?")) { NK.render(); return; }
+      if (bridge && bridge.switchCamera) bridge.switchCamera(id);
+      state.torchOn = false;
+      setTimeout(NK.render, 300);
+    },
+    toggleTorch: function () {
+      state.torchOn = !state.torchOn;
+      if (bridge && bridge.setTorch) bridge.setTorch(state.torchOn);
+      NK.render();
+    },
+    takeSnapshot: function () {
+      var path = bridge && bridge.takeManualSnapshot ? bridge.takeManualSnapshot() : "";
+      if (path) {
+        NK.openSheet('<h2>' + (state.lang === "ru" ? "Снимок сохранён" : "Snapshot saved") + '</h2><p class="muted">' + esc(path.split("/").pop()) + '</p>' +
+          '<button class="btn" onclick="NokcamUI.shareMedia(\'' + esc(path) + '\')">' + ic("share", true) + t("share") + '</button><button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (state.lang === "ru" ? "Закрыть" : "Close") + "</button>");
+      } else {
+        NK.toast(state.lang === "ru" ? "Камера ещё не готова к снимку" : "Camera is not ready yet");
+      }
+    },
+    setNightParam: function (key, val) {
+      var nc = (state.core && state.core.settings && state.core.settings.night_config) || {};
+      var patch = {};
+      patch[key] = Math.max(1000, Number(val) * 1000);
+      for (var k in nc) if (!(k in patch)) patch[k] = nc[k];
+      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ night_config: patch }));
+      NK.toast(t("save"));
+    },
+    exportSettings: function () { if (bridge && bridge.exportSettings) bridge.exportSettings(); },
+    importSettings: function () { if (bridge && bridge.importSettings) bridge.importSettings(); },
+    toggleRecordAudio: function () {
+      var cur = !!(state.core && state.core.settings && state.core.settings.record_audio);
+      if (!cur && !confirm(state.lang === "ru" ? "Запись звука в ряде стран и штатов без предупреждения людей может быть незаконна. Включить микрофон для записи?" : "Recording audio without consent may be illegal in your region. Enable microphone recording?")) return;
+      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ record_audio: !cur }));
+      setTimeout(NK.render, 120);
+    },
+    toggleStealth: function () {
+      var cur = !!(state.core && state.core.settings && state.core.settings.stealth_mode);
+      if (!cur && !confirm(state.lang === "ru" ? "Скрытая запись без предупреждения может быть незаконна. Постоянное уведомление Android в шторке всё равно останется, значок приложения не прячется. Включить?" : "Hidden recording may be illegal. The Android notification stays visible and the app icon is not hidden. Enable?")) return;
+      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ stealth_mode: !cur }));
+      setTimeout(NK.render, 120);
+    },
+    setNightTime: function (which, val) {
+      var parts = val.split(":");
+      if (parts.length !== 2) return;
+      var mins = Number(parts[0]) * 60 + Number(parts[1]);
+      var st = state.core.settings.night_schedule;
+      var patch = { night_schedule: { start_min: which === "start" ? mins : st.start_min, end_min: which === "end" ? mins : st.end_min } };
+      if (patch.night_schedule.start_min === patch.night_schedule.end_min) { NK.toast(state.lang === "ru" ? "Начало и конец совпадают" : "Start and end match"); return; }
+      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify(patch));
+      NK.toast(t("save"));
+    },
+    setQuota: function (mb) {
+      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ quota_mb: Number(mb) }));
+      NK.toast((state.lang === "ru" ? "Квота: " : "Quota: ") + mb + " MB");
+      setTimeout(function () { NK.refreshStorage(); NK.render(); }, 150);
+    },
+    changePin: function () {
+      NK.openSheet('<h2>' + (state.lang === "ru" ? "Новый PIN (4 цифры)" : "New PIN (4 digits)") + '</h2><input type="password" id="newPin" inputmode="numeric" maxlength="4">' +
+        '<button class="btn" onclick="NokcamUI.saveNewPin()">' + t("save") + '</button><button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + "</button>");
+    },
+    saveNewPin: function () {
+      var el = document.getElementById("newPin");
+      var val = el ? el.value.trim() : "";
+      if (!/^\d{4}$/.test(val)) { NK.toast(state.lang === "ru" ? "Введите ровно 4 цифры" : "Enter exactly 4 digits"); return; }
+      if (bridge && bridge.setPin) bridge.setPin(val);
+      state.pinSet = true; NK.persist(); NK.closeSheet(); NK.toast("PIN " + (state.lang === "ru" ? "сохранён" : "saved"));
+    },
+    openZones: function () {
+      var bits = (state.core && state.core.settings && state.core.settings.masked_cells) || [0, 0, 0];
+      var map = "";
+      for (var i = 0; i < 144; i++) map += ((bits[Math.floor(i / 64)] >> (i % 64)) & 1) ? "1" : "0";
+      state.zoneDraft = map; state.subScreen = "zones"; NK.render();
+    },
+    zonePaint: function (i, ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      painting = true;
+      paintVal = state.zoneDraft.charAt(i) === "1" ? "0" : "1";
+      state.zoneDraft = state.zoneDraft.slice(0, i) + paintVal + state.zoneDraft.slice(i + 1);
+      var c = document.querySelector('[data-cell="' + i + '"]');
+      if (c) c.className = paintVal === "1" ? "cell-mask" : "";
+    },
+    zoneDrag: function (i) {
+      if (!painting) return;
+      state.zoneDraft = state.zoneDraft.slice(0, i) + paintVal + state.zoneDraft.slice(i + 1);
+      var c = document.querySelector('[data-cell="' + i + '"]');
+      if (c) c.className = paintVal === "1" ? "cell-mask" : "";
+    },
+    saveZones: function () {
+      painting = false;
+      var count = state.zoneDraft.split("1").length - 1;
+      if (count === 144) { NK.toast(state.lang === "ru" ? "Нельзя закрыть все 144 клетки" : "Cannot mask all 144 cells"); return; }
+      if (count >= 123 && !confirm(state.lang === "ru" ? "Закрыто более 85% кадра. Сохранить?" : "Over 85% of the frame is masked. Save?")) return;
+      var words = [0, 0, 0];
+      for (var i = 0; i < 144; i++) if (state.zoneDraft.charAt(i) === "1") words[Math.floor(i / 64)] += Math.pow(2, i % 64);
+      var res = bridge && bridge.setMaskedCells ? JSON.parse(bridge.setMaskedCells(words.join(","))) : { ok: true };
+      if (!res.ok) { NK.toast(res.error || "Error"); return; }
+      state.subScreen = null; state.zoneDraft = null; NK.render(); NK.toast(t("save"));
+    },
+    closeZones: function () { painting = false; state.subScreen = null; state.zoneDraft = null; NK.render(); },
+    runHealth: function () {
+      if (bridge && bridge.runHealthCheck) {
+        try { state.health = JSON.parse(bridge.runHealthCheck()); } catch (e) {}
+      } else {
+        state.health = { links: [{ kind: "camera", ok: true, detail: "Preview" }, { kind: "storage", ok: true, detail: "512 MB" }] };
+      }
+      NK.render();
+    },
+    shareDiag: function () {
+      if (bridge && bridge.shareDiagnostic) bridge.shareDiagnostic();
+      else NK.toast(state.lang === "ru" ? "Отчёт формируется в приложении на устройстве" : "Report is built in the device app");
+    }
+  };
+
+  document.addEventListener("pointerup", function () { painting = false; });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden && state.controlUnlockedUntil) {
+      state.controlUnlockedUntil = 0;
+      NK.closeSheet();
+    }
+  });
+  NK.applyTheme();
+  NK.render();
+  setInterval(function () {
+    if (state.step !== "main" || state.subScreen === "zones" || state.overlay) return;
+    var prev = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) + ":" + state.core.connection_online : "";
+    NK.refreshCore();
+    var next = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) + ":" + state.core.connection_online : "";
+    NK.updateRecBadge();
+    if (Date.now() > state.controlUnlockedUntil && state.core && state.core.guard === "armed" && state.controlUnlockedUntil > 0) {
+      state.controlUnlockedUntil = 0;
+      NK.render();
+    } else if (prev !== next) {
+      NK.render();
+    } else if (state.core && state.core.guard === "arming") {
+      var sec = document.getElementById("countdownSec");
+      if (sec) sec.textContent = Math.max(0, Math.ceil((state.core.arming_remaining_ms || 0) / 1000));
+    }
+  }, 1000);
+})();
