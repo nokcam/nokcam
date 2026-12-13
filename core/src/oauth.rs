@@ -262,6 +262,27 @@ fn extract_href(bytes: &[u8], what: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{what}: сервер не вернул ссылку"))
 }
 
+fn ensure_yandex_folder(agent: &ureq::Agent, auth: &str, folder: &str) -> Result<(), String> {
+    let mut current = String::from("app:");
+    for part in folder.split('/').filter(|p| !p.is_empty()) {
+        current.push('/');
+        current.push_str(part);
+        let resp = agent
+            .put(&format!(
+                "https://cloud-api.yandex.net/v1/disk/resources?path={}",
+                url_encode(&current)
+            ))
+            .header("Authorization", auth)
+            .send_empty()
+            .map_err(|e| format!("Яндекс Диск: не удалось создать папку {current}: {e}"))?;
+        // 409 Conflict означает, что папка уже существует.
+        if resp.status().as_u16() != 409 {
+            check_response(resp, "Яндекс Диск: создание папки")?;
+        }
+    }
+    Ok(())
+}
+
 fn google_file_id(agent: &ureq::Agent, auth: &str, name: &str) -> Result<String, String> {
     let query = format!(
         "name = '{}' and trashed = false",
@@ -356,6 +377,7 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
         }
         OAuthProvider::YandexDisk => {
             // Доступ cloud_api:disk.app_folder ограничивает запись папкой приложения (app:/).
+            ensure_yandex_folder(&agent, &auth, &cfg.root_folder)?;
             let disk_path = format!("app:/{path}");
             let encoded = url_encode(&disk_path);
             let resp = agent
