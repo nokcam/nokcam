@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -11,6 +12,7 @@ import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ViewPort
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
@@ -24,23 +26,36 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
-/** Запись MP4 сегментами до 60 с через аппаратный кодировщик CameraX (ТЗ, п. 5.6). */
+/**
+ * Запись MP4 через аппаратный кодировщик CameraX (ТЗ, п. 5.6):
+ * - кольцевой буфер последних ~6 с в 2-секундных сегментах на диске, пока активна охрана;
+ * - при тревоге буфер склеивается с основным роликом (10/15/30 с) без перекодирования;
+ * - аварийная запись режется сегментами по 60 с.
+ */
 class VideoRecorder(
     private val context: Context,
     private val outputDir: File,
 ) {
     private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val ringDir = File(context.cacheDir, "nokcam_ring")
+    private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
+    private var recordingIsRing = false
+    private var ringWanted = false
     private var emergencyMode = false
-    private var onSegmentReady: ((File, Boolean) -> Unit)? = null
+    private var activeAlertId: String? = null
+    private var withAudioEnabled = false
+    private var onSegmentReady: ((String, File, Boolean) -> Unit)? = null
     private val rotateSegment = Runnable { finishSegment() }
     @Volatile var eventDurationSecs: Long = 15L
     @Volatile var recordingStartedAtMs: Long = 0L
         private set
 
-    fun isRecording(): Boolean = recording != null
+    fun isRecording(): Boolean = recording != null && !recordingIsRing
 
     fun bind(
         provider: ProcessCameraProvider,
@@ -50,55 +65,124 @@ class VideoRecorder(
         preview: Preview,
         imageCapture: ImageCapture,
         analysis: ImageAnalysis,
-    ): androidx.camera.core.Camera {
+    ): Camera {
         val recorder = Recorder.Builder()
             .setQualitySelector(
                 QualitySelector.fromOrderedList(
                     listOf(Quality.SD, Quality.HD, Quality.FHD),
-                    androidx.camera.video.FallbackStrategy.lowerQualityOrHigherThan(Quality.SD),
+                    FallbackStrategy.lowerQualityOrHigherThan(Quality.SD),
                 )
             )
             .build()
-        val videoCapture = VideoCapture.withOutput(recorder)
+        val capture = VideoCapture.withOutput(recorder)
+        videoCapture = capture
         val group = UseCaseGroup.Builder()
             .addUseCase(preview)
             .addUseCase(imageCapture)
             .addUseCase(analysis)
-            .addUseCase(videoCapture)
+            .addUseCase(capture)
             .apply { viewPort?.let { setViewPort(it) } }
             .build()
         provider.unbindAll()
-        val camera = provider.bindToLifecycle(lifecycleOwner, cameraSelector, group)
-        return camera
+        return provider.bindToLifecycle(lifecycleOwner, cameraSelector, group)
     }
 
+    @Synchronized
+    fun setRingBufferEnabled(enabled: Boolean) {
+        ringWanted = enabled
+        if (enabled) {
+            maybeStartRing()
+        } else {
+            mainHandler.post {
+                if (recordingIsRing) {
+                    recording?.stop()
+                    recording = null
+                    recordingIsRing = false
+                }
+            }
+        }
+    }
+
+    private fun maybeStartRing() {
+        val capture = videoCapture ?: return
+        mainHandler.post {
+            if (!ringWanted || recording != null) return@post
+            ringDir.mkdirs()
+            trimRing()
+            val file = File(ringDir, "pre_${System.currentTimeMillis()}.mp4")
+            recordingIsRing = true
+            val pending = capture.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
+            recording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                when (event) {
+                    is VideoRecordEvent.Start -> {
+                        mainHandler.removeCallbacks(rotateSegment)
+                        mainHandler.postDelayed(rotateSegment, RING_SEGMENT_MS)
+                    }
+                    is VideoRecordEvent.Finalize -> {
+                        mainHandler.removeCallbacks(rotateSegment)
+                        recording = null
+                        recordingIsRing = false
+                        if (event.hasError()) file.delete() else trimRing()
+                        if (ringWanted) maybeStartRing()
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun trimRing() {
+        val files = ringDir.listFiles { f -> f.extension == "mp4" }?.sortedBy { it.lastModified() } ?: return
+        val excess = files.size - RING_KEEP_SEGMENTS
+        if (excess > 0) files.take(excess).forEach { it.delete() }
+    }
+
+    @Synchronized
     fun startEventRecording(
-        videoCapture: VideoCapture<Recorder>,
+        alertId: String,
         withAudio: Boolean,
         emergency: Boolean,
-        listener: (File, Boolean) -> Unit,
+        listener: (String, File, Boolean) -> Unit,
     ) {
-        onSegmentReady = listener
+        val capture = videoCapture ?: return
         if (emergency) emergencyMode = true
-        if (recording != null) return
-        outputDir.mkdirs()
-        val file = File(outputDir, "seg_${dateFormat.format(Date())}.mp4")
-        val options = FileOutputOptions.Builder(file).build()
-        val pending = videoCapture.output.prepareRecording(context, options)
-        if (withAudio && ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.RECORD_AUDIO,
+        if (recording != null && !recordingIsRing) {
+            onSegmentReady = listener
+            activeAlertId = alertId
+            return
+        }
+        ringWanted = false
+        mainHandler.post {
+            if (recordingIsRing) {
+                recording?.stop()
+                recording = null
+                recordingIsRing = false
+            }
+            outputDir.mkdirs()
+            activeAlertId = alertId
+            withAudioEnabled = withAudio
+            onSegmentReady = listener
+            startSegment(capture)
+        }
+    }
+
+    private fun startSegment(capture: VideoCapture<Recorder>) {
+        val alertId = activeAlertId ?: return
+        val file = File(outputDir, "seg_${dateFormat.format(Date())}_${System.currentTimeMillis() % 1000}.mp4")
+        val pending = capture.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
+        if (withAudioEnabled && ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.RECORD_AUDIO,
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
             pending.withAudioEnabled()
         }
+        recordingIsRing = false
         recording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
-                    Log.i("nokcam", "Начата запись сегмента ${file.name}")
+                    Log.i("nokcam", "Начата запись сегмента ${file.name} (событие $alertId)")
                     recordingStartedAtMs = System.currentTimeMillis()
                     mainHandler.removeCallbacks(rotateSegment)
-                    // Обычный ролик короткий (по умолчанию 15 с), аварийная запись режется по 60 с (ТЗ, п. 5.6).
                     val limitSecs = if (emergencyMode) SEGMENT_DURATION_SECS else eventDurationSecs
                     mainHandler.postDelayed(rotateSegment, limitSecs * 1000)
                 }
@@ -108,13 +192,43 @@ class VideoRecorder(
                     recordingStartedAtMs = 0L
                     if (event.hasError()) {
                         Log.e("nokcam", "Сегмент завершился с ошибкой ${event.error}: ${file.name}")
+                        file.delete()
+                    } else {
+                        finalizeEventSegment(alertId, file)
                     }
-                    onSegmentReady?.invoke(file, !event.hasError())
-                    if (emergencyMode) {
-                        startEventRecording(videoCapture, withAudio, false, listener)
+                    if (emergencyMode && activeAlertId == alertId) {
+                        startSegment(capture)
+                    } else if (activeAlertId == alertId) {
+                        activeAlertId = null
+                        if (ringWanted) maybeStartRing()
                     }
                 }
                 else -> Unit
+            }
+        }
+    }
+
+    /** Приклеивает до 3 последних сегментов буфера перед началом тревоги к основному ролику. */
+    private fun finalizeEventSegment(alertId: String, eventFile: File) {
+        val listener = onSegmentReady ?: return
+        ioExecutor.execute {
+            val pre = ringDir.listFiles { f -> f.extension == "mp4" }
+                ?.sortedBy { it.lastModified() }
+                ?.takeLast(RING_KEEP_SEGMENTS)
+                .orEmpty()
+            if (pre.isEmpty()) {
+                listener(alertId, eventFile, true)
+                return@execute
+            }
+            val merged = File(outputDir, "event_${dateFormat.format(Date(eventFile.lastModified()))}_merged.mp4")
+            if (Mp4Merger.concat(pre + eventFile, merged)) {
+                eventFile.delete()
+                pre.forEach { it.delete() }
+                Log.i("nokcam", "Ролик с буфером до события склеен: ${merged.name} (${merged.length() / 1024} КБ)")
+                listener(alertId, merged, true)
+            } else {
+                Log.w("nokcam", "Склейка буфера не удалась, сохранён основной ролик ${eventFile.name}")
+                listener(alertId, eventFile, true)
             }
         }
     }
@@ -125,19 +239,28 @@ class VideoRecorder(
 
     fun stopEventRecording(keepEmergency: Boolean = false) {
         if (!keepEmergency) emergencyMode = false
-        mainHandler.removeCallbacks(rotateSegment)
-        recording?.stop()
+        mainHandler.post {
+            mainHandler.removeCallbacks(rotateSegment)
+            recording?.stop()
+        }
     }
 
     fun stopAll() {
         emergencyMode = false
-        mainHandler.removeCallbacks(rotateSegment)
-        recording?.stop()
-        recording = null
-        recordingStartedAtMs = 0L
+        activeAlertId = null
+        ringWanted = false
+        mainHandler.post {
+            mainHandler.removeCallbacks(rotateSegment)
+            recording?.stop()
+            recording = null
+            recordingIsRing = false
+            recordingStartedAtMs = 0L
+        }
     }
 
     companion object {
         const val SEGMENT_DURATION_SECS = 60L
+        const val RING_SEGMENT_MS = 2_000L
+        const val RING_KEEP_SEGMENTS = 3
     }
 }
