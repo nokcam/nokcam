@@ -221,6 +221,9 @@ object GuardEngine {
                 }
 
                 val response = org.json.JSONObject(NativeBridge.pollTelegram(token, ownerId, offset))
+                if (!response.optBoolean("ok")) {
+                    Log.w("nokcam", "Опрос Telegram не удался: ${response.optString("error", "неизвестная ошибка")}")
+                }
                 if (response.optBoolean("ok")) {
                     val newOwner = response.optLong("owner_chat_id", ownerId)
                     val nextOffset = response.optLong("next_offset", offset)
