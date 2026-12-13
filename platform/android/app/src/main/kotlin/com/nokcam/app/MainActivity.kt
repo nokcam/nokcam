@@ -815,6 +815,22 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun listBackupTargets(): String = NativeBridge.listBackupTargets()
+
+        @JavascriptInterface
+        fun testBackupTarget(json: String): String = NativeBridge.testBackupTarget(json)
+
+        @JavascriptInterface
+        fun addBackupTarget(json: String, testFirst: Boolean): String =
+            NativeBridge.addBackupTarget(json, testFirst)
+
+        @JavascriptInterface
+        fun removeBackupTarget(id: String): Boolean = NativeBridge.removeBackupTarget(id)
+
+        @JavascriptInterface
+        fun processBackupNow(): String = NativeBridge.processBackupQueue(true, 5)
+
+        @JavascriptInterface
         fun getExportFolderName(): String =
             prefs.getString("export_tree_uri", null)?.let { android.net.Uri.parse(it).lastPathSegment ?: "Выбранная папка" } ?: ""
 

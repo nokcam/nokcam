@@ -286,6 +286,11 @@ object GuardEngine {
             if (LanCameraClient.isPaired(ctx) && System.currentTimeMillis() % 10_000L < 2_100L) {
                 ioExecutor.execute { LanCameraClient.pingHub(ctx) }
             }
+            // Досылка копий записей на NAS / WebDAV / SMB / S3 раз в 15 с (ТЗ, 5.6).
+            if (System.currentTimeMillis() % 15_000L < 2_100L) {
+                val pending = org.json.JSONObject(NativeBridge.listBackupTargets()).optLong("pending_bytes", 0L)
+                if (pending > 0L) ioExecutor.execute { NativeBridge.processBackupQueue(isOnWifi(ctx), 3) }
+            }
         } catch (e: Exception) {
             Log.w("nokcam", "Ошибка синхронизации состояния ядра", e)
         }
@@ -528,6 +533,17 @@ object GuardEngine {
             if (pendingCount > 0) " Досылаю сохранённые тревоги: $pendingCount." else " Записи сохранены на устройстве."
         Log.i("nokcam", "Связь восстановлена после $durationMin мин (часовой пояс смещение $tz мин)")
         NativeBridge.sendTelegramMessage(token, ownerId, text)
+    }
+
+    /** Активно ли Wi-Fi соединение (для режима копирования «только по Wi-Fi»). */
+    private fun isOnWifi(ctx: Context): Boolean {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+            return caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+        }
+        @Suppress("DEPRECATION")
+        return cm.activeNetworkInfo?.type == android.net.ConnectivityManager.TYPE_WIFI
     }
 
     /** Состояние питания: если на кабеле (например, USB ноутбука) заряд падает — кабель не справляется. */

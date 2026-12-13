@@ -1,0 +1,1020 @@
+//! Копии записей на внешние хранилища без обязательного облака (ТЗ, 5.6 и `05-storage-logic.md`).
+//! Поддерживает WebDAV (Яндекс.Диск, Nextcloud, NAS), общие папки SMB2/3 и S3-совместимые хранилища.
+//! Очередь переживает перезапуск процесса; локальная очистка устройства не удаляет копии снаружи.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use smb2::{ClientConfig, ErrorKind as SmbErrorKind, SmbClient, Tree};
+
+const STATE_FILE: &str = "backup_state.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackupKind {
+    WebDav,
+    Smb,
+    S3,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebDavConfig {
+    pub url: String,
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub root_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmbConfig {
+    pub host: String,
+    #[serde(default = "default_smb_port")]
+    pub port: u16,
+    pub share: String,
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub root_path: String,
+}
+
+fn default_smb_port() -> u16 {
+    445
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct S3Config {
+    pub endpoint: String,
+    #[serde(default = "default_s3_region")]
+    pub region: String,
+    pub bucket: String,
+    pub access_key: String,
+    pub secret_key: String,
+    #[serde(default)]
+    pub prefix: String,
+}
+
+fn default_s3_region() -> String {
+    "us-east-1".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "config", rename_all = "snake_case")]
+pub enum BackupTargetConfig {
+    WebDav(WebDavConfig),
+    Smb(SmbConfig),
+    S3(S3Config),
+}
+
+impl BackupTargetConfig {
+    pub fn kind(&self) -> BackupKind {
+        match self {
+            Self::WebDav(_) => BackupKind::WebDav,
+            Self::Smb(_) => BackupKind::Smb,
+            Self::S3(_) => BackupKind::S3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupTarget {
+    pub id: String,
+    pub name: String,
+    pub config: BackupTargetConfig,
+    /// Срок хранения копий снаружи в днях (0 — без ограничения).
+    #[serde(default)]
+    pub retention_days: u32,
+    #[serde(default = "default_true")]
+    pub copy_videos: bool,
+    #[serde(default = "default_true")]
+    pub copy_snapshots: bool,
+    #[serde(default)]
+    pub wifi_only: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupTask {
+    pub id: String,
+    pub target_id: String,
+    pub local_path: String,
+    pub remote_name: String,
+    pub is_video: bool,
+    /// 0 — снимок события, 1 — видеоролик, 2 — ручной снимок.
+    pub priority: u8,
+    pub size_bytes: u64,
+    pub attempts: u32,
+    pub next_retry_ms: i64,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadedCopy {
+    pub target_id: String,
+    pub remote_name: String,
+    pub size_bytes: u64,
+    pub uploaded_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BackupState {
+    #[serde(default)]
+    pub targets: Vec<BackupTarget>,
+    #[serde(default)]
+    pub queue: Vec<BackupTask>,
+    #[serde(default)]
+    pub copies: Vec<UploadedCopy>,
+    #[serde(default)]
+    pub last_success_ms: HashMap<String, i64>,
+    #[serde(default)]
+    pub last_error: HashMap<String, String>,
+}
+
+/// Безопасное для интерфейса представление цели — без паролей и ключей.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupTargetStatus {
+    pub id: String,
+    pub name: String,
+    pub kind: BackupKind,
+    pub enabled: bool,
+    pub queue_count: usize,
+    pub queue_bytes: u64,
+    pub copies_count: usize,
+    pub copies_bytes: u64,
+    pub last_success_ms: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupError {
+    pub code: &'static str,
+    pub message: String,
+    /// Повторять ли задачу позже (при неверном пароле повтор бессмыслен до смены настроек).
+    pub retryable: bool,
+}
+
+impl BackupError {
+    fn auth(msg: impl Into<String>) -> Self {
+        Self {
+            code: "BD-01",
+            message: format!("Хранилище отклонило вход: {}", msg.into()),
+            retryable: false,
+        }
+    }
+
+    fn network(msg: impl Into<String>) -> Self {
+        Self {
+            code: "BD-02",
+            message: format!("Нет связи с хранилищем: {}", msg.into()),
+            retryable: true,
+        }
+    }
+
+    fn config(msg: impl Into<String>) -> Self {
+        Self {
+            code: "BD-03",
+            message: format!("Ошибка пути или доступа: {}", msg.into()),
+            retryable: false,
+        }
+    }
+}
+
+pub struct BackupStore {
+    path: PathBuf,
+}
+
+impl BackupStore {
+    pub fn new(root: impl AsRef<Path>) -> Self {
+        Self {
+            path: root.as_ref().join(STATE_FILE),
+        }
+    }
+
+    pub fn load(&self) -> BackupState {
+        fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, state: &BackupState) -> Result<(), String> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку: {e}"))?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        let data = serde_json::to_string_pretty(state)
+            .map_err(|e| format!("Ошибка сериализации очереди: {e}"))?;
+        fs::write(&tmp, data).map_err(|e| format!("Ошибка записи очереди: {e}"))?;
+        fs::rename(&tmp, &self.path).map_err(|e| format!("Ошибка сохранения очереди: {e}"))
+    }
+
+    pub fn status(&self, state: &BackupState) -> Vec<BackupTargetStatus> {
+        state
+            .targets
+            .iter()
+            .map(|t| {
+                let tasks: Vec<_> = state.queue.iter().filter(|q| q.target_id == t.id).collect();
+                let copies: Vec<_> = state
+                    .copies
+                    .iter()
+                    .filter(|c| c.target_id == t.id)
+                    .collect();
+                BackupTargetStatus {
+                    id: t.id.clone(),
+                    name: t.name.clone(),
+                    kind: t.config.kind(),
+                    enabled: t.enabled,
+                    queue_count: tasks.len(),
+                    queue_bytes: tasks.iter().map(|q| q.size_bytes).sum(),
+                    copies_count: copies.len(),
+                    copies_bytes: copies.iter().map(|c| c.size_bytes).sum(),
+                    last_success_ms: state.last_success_ms.get(&t.id).copied(),
+                    last_error: state.last_error.get(&t.id).cloned(),
+                }
+            })
+            .collect()
+    }
+}
+
+fn smb_runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_io()
+            .enable_time()
+            .build()
+            .expect("tokio runtime для SMB")
+    })
+}
+
+fn clean_rel_path(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .map(|p| p.trim_matches('/').trim())
+        .filter(|p| !p.is_empty() && *p != "." && *p != "..")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn http_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .into()
+}
+
+fn map_http_err(e: ureq::Error) -> BackupError {
+    match e {
+        ureq::Error::StatusCode(401 | 403) => BackupError::auth("проверьте логин и пароль"),
+        ureq::Error::StatusCode(404 | 409) => {
+            BackupError::config("папка или ресурс не найдены (HTTP 404/409)")
+        }
+        ureq::Error::StatusCode(code) => {
+            if code >= 500 {
+                BackupError::network(format!("HTTP {code}"))
+            } else {
+                BackupError::config(format!("HTTP {code}"))
+            }
+        }
+        other => BackupError::network(other.to_string()),
+    }
+}
+
+fn map_smb_err(e: smb2::Error) -> BackupError {
+    match e.kind() {
+        SmbErrorKind::AuthRequired | SmbErrorKind::AccessDenied | SmbErrorKind::SigningRequired => {
+            BackupError::auth(e.to_string())
+        }
+        SmbErrorKind::NotFound | SmbErrorKind::NotADirectory | SmbErrorKind::IsADirectory => {
+            BackupError::config(e.to_string())
+        }
+        _ => BackupError::network(e.to_string()),
+    }
+}
+
+async fn connect_smb(cfg: &SmbConfig) -> Result<(SmbClient, Tree), BackupError> {
+    let addr = format!("{}:{}", cfg.host.trim(), cfg.port);
+    let client = SmbClient::connect(ClientConfig {
+        addr,
+        timeout: Duration::from_secs(5),
+        username: cfg.username.clone(),
+        password: cfg.password.clone(),
+        ..Default::default()
+    })
+    .await
+    .map_err(map_smb_err)?;
+    let mut client = client;
+    let share = cfg.share.trim_matches('/').to_string();
+    let tree = client.connect_share(&share).await.map_err(map_smb_err)?;
+    Ok((client, tree))
+}
+
+async fn smb_ensure_dirs(
+    client: &mut SmbClient,
+    tree: &Tree,
+    rel_path: &str,
+) -> Result<(), BackupError> {
+    let parts: Vec<&str> = rel_path.split('/').filter(|p| !p.is_empty()).collect();
+    let mut current = String::new();
+    for dir in parts.iter().take(parts.len().saturating_sub(1)) {
+        if !current.is_empty() {
+            current.push('/');
+        }
+        current.push_str(dir);
+        match client.create_directory(tree, &current).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == SmbErrorKind::AlreadyExists => {}
+            Err(e) => return Err(map_smb_err(e)),
+        }
+    }
+    Ok(())
+}
+
+fn s3_signing_key(secret: &str, date: &str, region: &str) -> Vec<u8> {
+    type HmacSha256 = Hmac<Sha256>;
+    let k_date = HmacSha256::new_from_slice(format!("AWS4{secret}").as_bytes())
+        .expect("hmac key")
+        .chain_update(date.as_bytes())
+        .finalize()
+        .into_bytes();
+    let k_region = HmacSha256::new_from_slice(&k_date)
+        .expect("hmac key")
+        .chain_update(region.as_bytes())
+        .finalize()
+        .into_bytes();
+    let k_service = HmacSha256::new_from_slice(&k_region)
+        .expect("hmac key")
+        .chain_update(b"s3")
+        .finalize()
+        .into_bytes();
+    HmacSha256::new_from_slice(&k_service)
+        .expect("hmac key")
+        .chain_update(b"aws4_request")
+        .finalize()
+        .into_bytes()
+        .to_vec()
+}
+
+fn s3_authorization(
+    cfg: &S3Config,
+    method: &str,
+    path: &str,
+    payload_hash: &str,
+    amz_date: &str,
+    date: &str,
+) -> String {
+    type HmacSha256 = Hmac<Sha256>;
+    let host = cfg
+        .endpoint
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+    let canonical_headers =
+        format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
+    let signed_headers = "host;x-amz-content-sha256;x-amz-date";
+    let canonical_request =
+        format!("{method}\n{path}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
+    let scope = format!("{date}/{}/s3/aws4_request", cfg.region);
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{:x}",
+        Sha256::digest(canonical_request.as_bytes())
+    );
+    let signature = hex_lower(
+        &HmacSha256::new_from_slice(&s3_signing_key(&cfg.secret_key, date, &cfg.region))
+            .expect("hmac key")
+            .chain_update(string_to_sign.as_bytes())
+            .finalize()
+            .into_bytes(),
+    );
+    format!(
+        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
+        cfg.access_key
+    )
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn unix_amz_date(now_ms: i64) -> (String, String) {
+    // Формат YYYYMMDDTHHMMSSZ без внешних зависимостей: переводим дни эпохи в гражданскую дату.
+    let secs = now_ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    (
+        format!("{year:04}{month:02}{d:02}T{h:02}{m:02}{s:02}Z"),
+        format!("{year:04}{month:02}{d:02}"),
+    )
+}
+
+/// Выполнить операцию записи/чтения/удаления для цели.
+fn execute_remote(
+    cfg: &BackupTargetConfig,
+    op: RemoteOp<'_>,
+    now_ms: i64,
+) -> Result<Vec<u8>, BackupError> {
+    match cfg {
+        BackupTargetConfig::WebDav(w) => {
+            let base = w.url.trim_end_matches('/');
+            let rel = clean_rel_path(&[w.root_path.as_str(), op.rel_name()]);
+            let url = format!("{base}/{rel}");
+            let auth = format!(
+                "Basic {}",
+                B64.encode(format!("{}:{}", w.username, w.password))
+            );
+            let agent = http_agent();
+            match op {
+                RemoteOp::Upload { data, .. } => {
+                    let put = |agent: &ureq::Agent| {
+                        agent
+                            .put(&url)
+                            .header("Authorization", &auth)
+                            .header("Content-Type", "application/octet-stream")
+                            .send(data)
+                    };
+                    match put(&agent) {
+                        Ok(_) => Ok(Vec::new()),
+                        Err(ureq::Error::StatusCode(409)) => {
+                            // Создаём родительские папки через MKCOL и повторяем PUT.
+                            let mut prefix = base.to_string();
+                            let dirs: Vec<&str> = rel.split('/').collect();
+                            for dir in dirs.iter().take(dirs.len().saturating_sub(1)) {
+                                prefix.push('/');
+                                prefix.push_str(dir);
+                                if let Ok(mkcol) = ureq::http::Request::builder()
+                                    .method("MKCOL")
+                                    .uri(&prefix)
+                                    .header("Authorization", &auth)
+                                    .body(&[][..])
+                                {
+                                    let _ = agent.run(mkcol);
+                                }
+                            }
+                            put(&agent).map(|_| Vec::new()).map_err(map_http_err)
+                        }
+                        Err(e) => Err(map_http_err(e)),
+                    }
+                }
+                RemoteOp::Read { .. } => agent
+                    .get(&url)
+                    .header("Authorization", &auth)
+                    .call()
+                    .map_err(map_http_err)?
+                    .body_mut()
+                    .read_to_vec()
+                    .map_err(|e| BackupError::network(e.to_string())),
+                RemoteOp::Delete { .. } => {
+                    agent
+                        .delete(&url)
+                        .header("Authorization", &auth)
+                        .call()
+                        .map_err(map_http_err)?;
+                    Ok(Vec::new())
+                }
+            }
+        }
+        BackupTargetConfig::Smb(s) => smb_runtime().block_on(async {
+            let (mut client, tree) = connect_smb(s).await?;
+            let rel = clean_rel_path(&[s.root_path.as_str(), op.rel_name()]).replace('/', "\\");
+            match op {
+                RemoteOp::Upload { data, .. } => {
+                    smb_ensure_dirs(&mut client, &tree, &rel).await?;
+                    client
+                        .write_file(&tree, &rel, data)
+                        .await
+                        .map_err(map_smb_err)?;
+                    Ok(Vec::new())
+                }
+                RemoteOp::Read { .. } => client
+                    .read_file(&mut { tree }, &rel)
+                    .await
+                    .map_err(map_smb_err),
+                RemoteOp::Delete { .. } => match client.delete_file(&tree, &rel).await {
+                    Ok(()) => Ok(Vec::new()),
+                    Err(e) if e.kind() == SmbErrorKind::NotFound => Ok(Vec::new()),
+                    Err(e) => Err(map_smb_err(e)),
+                },
+            }
+        }),
+        BackupTargetConfig::S3(s) => {
+            let endpoint = s.endpoint.trim_end_matches('/');
+            let rel = clean_rel_path(&[s.prefix.as_str(), op.rel_name()]);
+            let path = format!("/{}/{}", s.bucket.trim_matches('/'), rel);
+            let url = format!("{endpoint}{path}");
+            let (amz_date, date) = unix_amz_date(now_ms);
+            let payload = match &op {
+                RemoteOp::Upload { data, .. } => *data,
+                _ => &[],
+            };
+            let payload_hash = hex_lower(&Sha256::digest(payload));
+            let auth = s3_authorization(s, op.method(), &path, &payload_hash, &amz_date, &date);
+            let agent = http_agent();
+            match op {
+                RemoteOp::Upload { .. } => {
+                    agent
+                        .put(&url)
+                        .header("Authorization", &auth)
+                        .header("x-amz-date", &amz_date)
+                        .header("x-amz-content-sha256", &payload_hash)
+                        .send(payload)
+                        .map_err(map_http_err)?;
+                    Ok(Vec::new())
+                }
+                RemoteOp::Read { .. } => agent
+                    .get(&url)
+                    .header("Authorization", &auth)
+                    .header("x-amz-date", &amz_date)
+                    .header("x-amz-content-sha256", &payload_hash)
+                    .call()
+                    .map_err(map_http_err)?
+                    .body_mut()
+                    .read_to_vec()
+                    .map_err(|e| BackupError::network(e.to_string())),
+                RemoteOp::Delete { .. } => {
+                    agent
+                        .delete(&url)
+                        .header("Authorization", &auth)
+                        .header("x-amz-date", &amz_date)
+                        .header("x-amz-content-sha256", &payload_hash)
+                        .call()
+                        .map_err(map_http_err)?;
+                    Ok(Vec::new())
+                }
+            }
+        }
+    }
+}
+
+enum RemoteOp<'a> {
+    Upload { rel: &'a str, data: &'a [u8] },
+    Read { rel: &'a str },
+    Delete { rel: &'a str },
+}
+
+impl RemoteOp<'_> {
+    fn rel_name(&self) -> &str {
+        match self {
+            Self::Upload { rel, .. } | Self::Read { rel } | Self::Delete { rel } => rel,
+        }
+    }
+
+    fn method(&self) -> &'static str {
+        match self {
+            Self::Upload { .. } => "PUT",
+            Self::Read { .. } => "GET",
+            Self::Delete { .. } => "DELETE",
+        }
+    }
+}
+
+/// Пробная запись, чтение и удаление служебного файла — проверка «записано и прочитано».
+pub fn test_target(target: &BackupTarget, now_ms: i64) -> Result<String, BackupError> {
+    let rel = format!(".nokcam_probe_{now_ms}.txt");
+    let payload = b"nokcam storage probe";
+    execute_remote(
+        &target.config,
+        RemoteOp::Upload {
+            rel: &rel,
+            data: payload,
+        },
+        now_ms,
+    )?;
+    let read_back = execute_remote(&target.config, RemoteOp::Read { rel: &rel }, now_ms)?;
+    let _ = execute_remote(&target.config, RemoteOp::Delete { rel: &rel }, now_ms);
+    if read_back != payload {
+        return Err(BackupError::config(
+            "пробный файл прочитался с ошибкой или пустым",
+        ));
+    }
+    Ok(format!("Записано и прочитано ({} Б)", payload.len()))
+}
+
+/// Поставить файл в очередь копирования для всех подходящих активных целей.
+pub fn enqueue_copies(
+    state: &mut BackupState,
+    local_path: &Path,
+    category_dir: &str,
+    is_video: bool,
+    is_event_snapshot: bool,
+    now_ms: i64,
+) -> usize {
+    let size = fs::metadata(local_path).map(|m| m.len()).unwrap_or(0);
+    let Some(file_name) = local_path.file_name().and_then(|n| n.to_str()) else {
+        return 0;
+    };
+    let priority = if is_video {
+        1
+    } else if is_event_snapshot {
+        0
+    } else {
+        2
+    };
+    let remote_name = clean_rel_path(&[category_dir, file_name]);
+    let mut added = 0;
+    for target in state.targets.iter().filter(|t| t.enabled) {
+        if (is_video && !target.copy_videos) || (!is_video && !target.copy_snapshots) {
+            continue;
+        }
+        let duplicate = state
+            .queue
+            .iter()
+            .any(|q| q.target_id == target.id && q.local_path == local_path.to_string_lossy());
+        if duplicate {
+            continue;
+        }
+        let seq = state.queue.len() as u64;
+        state.queue.push(BackupTask {
+            id: format!("bt-{now_ms}-{seq}"),
+            target_id: target.id.clone(),
+            local_path: local_path.to_string_lossy().to_string(),
+            remote_name: remote_name.clone(),
+            is_video,
+            priority,
+            size_bytes: size,
+            attempts: 0,
+            next_retry_ms: now_ms,
+            created_at_ms: now_ms,
+        });
+        added += 1;
+    }
+    added
+}
+
+fn backoff_ms(attempts: u32) -> i64 {
+    match attempts {
+        0 | 1 => 5_000,
+        2 => 15_000,
+        3 => 60_000,
+        4 => 5 * 60_000,
+        5 => 15 * 60_000,
+        _ => 60 * 60_000,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct BackupTickReport {
+    pub uploaded: usize,
+    pub failed: usize,
+    pub remaining: usize,
+}
+
+/// Обработать до `max_tasks` готовых задач очереди (снимки событий — в первую очередь).
+pub fn process_queue(
+    store: &BackupStore,
+    state: &mut BackupState,
+    on_wifi: bool,
+    max_tasks: usize,
+    now_ms: i64,
+) -> BackupTickReport {
+    let mut due: Vec<usize> = state
+        .queue
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| q.next_retry_ms <= now_ms)
+        .map(|(i, _)| i)
+        .collect();
+    due.sort_by_key(|&i| (state.queue[i].priority, state.queue[i].created_at_ms));
+
+    let mut report = BackupTickReport {
+        remaining: state.queue.len(),
+        ..Default::default()
+    };
+
+    for idx in due.into_iter().take(max_tasks) {
+        let task = state.queue[idx].clone();
+        let Some(target) = state
+            .targets
+            .iter()
+            .find(|t| t.id == task.target_id)
+            .cloned()
+        else {
+            state.queue.remove(idx);
+            continue;
+        };
+        if !target.enabled || (target.wifi_only && !on_wifi) {
+            continue;
+        }
+        let path = PathBuf::from(&task.local_path);
+        let Ok(data) = fs::read(&path) else {
+            // Файл уже удалён круговой очисткой устройства — задачу снимаем.
+            state.queue.retain(|q| q.id != task.id);
+            continue;
+        };
+        match execute_remote(
+            &target.config,
+            RemoteOp::Upload {
+                rel: &task.remote_name,
+                data: &data,
+            },
+            now_ms,
+        ) {
+            Ok(_) => {
+                state.queue.retain(|q| q.id != task.id);
+                state.last_success_ms.insert(target.id.clone(), now_ms);
+                state.last_error.remove(&target.id);
+                state.copies.push(UploadedCopy {
+                    target_id: target.id.clone(),
+                    remote_name: task.remote_name.clone(),
+                    size_bytes: data.len() as u64,
+                    uploaded_at_ms: now_ms,
+                });
+                report.uploaded += 1;
+            }
+            Err(err) => {
+                report.failed += 1;
+                state
+                    .last_error
+                    .insert(target.id.clone(), format!("{}: {}", err.code, err.message));
+                if let Some(q) = state.queue.iter_mut().find(|q| q.id == task.id) {
+                    q.attempts += 1;
+                    q.next_retry_ms = if err.retryable {
+                        now_ms + backoff_ms(q.attempts)
+                    } else {
+                        // Не повторяем в цикле при неверном пароле: ждём перенастройки цели.
+                        now_ms + 24 * 60 * 60_000
+                    };
+                }
+            }
+        }
+    }
+
+    // Независимый срок хранения копий: удаляем только то, что сами когда-то загрузили.
+    let expired: Vec<UploadedCopy> = state
+        .copies
+        .iter()
+        .filter(|c| {
+            state
+                .targets
+                .iter()
+                .find(|t| t.id == c.target_id)
+                .map(|t| {
+                    t.retention_days > 0
+                        && now_ms - c.uploaded_at_ms > i64::from(t.retention_days) * 86_400_000
+                })
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    for copy in expired {
+        if let Some(target) = state.targets.iter().find(|t| t.id == copy.target_id) {
+            if execute_remote(
+                &target.config,
+                RemoteOp::Delete {
+                    rel: &copy.remote_name,
+                },
+                now_ms,
+            )
+            .is_ok()
+            {
+                state.copies.retain(|c| {
+                    !(c.target_id == copy.target_id && c.remote_name == copy.remote_name)
+                });
+            }
+        }
+    }
+
+    report.remaining = state.queue.len();
+    let _ = store.save(state);
+    report
+}
+
+/// Суммарный объём ожидающих копий.
+pub fn pending_bytes(state: &BackupState) -> u64 {
+    state.queue.iter().map(|q| q.size_bytes).sum()
+}
+
+/// Карта «цель → число ожидающих задач» для диагностики.
+pub fn pending_by_target(state: &BackupState) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for q in &state.queue {
+        *out.entry(q.target_id.clone()).or_insert(0) += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    type MockDavFiles = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+
+    /// Минимальный WebDAV-сервер в памяти для проверки реальных HTTP-запросов ядра.
+    fn spawn_webdav_server(password: &'static str) -> (String, MockDavFiles) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let files = Arc::new(Mutex::new(HashMap::new()));
+        let store = Arc::clone(&files);
+        std::thread::spawn(move || {
+            let expected_auth = format!("Basic {}", B64.encode(format!("user:{password}")));
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let store = Arc::clone(&store);
+                let expected_auth = expected_auth.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(s.try_clone().unwrap());
+                    let mut first = String::new();
+                    if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let parts: Vec<&str> = first.split_whitespace().collect();
+                    let (method, path) = (parts[0].to_string(), parts[1].to_string());
+                    let mut auth = String::new();
+                    let mut len = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        let lower = line.to_lowercase();
+                        if lower.starts_with("authorization:") {
+                            auth = line.split(':').nth(1).unwrap_or("").trim().to_string();
+                        }
+                        if lower.starts_with("content-length:") {
+                            len = line
+                                .split(':')
+                                .nth(1)
+                                .unwrap_or("0")
+                                .trim()
+                                .parse()
+                                .unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0u8; len];
+                    if len > 0 {
+                        let _ = reader.read_exact(&mut body);
+                    }
+                    let status = if auth != expected_auth {
+                        "401 Unauthorized"
+                    } else {
+                        match method.as_str() {
+                            "MKCOL" => "201 Created",
+                            "PUT" => {
+                                store.lock().unwrap().insert(path.clone(), body);
+                                "201 Created"
+                            }
+                            "GET" => {
+                                if store.lock().unwrap().contains_key(&path) {
+                                    "200 OK"
+                                } else {
+                                    "404 Not Found"
+                                }
+                            }
+                            "DELETE" => {
+                                store.lock().unwrap().remove(&path);
+                                "204 No Content"
+                            }
+                            _ => "405 Method Not Allowed",
+                        }
+                    };
+                    let payload = if method == "GET" {
+                        store
+                            .lock()
+                            .unwrap()
+                            .get(&path)
+                            .cloned()
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                    let _ = s.write_all(&payload);
+                });
+            }
+        });
+        (format!("http://{addr}"), files)
+    }
+
+    fn webdav_target(url: &str, pass: &str) -> BackupTarget {
+        BackupTarget {
+            id: "nas-1".to_string(),
+            name: "Домашний NAS".to_string(),
+            config: BackupTargetConfig::WebDav(WebDavConfig {
+                url: url.to_string(),
+                username: "user".to_string(),
+                password: pass.to_string(),
+                root_path: "/nokcam".to_string(),
+            }),
+            retention_days: 1,
+            copy_videos: true,
+            copy_snapshots: true,
+            wifi_only: false,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn webdav_probe_queue_and_retention_work_end_to_end() {
+        let (url, remote) = spawn_webdav_server("secret");
+        let tmp = TempDir::new().unwrap();
+        let store = BackupStore::new(tmp.path());
+        let target = webdav_target(&url, "secret");
+
+        assert!(test_target(&target, 1_000).is_ok());
+        let wrong = webdav_target(&url, "bad");
+        assert_eq!(test_target(&wrong, 1_000).unwrap_err().code, "BD-01");
+
+        let clip = tmp.path().join("клип_001.mp4");
+        fs::write(&clip, b"video-bytes").unwrap();
+        let mut state = store.load();
+        state.targets.push(target);
+        assert_eq!(
+            enqueue_copies(&mut state, &clip, "videos", true, false, 2_000),
+            1
+        );
+
+        let report = process_queue(&store, &mut state, true, 5, 2_100);
+        assert_eq!(report.uploaded, 1);
+        assert_eq!(report.remaining, 0);
+        assert!(
+            remote
+                .lock()
+                .unwrap()
+                .get("/nokcam/videos/клип_001.mp4")
+                .is_some()
+        );
+        assert!(state.last_error.is_empty());
+        let json = serde_json::to_string(&store.status(&state)).unwrap();
+        assert!(
+            !json.contains("secret"),
+            "пароль не должен попадать в статус UI"
+        );
+
+        // Через 2 суток копия старше срока хранения (1 день) — удаляется снаружи.
+        let report2 = process_queue(&store, &mut state, true, 5, 2_100 + 2 * 86_400_000);
+        assert_eq!(report2.uploaded, 0);
+        assert!(state.copies.is_empty());
+        assert!(
+            remote
+                .lock()
+                .unwrap()
+                .get("/nokcam/videos/клип_001.mp4")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn queue_survives_restart_and_backs_off_when_offline() {
+        let tmp = TempDir::new().unwrap();
+        let store = BackupStore::new(tmp.path());
+        let target = webdav_target("http://127.0.0.1:1", "secret");
+        let snap = tmp.path().join("event.jpg");
+        fs::write(&snap, b"jpeg").unwrap();
+        let mut state = store.load();
+        state.targets.push(target);
+        enqueue_copies(&mut state, &snap, "events", false, true, 10_000);
+        store.save(&state).unwrap();
+
+        let mut reloaded = store.load();
+        let report = process_queue(&store, &mut reloaded, true, 5, 10_100);
+        assert_eq!(report.failed, 1);
+        assert_eq!(report.remaining, 1);
+        assert!(reloaded.queue[0].next_retry_ms > 10_100);
+        assert!(reloaded.last_error["nas-1"].contains("BD-02"));
+
+        // На следующий запуск после истечения паузы задача снова готова к отправке.
+        let due_ms = reloaded.queue[0].next_retry_ms;
+        let report2 = process_queue(&store, &mut reloaded, true, 5, due_ms);
+        assert_eq!(report2.failed, 1);
+        assert_eq!(reloaded.queue[0].attempts, 2);
+    }
+}

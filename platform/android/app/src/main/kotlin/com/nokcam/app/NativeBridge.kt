@@ -118,6 +118,21 @@ object NativeBridge {
     external fun markVideo(alertId: String, path: String): Boolean
 
     @JvmStatic
+    external fun testBackupTarget(targetJson: String): String
+
+    @JvmStatic
+    external fun addBackupTarget(targetJson: String, testFirst: Boolean): String
+
+    @JvmStatic
+    external fun removeBackupTarget(targetId: String): Boolean
+
+    @JvmStatic
+    external fun listBackupTargets(): String
+
+    @JvmStatic
+    external fun processBackupQueue(onWifi: Boolean, maxTasks: Int): String
+
+    @JvmStatic
     external fun updateSettingsJson(json: String): String
 
     @JvmStatic
