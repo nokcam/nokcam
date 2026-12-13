@@ -79,6 +79,7 @@ pub enum RuntimeEvent {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PinAttempt {
+    Unlocked,
     Disarmed,
     Wrong { pause_ms: i64 },
     Wait { remaining_ms: i64 },
@@ -116,6 +117,10 @@ pub struct CoreRuntime {
     pub pending_telegram_edits: Vec<String>,
     /// Момент начала текущей записи видео (только в памяти, сообщается Android-прослойкой).
     pub recording_started_at_ms: Option<i64>,
+    /// Доступен ли Telegram прямо сейчас (только в памяти, сообщается Android-прослойкой).
+    pub connection_online: bool,
+    /// Сколько тревог ждёт досылки в постоянной очереди.
+    pub pending_telegram_count: usize,
     settings_store: SettingsStore,
     state_path: PathBuf,
     journal: EventJournal,
@@ -158,6 +163,8 @@ impl CoreRuntime {
             hearing,
             pending_telegram_edits: persisted.pending_telegram_edits,
             recording_started_at_ms: None,
+            connection_online: true,
+            pending_telegram_count: 0,
             settings_store,
             state_path,
             journal,
@@ -519,6 +526,37 @@ impl CoreRuntime {
         Ok(())
     }
 
+    /// Проверка PIN для разблокировки управления без снятия охраны (общий лимитер попыток).
+    pub fn verify_pin(
+        &mut self,
+        pin: &str,
+        has_pin: bool,
+        now_ms: i64,
+        verify_hash: impl FnOnce(&str) -> bool,
+    ) -> PinAttempt {
+        if !has_pin {
+            return PinAttempt::NoPinConfigured;
+        }
+        if let LockoutDecision::Wait { remaining_ms } = self.pin_limiter.check(now_ms) {
+            return PinAttempt::Wait { remaining_ms };
+        }
+        if verify_hash(pin) {
+            self.pin_limiter.record_success();
+            PinAttempt::Unlocked
+        } else {
+            let pause_ms = self.pin_limiter.record_failure(now_ms);
+            let _ = self.journal.append(&JournalEntry {
+                event_id: format!("sec-pin-{now_ms}"),
+                timestamp_ms: now_ms,
+                place: self.settings.place_name.clone(),
+                kind: "system".to_string(),
+                snapshot: None,
+                video: None,
+            });
+            PinAttempt::Wrong { pause_ms }
+        }
+    }
+
     /// Снятие охраны с проверкой PIN через колбэк прослойки (хеш хранится в Keystore).
     pub fn verify_pin_and_disarm(
         &mut self,
@@ -531,24 +569,12 @@ impl CoreRuntime {
             self.disarm(now_ms)?;
             return Ok(PinAttempt::NoPinConfigured);
         }
-        if let LockoutDecision::Wait { remaining_ms } = self.pin_limiter.check(now_ms) {
-            return Ok(PinAttempt::Wait { remaining_ms });
-        }
-        if verify_hash(pin) {
-            self.pin_limiter.record_success();
-            self.disarm(now_ms)?;
-            Ok(PinAttempt::Disarmed)
-        } else {
-            let pause_ms = self.pin_limiter.record_failure(now_ms);
-            let _ = self.journal.append(&JournalEntry {
-                event_id: format!("sec-pin-{now_ms}"),
-                timestamp_ms: now_ms,
-                place: self.settings.place_name.clone(),
-                kind: "system".to_string(),
-                snapshot: None,
-                video: None,
-            });
-            Ok(PinAttempt::Wrong { pause_ms })
+        match self.verify_pin(pin, has_pin, now_ms, verify_hash) {
+            PinAttempt::Unlocked => {
+                self.disarm(now_ms)?;
+                Ok(PinAttempt::Disarmed)
+            }
+            other => Ok(other),
         }
     }
 
@@ -638,6 +664,26 @@ mod tests {
         assert_eq!(rt.tick(500_000), vec![]);
         assert_eq!(rt.guard, GuardMode::Off);
         assert_eq!(rt.cancel_arm().unwrap(), None);
+    }
+
+    #[test]
+    fn unlock_pin_does_not_disarm_and_disarm_survives_restart() {
+        let tmp = TempDir::new().unwrap();
+        {
+            let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+            rt.arm_now(1_000).unwrap();
+            // Верный PIN открывает управление, но охрана остаётся активной.
+            assert_eq!(
+                rt.verify_pin("1234", true, 2_000, |p| p == "1234"),
+                PinAttempt::Unlocked
+            );
+            assert_eq!(rt.guard, GuardMode::Armed { since_ms: 1_000 });
+            rt.verify_pin_and_disarm("1234", true, 3_000, |p| p == "1234")
+                .unwrap();
+            assert_eq!(rt.guard, GuardMode::Off);
+        }
+        let rt = CoreRuntime::open(tmp.path()).unwrap();
+        assert_eq!(rt.guard, GuardMode::Off);
     }
 
     #[test]

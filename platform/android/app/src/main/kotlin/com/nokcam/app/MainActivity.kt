@@ -85,6 +85,7 @@ class MainActivity : FragmentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        syncGuardFromCore()
 
         webView = WebView(this)
         webView.settings.javaScriptEnabled = true
@@ -114,9 +115,22 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        syncGuardFromCore()
         if (::webView.isInitialized) {
             notifyPermissionResult(GuardEngine.hasCameraPermission())
             notifyReliabilityState()
+        }
+    }
+
+    /** Ядро — единственный источник правды об охране; синхронизируем флаг для BootReceiver и службу. */
+    private fun syncGuardFromCore() {
+        try {
+            val guard = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off")
+            val active = guard == "armed" || guard == "arming"
+            prefs.edit().putBoolean("guard_armed", active).apply()
+            if (active) GuardService.start(applicationContext)
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось синхронизировать состояние охраны", e)
         }
     }
 
@@ -201,10 +215,26 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun notifyDisarmResult(resultJson: String) {
+        if (resultJson.contains("\"disarmed\"")) {
+            prefs.edit().putBoolean("guard_armed", false).apply()
+        }
         webView.evaluateJavascript(
             "window.onDisarmResult && window.onDisarmResult($resultJson)",
             null,
         )
+    }
+
+    /** Разблокировка управления из тёмного охранного экрана (без снятия охраны). */
+    private fun requestControlUnlock(pin: String) {
+        val hasPin = prefs.getBoolean("pin_set", false)
+        if (!hasPin) {
+            webView.evaluateJavascript("window.onUnlockResult && window.onUnlockResult({\"result\":\"unlocked\"})", null)
+            return
+        }
+        val verified = pin.length == 4 && secretStore.verifyPin(pin)
+        val arg = if (verified) "__verified__" else pin
+        val result = NativeBridge.verifyOwnerPin(arg, true)
+        webView.evaluateJavascript("window.onUnlockResult && window.onUnlockResult($result)", null)
     }
 
     inner class NokcamJsBridge {
@@ -342,6 +372,11 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun requestDisarm(pin: String) {
             runOnUiThread { requestSecureDisarm(pin) }
+        }
+
+        @JavascriptInterface
+        fun requestControlUnlock(pin: String) {
+            runOnUiThread { requestControlUnlock(pin) }
         }
 
         @JavascriptInterface
