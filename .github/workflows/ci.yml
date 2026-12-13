@@ -72,7 +72,7 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       - name: Build Rust native libraries
-        run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 24 -o platform/android/app/src/main/jniLibs build -p nokcam_core --release
+        run: cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a -t x86_64 -o platform/android/app/src/main/jniLibs build -p nokcam_core --release
       - name: Assemble debug APK
         working-directory: platform/android
         run: ./gradlew assembleDebug --no-daemon
