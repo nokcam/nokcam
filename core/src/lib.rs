@@ -17,6 +17,7 @@ pub mod runtime;
 pub mod security;
 pub mod settings;
 pub mod storage;
+pub mod tamper;
 pub mod telegram;
 pub mod update;
 pub mod wizard;

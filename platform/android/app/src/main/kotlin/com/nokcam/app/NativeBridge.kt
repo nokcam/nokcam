@@ -98,6 +98,9 @@ object NativeBridge {
     external fun processSoundLevel(levelDb: Float, localHour: Int): Boolean
 
     @JvmStatic
+    external fun processMotionSensor(x: Float, y: Float, z: Float): Int
+
+    @JvmStatic
     external fun statusJson(): String
 
     @JvmStatic

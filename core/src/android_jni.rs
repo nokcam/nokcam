@@ -1291,6 +1291,31 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processSoundLevel(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_processMotionSensor(
+    _env: JNIEnv,
+    _class: JClass,
+    x: jni::sys::jfloat,
+    y: jni::sys::jfloat,
+    z: jni::sys::jfloat,
+) -> jint {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let now = now_ms();
+    let before = rt.alerts.len();
+    let alert = rt.process_motion_sample(x, y, z, now);
+    if let Some(a) = alert {
+        if rt.alerts.len() > before {
+            LAST_ALERT_ID.with(|slot| *slot.borrow_mut() = Some(a.id));
+            return 2;
+        }
+        return 1;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_storageInfoJson(
     env: JNIEnv,
     _class: JClass,
