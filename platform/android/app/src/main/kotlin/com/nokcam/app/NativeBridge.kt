@@ -74,6 +74,15 @@ object NativeBridge {
     external fun setPowerState(json: String)
 
     @JvmStatic
+    external fun createPairingOffer(): String
+
+    @JvmStatic
+    external fun acceptPairing(code: String, name: String, publicKey: String, address: String): String
+
+    @JvmStatic
+    external fun ingestPeerEvent(deviceId: String, kind: String, thumbPath: String): Boolean
+
+    @JvmStatic
     external fun pollTelegram(token: String, ownerChatId: Long, offset: Long): String
 
     @JvmStatic

@@ -121,6 +121,7 @@ struct HomeStateJson<'a> {
     recording_since_ms: Option<i64>,
     connection_online: bool,
     pending_telegram_count: usize,
+    devices: &'a [crate::devices::PeerDevice],
     settings: &'a crate::settings::DeviceSettings,
 }
 
@@ -323,6 +324,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_homeStateJson(
         recording_since_ms: rt.recording_started_at_ms,
         connection_online: rt.connection_online,
         pending_telegram_count: rt.pending_telegram_count,
+        devices: &rt.devices.devices,
         settings: &rt.settings,
     };
     let json =
@@ -698,6 +700,106 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_takeLastAlertId(
 }
 
 /// Отправка тревоги со снимком владельцу в Telegram (вызывается фоновой службой при новом событии).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_createPairingOffer(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return std::ptr::null_mut();
+    };
+    let offer = rt.devices.create_pairing_offer(now_ms());
+    let _ = rt.persist();
+    let json = serde_json::json!({
+        "code": offer.code,
+        "expires_at_ms": offer.expires_at_ms,
+        "system_id": rt.devices.system_id,
+        "secret": rt.devices.shared_secret,
+    });
+    to_jstring(env, json.to_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_acceptPairing(
+    mut env: JNIEnv,
+    _class: JClass,
+    code: JString,
+    name: JString,
+    public_key: JString,
+    address: JString,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return std::ptr::null_mut();
+    };
+    let (Ok(c), Ok(n), Ok(k), Ok(a)) = (
+        env.get_string(&code),
+        env.get_string(&name),
+        env.get_string(&public_key),
+        env.get_string(&address),
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let addr: String = a.into();
+    let code_str: String = c.into();
+    let name_str: String = n.into();
+    let key_str: String = k.into();
+    let res = rt.devices.accept_pairing(
+        &code_str,
+        &name_str,
+        &key_str,
+        if addr.is_empty() { None } else { Some(addr) },
+        now_ms(),
+    );
+    match res {
+        Ok((peer, ticket)) => {
+            let _ = rt.persist();
+            to_jstring(
+                env,
+                serde_json::json!({"ok": true, "device": peer, "ticket": ticket}).to_string(),
+            )
+        }
+        Err(err) => to_jstring(
+            env,
+            serde_json::json!({"ok": false, "error": err}).to_string(),
+        ),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_ingestPeerEvent(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+    kind: JString,
+    thumb_path: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let (Ok(d), Ok(k), Ok(t)) = (
+        env.get_string(&device_id),
+        env.get_string(&kind),
+        env.get_string(&thumb_path),
+    ) else {
+        return 0;
+    };
+    let (device_id, kind, thumb): (String, String, String) = (d.into(), k.into(), t.into());
+    let now = now_ms();
+    rt.devices.mark_seen(&device_id, now);
+    if !thumb.is_empty() {
+        rt.peer_thumbs.insert(device_id.clone(), thumb);
+    }
+    let _ = rt.record_event(&format!("peer:{device_id}:{kind}"), 0, now, [0; 3], 0.0);
+    1
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_setPowerState(
     mut env: JNIEnv,

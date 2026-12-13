@@ -108,6 +108,7 @@ object GuardEngine {
             onMotionSnapshot = { alertId, file, thumb ->
                 NativeBridge.markSnapshot(alertId, file.absolutePath)
                 queueUnsentAlert(app, alertId, file.absolutePath, thumb.absolutePath)
+                LanCameraClient.sendEvent(app, "motion", thumb)
             },
             onPreviewFrame = { base64, motion ->
                 mainHandler.post {
@@ -274,6 +275,10 @@ object GuardEngine {
             val needHearing = guardMode == "armed" && micGranted && settings?.optBoolean("night_hearing", false) == true
             if (needHearing) soundMonitor.start() else soundMonitor.stop()
             if (guardMode == "armed") motionMonitor?.start() else motionMonitor?.stop()
+            // Проверка живости «мозга» раз в 10 с для цепного переключения.
+            if (LanCameraClient.isPaired(ctx) && System.currentTimeMillis() % 10_000L < 2_100L) {
+                ioExecutor.execute { LanCameraClient.pingHub(ctx) }
+            }
         } catch (e: Exception) {
             Log.w("nokcam", "Ошибка синхронизации состояния ядра", e)
         }

@@ -327,6 +327,54 @@
   }
 
   // ---------- ВКЛАДКИ ПОСЛЕ НАСТРОЙКИ ----------
+  // ---------- МУЛЬТИКАМЕРА И СОПРЯЖЕНИЕ ----------
+  function cameraGridHtml(core) {
+    var devices = core.devices || [];
+    var tiles = [];
+    tiles.push('<div class="cam-tile' + (state.expandedCam === "local" ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'local\')">' +
+      gridHtml() +
+      '<div class="cam-tile-meta"><b>' + esc(core.place_name || state.place) + '</b>' +
+      '<span class="standby-conn ' + (core.connection_online !== false ? "ok" : "warn") + '"><i></i>' + (lang === "ru" ? "Это устройство" : "This device") + "</span></div></div>");
+    for (var i = 0; i < devices.length; i++) {
+      var d = devices[i];
+      var thumb = bridge && bridge.getPeerThumb ? bridge.getPeerThumb(d.id) : "";
+      tiles.push('<div class="cam-tile' + (state.expandedCam === d.id ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'' + esc(d.id) + '\')">' +
+        (thumb ? '<img src="' + thumb + '" alt="">' : '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Ждём снимок" : "Waiting for snapshot") + "</span></div>") +
+        '<div class="cam-tile-meta"><b>' + esc(d.name) + '</b>' +
+        '<span class="standby-conn ' + (d.online ? "ok" : "warn") + '"><i></i>' + (d.online ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span></div></div>");
+    }
+    return '<div class="cam-grid">' + tiles.join("") + "</div>";
+  }
+
+  function openPairSheet() {
+    var qr = null;
+    try { qr = bridge && bridge.getPairingQr ? JSON.parse(bridge.getPairingQr()) : null; } catch (e) {}
+    var qrBlock = qr && qr.ok
+      ? '<p class="muted">' + (lang === "ru" ? "Отсканируйте этот код камерой второго телефона в приложении nokcam (или введите код вручную)." : "Scan this code from the second phone in nokcam.") + '</p>' +
+        '<img class="qr-img" src="' + qr.png + '" alt="QR"><div class="pair-code">' + esc(qr.code) + '</div><p class="muted" style="text-align:center">' + esc(qr.ip) + '</p>'
+      : '<p class="muted">' + (lang === "ru" ? "QR доступен в приложении на устройстве." : "QR is available in the device app.") + '</p>';
+    openSheet('<h2>' + ic("camera", true) + " " + (lang === "ru" ? "Добавить камеру" : "Add camera") + '</h2>' +
+      '<div class="chips"><button class="chip ' + (state.pairTab !== "join" ? "active" : "") + '" onclick="NokcamUI.setPairTab(\'host\')">' + (lang === "ru" ? "Показать QR" : "Show QR") + '</button>' +
+      '<button class="chip ' + (state.pairTab === "join" ? "active" : "") + '" onclick="NokcamUI.setPairTab(\'join\')">' + (lang === "ru" ? "Подключиться к системе" : "Join system") + "</button></div>" +
+      (state.pairTab === "join"
+        ? '<button class="btn secondary" onclick="NokcamUI.scanQr()">' + ic("camera", true) + (lang === "ru" ? "Сканировать QR-код" : "Scan QR code") + '</button>' +
+          '<label class="field-label">' + (lang === "ru" ? "Адрес головного устройства" : "Hub IP address") + '</label><input type="text" id="pairIp" placeholder="192.168.1.10" inputmode="decimal">' +
+          '<label class="field-label">' + (lang === "ru" ? "6-значный код" : "6-digit code") + '</label><input type="password" id="pairCode" maxlength="6" inputmode="numeric" placeholder="••••••">' +
+          '<button class="btn" onclick="NokcamUI.submitManualPair()">' + (lang === "ru" ? "Подключить" : "Connect") + "</button>"
+        : qrBlock) +
+      '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + "</button>");
+  }
+
+  window.onLanPaired = function (res) {
+    if (res && res.ok) {
+      closeSheet();
+      toast(lang === "ru" ? "Устройство подключено к системе" : "Device joined the system");
+      render();
+    } else {
+      toast((res && res.error) || (lang === "ru" ? "Не удалось подключиться" : "Pairing failed"));
+    }
+  };
+
   function renderHome(core) {
     var guard = core.guard || "off";
     var alerts = core.active_alerts || [];
@@ -406,6 +454,9 @@
       (core.connection_online !== false ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span>" +
       (guard === "armed" ? '<button class="btn sm secondary" onclick="NokcamUI.lockScreen()">' + ic("lock", true) + "</button>" : "") + "</div>" +
       noTgWarn + hero +
+      ((core.devices || []).length > 0 && !hasAlert
+        ? '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b>' + (lang === "ru" ? "Камеры системы" : "System cameras") + '</b><button class="btn sm secondary" onclick="NokcamUI.openPairSheet()">+ ' + (lang === "ru" ? "Добавить" : "Add") + '</button></div>' + cameraGridHtml(core) + "</div>"
+        : "") +
       (guard !== "armed" || hasAlert ? '<div class="card ' + (hasAlert ? "alert-preview" : "") + '">' + gridHtml() +
         '<div style="display:flex;gap:8px;margin-top:6px">' +
           '<button class="btn sm secondary" onclick="NokcamUI.takeSnapshot()">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + "</button>" +
@@ -522,6 +573,7 @@
         accItem("tg", "Telegram", '<div class="row"><span class="label">' + (lang === "ru" ? "Ключ бота" : "Bot token") + '</span><button class="btn sm secondary" onclick="NokcamUI.go(\'telegram\')">' + (lang === "ru" ? "Заменить" : "Replace") + '</button></div>' +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Отметка жизни раз в сутки" : "Daily heartbeat") + '</span>' + toggleHtml(st.heartbeat_enabled !== false, "NokcamUI.toggleSetting(\'heartbeat_enabled\')") + "</div>") +
         accItem("sec", lang === "ru" ? "Безопасность и PIN" : "Security & PIN", '<button class="btn secondary" onclick="NokcamUI.changePin()">' + (lang === "ru" ? "Задать / изменить PIN" : "Set / change PIN") + "</button>") +
+        accItem("cams", lang === "ru" ? "Камеры системы" : "System cameras", '<p class="muted">' + (lang === "ru" ? "Подключено дополнительных камер: " : "Extra cameras connected: ") + ((core.devices || []).length) + '</p><button class="btn secondary" onclick="NokcamUI.openPairSheet()">' + (lang === "ru" ? "Добавить камеру по QR или коду" : "Add camera via QR or code") + "</button>") +
         accItem("app", lang === "ru" ? "Приложение и тема" : "App & theme",
           '<div class="row"><span class="label">' + (lang === "ru" ? "Язык" : "Language") + '</span><div class="chips" style="margin:0"><button class="chip ' + (lang === "ru" ? "active" : "") + '" onclick="NokcamUI.setLang(\'ru\')">RU</button><button class="chip ' + (lang === "en" ? "active" : "") + '" onclick="NokcamUI.setLang(\'en\')">EN</button></div></div>' +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Тема оформления" : "Theme") + '</span><div class="chips" style="margin:0">' +
@@ -813,6 +865,16 @@
   };
 
   window.NokcamUI = {
+    openPairSheet: function () { state.pairTab = "host"; openPairSheet(); },
+    setPairTab: function (tab) { state.pairTab = tab; openPairSheet(); },
+    scanQr: function () { if (bridge && bridge.startQrScan) bridge.startQrScan(); },
+    submitManualPair: function () {
+      var ip = document.getElementById("pairIp");
+      var code = document.getElementById("pairCode");
+      if (!ip || !ip.value.trim() || !code || !code.value.trim()) { toast(lang === "ru" ? "Введите адрес и код" : "Enter IP and code"); return; }
+      if (bridge && bridge.pairWithCode) onLanPaired(JSON.parse(bridge.pairWithCode(ip.value.trim(), code.value.trim())));
+    },
+    toggleCamTile: function (id) { state.expandedCam = state.expandedCam === id ? null : id; render(); },
     unlockScreen: function () {
       if (!state.pinSet) {
         state.controlUnlockedUntil = Date.now() + 120_000;

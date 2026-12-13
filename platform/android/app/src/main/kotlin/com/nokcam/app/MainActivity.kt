@@ -82,10 +82,30 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private val qrScanLauncher = registerForActivityResult(
+        com.journeyapps.barcodescanner.ScanContract()
+    ) { result ->
+        val contents = result.contents ?: return@registerForActivityResult
+        try {
+            val json = org.json.JSONObject(contents)
+            val res = LanCameraClient.pair(
+                this, json.optString("ip"), json.optString("code"), android.os.Build.MODEL,
+            )
+            webView.evaluateJavascript("window.onLanPaired && window.onLanPaired($res)", null)
+        } catch (e: Exception) {
+            Log.e("nokcam", "Некорректный QR-код сопряжения", e)
+            webView.evaluateJavascript(
+                "window.onLanPaired && window.onLanPaired({\"ok\":false,\"error\":\"Некорректный QR-код\"})", null,
+            )
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        GuardEngine.init(applicationContext)
         syncGuardFromCore()
+        LanHubServer.start(applicationContext)
 
         webView = WebView(this)
         webView.settings.javaScriptEnabled = true
@@ -669,6 +689,68 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun stopSiren() {
             runOnUiThread { GuardEngine.stopSiren() }
+        }
+
+        @JavascriptInterface
+        fun getPairingQr(): String {
+            return try {
+                LanHubServer.start(applicationContext)
+                val offer = org.json.JSONObject(NativeBridge.createPairingOffer())
+                val payload = org.json.JSONObject()
+                    .put("v", 1)
+                    .put("ip", LanHubServer.localIp)
+                    .put("port", LanHubServer.PORT)
+                    .put("code", offer.optString("code"))
+                    .toString()
+                val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
+                    payload, com.google.zxing.BarcodeFormat.QR_CODE, 512, 512,
+                )
+                val bmp = android.graphics.Bitmap.createBitmap(512, 512, android.graphics.Bitmap.Config.ARGB_8888)
+                for (x in 0 until 512) for (y in 0 until 512) {
+                    bmp.setPixel(x, y, if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+                }
+                val out = java.io.ByteArrayOutputStream()
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                bmp.recycle()
+                org.json.JSONObject()
+                    .put("ok", true)
+                    .put("code", offer.optString("code"))
+                    .put("ip", LanHubServer.localIp)
+                    .put("png", "data:image/png;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP))
+                    .toString()
+            } catch (e: Exception) {
+                Log.e("nokcam", "Не удалось сгенерировать QR сопряжения", e)
+                "{\"ok\":false}"
+            }
+        }
+
+        @JavascriptInterface
+        fun startQrScan() {
+            runOnUiThread {
+                qrScanLauncher.launch(
+                    com.journeyapps.barcodescanner.ScanOptions()
+                        .setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+                        .setPrompt("Наведите камеру на QR-код головного устройства")
+                        .setBeepEnabled(false)
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun pairWithCode(ip: String, code: String): String {
+            return try {
+                LanCameraClient.pair(this@MainActivity, ip.trim(), code.trim(), android.os.Build.MODEL).toString()
+            } catch (e: Exception) {
+                "{\"ok\":false,\"error\":\"Ошибка сопряжения\"}"
+            }
+        }
+
+        @JavascriptInterface
+        fun getPeerThumb(deviceId: String): String {
+            return try {
+                val file = java.io.File(cacheDir, "peer_${deviceId.hashCode()}.jpg")
+                if (file.isFile) "data:image/jpeg;base64," + android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP) else ""
+            } catch (e: Exception) { "" }
         }
 
         @JavascriptInterface
