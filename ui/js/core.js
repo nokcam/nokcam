@@ -133,6 +133,8 @@
   function openSheet(html) {
     state.overlay = html;
     document.getElementById("overlay").innerHTML = '<div class="sheet-backdrop" onclick="if(event.target===this)NokcamUI.closeSheet()"><div class="sheet"><div class="sheet-handle"></div>' + html + "</div></div>";
+    var sheet = document.querySelector("#overlay .sheet");
+    if (sheet) sheet.scrollTop = 0;
   }
   function closeSheet() {
     state.overlay = null;
