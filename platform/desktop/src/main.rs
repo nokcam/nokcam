@@ -154,11 +154,14 @@ async fn pair(
     }
     let mut reg = state.registry.lock().expect("реестр не отравлен");
     match reg.accept_pairing(
-        &req.code,
-        &req.name,
-        &req.public_key,
-        Some(ip.clone()),
-        req.p2p_addr,
+        nokcam_core::devices::PairingRequest {
+            code: &req.code,
+            device_name: &req.name,
+            public_key: &req.public_key,
+            address: Some(ip.clone()),
+            p2p_addr: req.p2p_addr,
+            profile: None,
+        },
         now,
     ) {
         Ok((peer, ticket)) => {

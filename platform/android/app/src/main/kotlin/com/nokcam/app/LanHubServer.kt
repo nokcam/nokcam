@@ -159,6 +159,7 @@ object LanHubServer {
                                     json.optString("public_key"),
                                     remoteAddr,
                                     json.optString("p2p_addr", ""),
+                                    json.optString("profile", ""),
                                 )
                             )
                             if (result.optBoolean("ok")) {
