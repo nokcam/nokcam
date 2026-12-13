@@ -287,7 +287,7 @@
       var ip = document.getElementById("pairIp");
       var code = document.getElementById("pairCode");
       if (!ip || !ip.value.trim() || !code || !code.value.trim()) { NK.toast(state.lang === "ru" ? "Введите адрес и код" : "Enter IP and code"); return; }
-      if (bridge && bridge.pairWithCode) window.onLanPaired(JSON.parse(bridge.pairWithCode(ip.value.trim(), code.value.trim())));
+      if (bridge && bridge.pairWithCode) window.onLanPaired(JSON.parse(bridge.pairWithCode(ip.value.trim(), code.value.trim(), state.qrP2pAddr || "")));
     },
     toggleCamTile: function (id) { state.expandedCam = state.expandedCam === id ? null : id; NK.render(); },
     unlockScreen: function () {

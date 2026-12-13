@@ -26,7 +26,7 @@ object P2pTransport {
         NativeBridge.initP2pContext(ctx.applicationContext)
         val current = status()
         if (current.optBoolean("running") && current.optString("mode") == "hub") {
-            return current.put("ok", true).put("port", 0)
+            return current.put("ok", true).put("port", 0).put("addr", peerAddrJson() ?: "")
         }
         val res = try {
             JSONObject(NativeBridge.startP2pHub(LanHubServer.PORT))
@@ -74,7 +74,7 @@ object P2pTransport {
     }
 
     fun peerAddrJson(): String? =
-        NativeBridge.getP2pAddr().takeIf { it.isNotBlank() && !it.startsWith("{") }
+        NativeBridge.getP2pAddr().takeIf { it.isNotBlank() && it.startsWith("{") && !it.contains("\"error\"") }
 
     /** Открыть отдельный P2P-туннель с головного устройства к конкретной камере. */
     fun ensurePeerTunnel(deviceId: String, peerAddrJson: String): Int {
