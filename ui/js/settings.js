@@ -576,7 +576,7 @@
         '<div class="chips">' + tabs + "</div>" + fields);
     },
     toggleBackupWifi: function () { state.backupWifiOnly = !state.backupWifiOnly; },
-    setOAuthProvider: function (p) { state.oauthProvider = p; NK.openBackupSheet("cloud"); },
+    setOAuthProvider: function (p) { state.oauthProvider = p; NokcamUI.openBackupSheet("cloud"); },
     startCloudLogin: function (provider) {
       var lang = state.lang;
       function val(id) { var el = document.getElementById(id); return el ? el.value.trim() : ""; }
