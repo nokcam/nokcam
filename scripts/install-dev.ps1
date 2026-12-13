@@ -16,8 +16,17 @@ if (-not (Test-Path $adb)) {
 
 $root = Split-Path $PSScriptRoot -Parent
 $androidDir = Join-Path $root "platform\android"
+$deviceArgs = @()
+if ($Serial -ne "") { $deviceArgs = @("-s", $Serial) }
+
 if ($ApkPath -eq "") {
-    $ApkPath = Join-Path $androidDir "app\build\outputs\apk\debug\app-debug.apk"
+    $abi = (& $adb @deviceArgs shell getprop ro.product.cpu.abi).Trim()
+    $splitApk = Join-Path $androidDir "app\build\outputs\apk\debug\app-$abi-debug.apk"
+    if (Test-Path $splitApk) {
+        $ApkPath = $splitApk
+    } else {
+        $ApkPath = Join-Path $androidDir "app\build\outputs\apk\debug\app-debug.apk"
+    }
 }
 
 if (-not $SkipBuild) {
@@ -32,9 +41,6 @@ if (-not $SkipBuild) {
 }
 
 if (-not (Test-Path $ApkPath)) { throw "APK не найден: $ApkPath" }
-
-$deviceArgs = @()
-if ($Serial -ne "") { $deviceArgs = @("-s", $Serial) }
 
 # Не даём MIUI погасить экран во время установки (иначе INSTALL_FAILED_USER_RESTRICTED)
 & $adb @deviceArgs shell svc power stayon usb
