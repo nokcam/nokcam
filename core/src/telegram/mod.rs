@@ -216,6 +216,16 @@ impl HttpTransport {
         )
     }
 
+    /// Быстрая проверка ключа и связи через `getMe` (для предполётной диагностики).
+    pub fn ping(&self) -> Result<String, TelegramError> {
+        let value = self.call("getMe", &json!({}))?;
+        Ok(value
+            .get("username")
+            .and_then(Value::as_str)
+            .unwrap_or("bot")
+            .to_string())
+    }
+
     /// Получить пачку обновлений `getUpdates` (короткий опрос из фоновой службы).
     pub fn get_updates(&self, offset: i64) -> Result<Vec<Update>, TelegramError> {
         let value = self.call("getUpdates", &json!({"offset": offset, "timeout": 0}))?;
