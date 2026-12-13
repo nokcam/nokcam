@@ -77,7 +77,7 @@
       var a = alerts[0];
       var nowCore = core.now_ms || Date.now();
       var lastSeen = a.last_seen_ms || a.started_at_ms;
-      var isFresh = (nowCore - lastSeen) < 90_000;
+      var isFresh = (nowCore - lastSeen) < 90000;
       var title = isFresh
         ? (lang === "ru" ? "Движение" : "Motion") + " · " + esc(place)
         : (lang === "ru" ? "Движение было" : "Motion earlier") + " · " + esc(place);
@@ -271,7 +271,7 @@
   window.onUnlockResult = function (res) {
     if (res.result === "unlocked") {
       state.pinSet = false;
-      state.controlUnlockedUntil = Date.now() + 120_000;
+      state.controlUnlockedUntil = Date.now() + 120000;
       NK.closeSheet();
       NK.render();
     } else if (res.result === "wrong") {

@@ -31,6 +31,13 @@ jobs:
             echo "::error::Platform-specific dependency found in core/ outside android_jni.rs"
             exit 1
           fi
+      - name: WebView legacy syntax guard (Android 7 Chromium)
+        shell: bash
+        run: |
+          if grep -rnE '[0-9]_[0-9]|\?\.|\?\?' ui/js; then
+            echo "::error::Modern JS syntax found in ui/js (must stay compatible with Android 7 WebView)"
+            exit 1
+          fi
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
