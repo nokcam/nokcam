@@ -671,110 +671,139 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
         return to_jstring(env, r#"{"ok":true}"#.to_string());
     };
     let mut actions_json = Vec::new();
-    if let Ok(mut rt) = cell.lock() {
-        if new_owner != 0 {
-            let mut bot = BotEngine::new(
-                transport,
-                BotConfig {
-                    place: rt.settings.place_name.clone(),
-                    ..BotConfig::default()
-                },
-                new_owner,
-            );
-            for a in &rt.alerts {
-                if matches!(a.status, AlertStatus::Active | AlertStatus::Confirmed) {
-                    let _ = bot.track_alert(&a.id, &rt.settings.place_name, a.started_at_ms);
-                }
-            }
-            let actions = bot.handle_updates(&updates, now_ms());
-            for action in actions {
+    if new_owner != 0 {
+        // Короткая блокировка только для чтения места и активных тревог.
+        let (place, active_alerts) = if let Ok(rt) = cell.lock() {
+            (
+                rt.settings.place_name.clone(),
+                rt.alerts
+                    .iter()
+                    .filter(|a| matches!(a.status, AlertStatus::Active | AlertStatus::Confirmed))
+                    .map(|a| (a.id.clone(), a.started_at_ms))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            return to_jstring(env, r#"{"ok":true}"#.to_string());
+        };
+
+        let mut bot = BotEngine::new(
+            transport,
+            BotConfig {
+                place: place.clone(),
+                ..BotConfig::default()
+            },
+            new_owner,
+        );
+        for (id, started) in &active_alerts {
+            let _ = bot.track_alert(id, &place, *started);
+        }
+
+        // Сеть и обработка команд — без блокировки ядра, чтобы не замораживать главный поток Android.
+        let actions = bot.handle_updates(&updates, now_ms());
+
+        // Короткая блокировка для применения решений и сбора путей к файлам.
+        if let Ok(mut rt) = cell.lock() {
+            for action in &actions {
                 match action {
                     crate::telegram::BotAction::StartEmergencyRecording { alert_id } => {
-                        let _ = rt.confirm_alert(&alert_id);
-                        actions_json.push(format!(r#"{{"emergency":"{alert_id}"}}"#));
+                        let _ = rt.confirm_alert(alert_id);
                     }
                     crate::telegram::BotAction::EditAlertButtons {
                         alert_id, status, ..
                     } => {
-                        if status == crate::telegram::EventStatus::FalseAlarm {
-                            let _ = rt.mark_false_alarm(&alert_id, now_ms());
+                        if matches!(status, crate::telegram::EventStatus::FalseAlarm) {
+                            let _ = rt.mark_false_alarm(alert_id, now_ms());
                         }
                     }
-                    crate::telegram::BotAction::SendPhoto { .. } => {
-                        // Фото уже отправлено внутри send_alert; ветка нужна для исчерпывающего match.
+                    _ => {}
+                }
+            }
+        }
+
+        // Ответы в Telegram и чтение/отправка файлов — снова без блокировки.
+        for action in actions {
+            match action {
+                crate::telegram::BotAction::StartEmergencyRecording { alert_id } => {
+                    actions_json.push(format!(r#"{{"emergency":"{alert_id}"}}"#));
+                }
+                crate::telegram::BotAction::EditAlertButtons { .. } => {}
+                crate::telegram::BotAction::SendPhoto { .. } => {
+                    // Фото уже отправлено внутри send_alert; ветка нужна для исчерпывающего match.
+                }
+                crate::telegram::BotAction::AnswerCallback { callback_id, text } => {
+                    let _ = bot.transport().call(
+                        "answerCallbackQuery",
+                        &serde_json::json!({"callback_query_id": callback_id, "text": text}),
+                    );
+                }
+                crate::telegram::BotAction::SendMessage { chat_id, text, .. } => {
+                    let _ = bot.transport().call(
+                        "sendMessage",
+                        &serde_json::json!({"chat_id": chat_id, "text": text}),
+                    );
+                }
+                crate::telegram::BotAction::SendClip { chat_id, alert_id } => {
+                    let videos = cell
+                        .lock()
+                        .ok()
+                        .and_then(|rt| {
+                            rt.alerts
+                                .iter()
+                                .find(|a| a.id == alert_id)
+                                .map(|a| a.videos.clone())
+                        })
+                        .unwrap_or_default();
+                    let mut sent_any = false;
+                    for (idx, path) in videos.iter().enumerate() {
+                        if let Ok(bytes) = std::fs::read(path) {
+                            let caption =
+                                format!("Ролик события · часть {} из {}", idx + 1, videos.len());
+                            if bot
+                                .transport()
+                                .send_video(chat_id, &caption, &bytes)
+                                .is_ok()
+                            {
+                                sent_any = true;
+                            }
+                        }
                     }
-                    crate::telegram::BotAction::AnswerCallback { callback_id, text } => {
-                        let _ = bot.transport().call(
-                            "answerCallbackQuery",
-                            &serde_json::json!({"callback_query_id": callback_id, "text": text}),
-                        );
-                    }
-                    crate::telegram::BotAction::SendMessage { chat_id, text, .. } => {
+                    if !sent_any {
                         let _ = bot.transport().call(
                             "sendMessage",
-                            &serde_json::json!({"chat_id": chat_id, "text": text}),
+                            &serde_json::json!({"chat_id": chat_id, "text": "Ролик ещё дописывается, удалён по кругу или не сохранился. Снимок события доступен в журнале."}),
                         );
                     }
-                    crate::telegram::BotAction::SendClip { chat_id, alert_id } => {
-                        let videos = rt
-                            .alerts
+                }
+                crate::telegram::BotAction::OpenLive { chat_id, alert_id } => {
+                    // Живой туннель не поднят — честно откатываемся на последний ролик/снимок без тупика (ТЗ, п. 5.5).
+                    let fallback = cell.lock().ok().and_then(|rt| {
+                        rt.alerts
                             .iter()
                             .find(|a| a.id == alert_id)
-                            .map(|a| a.videos.clone())
-                            .unwrap_or_default();
-                        let mut sent_any = false;
-                        for (idx, path) in videos.iter().enumerate() {
-                            if let Ok(bytes) = std::fs::read(path) {
-                                let caption = format!(
-                                    "Ролик события · часть {} из {}",
-                                    idx + 1,
-                                    videos.len()
+                            .and_then(|a| a.snapshot.clone().or_else(|| a.videos.last().cloned()))
+                    });
+                    if let Some(path) = fallback {
+                        if let Ok(bytes) = std::fs::read(&path) {
+                            if path.ends_with(".mp4") {
+                                let _ = bot.transport().send_video(
+                                    chat_id,
+                                    "Живой просмотр недоступен — последний ролик с камеры:",
+                                    &bytes,
                                 );
-                                if bot
-                                    .transport()
-                                    .send_video(chat_id, &caption, &bytes)
-                                    .is_ok()
-                                {
-                                    sent_any = true;
-                                }
+                            } else {
+                                let _ = bot.transport().send_photo(
+                                    chat_id,
+                                    "Живой просмотр недоступен — последний снимок с камеры:",
+                                    &bytes,
+                                    &serde_json::json!({"inline_keyboard": []}),
+                                );
                             }
                         }
-                        if !sent_any {
-                            let _ = bot.transport().call(
-                                "sendMessage",
-                                &serde_json::json!({"chat_id": chat_id, "text": "Ролик ещё дописывается, удалён по кругу или не сохранился. Снимок события доступен в журнале."}),
-                            );
-                        }
-                    }
-                    crate::telegram::BotAction::OpenLive { chat_id, alert_id } => {
-                        // Живой туннель не поднят — честно откатываемся на последний ролик/снимок без тупика (ТЗ, п. 5.5).
-                        let fallback =
-                            rt.alerts.iter().find(|a| a.id == alert_id).and_then(|a| {
-                                a.snapshot.clone().or_else(|| a.videos.last().cloned())
-                            });
-                        if let Some(path) = fallback {
-                            if let Ok(bytes) = std::fs::read(&path) {
-                                if path.ends_with(".mp4") {
-                                    let _ = bot.transport().send_video(
-                                        chat_id,
-                                        "Живой просмотр недоступен — последний ролик с камеры:",
-                                        &bytes,
-                                    );
-                                } else {
-                                    let _ = bot.transport().send_photo(
-                                        chat_id,
-                                        "Живой просмотр недоступен — последний снимок с камеры:",
-                                        &bytes,
-                                        &serde_json::json!({"inline_keyboard": []}),
-                                    );
-                                }
-                            }
-                        } else {
-                            let _ = bot.transport().call(
-                                "sendMessage",
-                                &serde_json::json!({"chat_id": chat_id, "text": "Живой туннель пока не поднят, а свежих записей ещё нет. Локальная запись продолжает работать."}),
-                            );
-                        }
+                    } else {
+                        let _ = bot.transport().call(
+                            "sendMessage",
+                            &serde_json::json!({"chat_id": chat_id, "text": "Живой туннель пока не поднят, а свежих записей ещё нет. Локальная запись продолжает работать."}),
+                        );
                     }
                 }
             }
