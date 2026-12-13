@@ -199,7 +199,7 @@
     var frame = showHits
       ? '<img id="camFrame"' + src + ' alt=""><div class="preview-placeholder" id="previewPh"' + phStyle + '>' + (state.lang === "ru" ? "Камера подключается…" : "Connecting to camera…") + '</div>'
       : '<iframe id="homePreviewFrame" class="preview-mjpeg" src="http://127.0.0.1:47833/preview" title="preview"></iframe>';
-    return '<div class="preview-wrap"><div class="rec-badge" id="recBadge" style="display:none">● REC <span id="recTime">00:00</span></div>' + frame + '<div class="grid" id="motionGrid" data-hits="' + (showHits ? "1" : "0") + '">' + cells + "</div></div>";
+    return '<div class="preview-wrap"><div class="rec-badge" id="recBadge" style="display:none">● REC <span id="recTime">00:00</span></div>' + frame + '<button class="preview-flip-btn" onclick="NokcamUI.toggleCamera()" title="' + (state.lang === "ru" ? "Сменить камеру" : "Switch camera") + '">' + ic("switch-camera", true) + '</button><div class="grid" id="motionGrid" data-hits="' + (showHits ? "1" : "0") + '">' + cells + "</div></div>";
   }
 
   window.NK = {
