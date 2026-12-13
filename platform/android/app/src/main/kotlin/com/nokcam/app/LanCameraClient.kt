@@ -54,10 +54,11 @@ object LanCameraClient {
             val ticket = res.optJSONObject("ticket")
             val device = res.optJSONObject("device")
             if (ticket != null && device != null) {
+                SecretStore(ctx).putSecret("hub_shared_secret", ticket.optString("shared_secret"))
                 val editor = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
                     .putString("hub_ip", hubIp)
                     .putString("device_id", device.optString("id"))
-                    .putString("shared_secret", ticket.optString("shared_secret"))
+                    .remove("shared_secret")
                     .putLong("epoch", ticket.optLong("epoch", 1L))
                     .putLong("hub_last_seen_ms", System.currentTimeMillis())
                 if (!p2pAddrJson.isNullOrBlank()) {
@@ -76,6 +77,7 @@ object LanCameraClient {
             .getString("hub_ip", null) != null
 
     fun unpair(ctx: Context) {
+        SecretStore(ctx).putSecret("hub_shared_secret", "")
         ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
@@ -97,64 +99,122 @@ object LanCameraClient {
         return JSONObject().put("ok", false).put("error", "Камера недоступна по сети")
     }
 
-    fun sendEvent(ctx: Context, kind: String, thumbFile: File?) {
+    private fun hubSecret(ctx: Context): String? {
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-        val hubIp = prefs.getString("hub_ip", null) ?: return
-        val deviceId = prefs.getString("device_id", "") ?: return
-        val secret = prefs.getString("shared_secret", "") ?: return
+        val store = SecretStore(ctx)
+        store.getSecret("hub_shared_secret")?.takeIf { it.isNotBlank() }?.let { return it }
+        // Однократная миграция ключа из старых открытых настроек в Keystore.
+        return prefs.getString("shared_secret", null)?.takeIf { it.isNotBlank() }?.also {
+            store.putSecret("hub_shared_secret", it)
+            prefs.edit().remove("shared_secret").apply()
+        }
+    }
+
+    fun sendEvent(ctx: Context, kind: String, thumbFile: File?) {
+        val app = ctx.applicationContext
+        val prefs = app.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        if (!isPaired(app)) return
+        val seq = CameraOutbox.nextSeq(app)
+        Thread {
+            try {
+                CameraOutbox.flush(app) { s, k, path ->
+                    sendEventNow(app, s, k, if (path.isEmpty()) null else File(path))
+                }
+                if (!sendEventNow(app, seq, kind, thumbFile)) {
+                    CameraOutbox.enqueue(app, seq, kind, thumbFile)
+                } else {
+                    prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Не удалось отправить событие на «мозг», ставим в очередь", e)
+                CameraOutbox.enqueue(app, seq, kind, thumbFile)
+            }
+        }.start()
+    }
+
+    private fun sendEventNow(ctx: Context, seq: Long, kind: String, thumbFile: File?): Boolean {
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        val hubIp = prefs.getString("hub_ip", null) ?: return false
+        val deviceId = prefs.getString("device_id", "") ?: return false
+        val secret = hubSecret(ctx) ?: return false
         val b64 = thumbFile?.takeIf { it.isFile }?.let {
             Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)
         } ?: ""
         val body = JSONObject()
             .put("device_id", deviceId)
+            .put("event_seq", seq)
             .put("kind", kind)
             .put("thumb_b64", b64)
-        Thread {
-            try {
-                var res = postJson(
-                    "http://$hubIp:${LanHubServer.PORT}/event", body, secret, timeoutMs = 1_800,
-                )
-                if (!res.optBoolean("ok")) {
-                    val port = P2pTransport.restoreIfNeeded(ctx)
-                    if (port > 0) {
-                        res = postJson("http://127.0.0.1:$port/event", body, secret, timeoutMs = 10_000)
-                    }
-                }
-                if (res.optBoolean("ok")) {
-                    prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
-                } else {
-                    Log.w(TAG, "«Мозг» отклонил событие: $res")
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Не удалось отправить событие на «мозг»", e)
+        var res = postJson(
+            "http://$hubIp:${LanHubServer.PORT}/event", body, secret, timeoutMs = 1_800,
+        )
+        if (!res.optBoolean("ok")) {
+            val port = P2pTransport.restoreIfNeeded(ctx)
+            if (port > 0) {
+                res = postJson("http://127.0.0.1:$port/event", body, secret, timeoutMs = 10_000)
             }
-        }.start()
+        }
+        if (res.optBoolean("ok")) {
+            applyHubSync(ctx, res)
+            return true
+        }
+        Log.w(TAG, "«Мозг» отклонил событие $seq: $res")
+        return false
     }
 
     fun pingHub(ctx: Context): Boolean {
-        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        val app = ctx.applicationContext
+        val prefs = app.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         val hubIp = prefs.getString("hub_ip", null) ?: return false
-        var ok = pingUrl("http://$hubIp:${LanHubServer.PORT}/ping", timeoutMs = 1_500)
+        var syncJson: JSONObject? = null
+        var ok = pingUrl("http://$hubIp:${LanHubServer.PORT}/ping", timeoutMs = 1_500)?.let {
+            syncJson = it; true
+        } ?: false
         if (!ok) {
-            val port = P2pTransport.restoreIfNeeded(ctx)
+            val port = P2pTransport.restoreIfNeeded(app)
             if (port > 0) {
-                ok = pingUrl("http://127.0.0.1:$port/ping", timeoutMs = 6_000)
+                ok = pingUrl("http://127.0.0.1:$port/ping", timeoutMs = 6_000)?.let {
+                    syncJson = it; true
+                } ?: false
             }
         }
-        if (ok) prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
+        if (ok) {
+            prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
+            syncJson?.let { applyHubSync(app, it) }
+            Thread {
+                CameraOutbox.flush(app) { s, k, path ->
+                    sendEventNow(app, s, k, if (path.isEmpty()) null else File(path))
+                }
+            }.start()
+        }
         return ok
     }
 
-    private fun pingUrl(url: String, timeoutMs: Int): Boolean {
+    private fun applyHubSync(ctx: Context, json: JSONObject) {
+        val editor = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
+        if (json.has("epoch")) editor.putLong("epoch", json.optLong("epoch"))
+        json.optJSONArray("successor_order")?.let { arr ->
+            val list = (0 until arr.length()).map { arr.getString(it) }
+            editor.putString("successor_order", org.json.JSONArray(list).toString())
+        }
+        editor.apply()
+    }
+
+    private fun pingUrl(url: String, timeoutMs: Int): JSONObject? {
         return try {
             val conn = URL(url).openConnection() as HttpURLConnection
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             val ok = conn.responseCode == 200
+            val json = if (ok) {
+                JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+            } else {
+                null
+            }
             conn.disconnect()
-            ok
+            json
         } catch (e: Exception) {
-            false
+            null
         }
     }
 

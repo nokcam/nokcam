@@ -203,6 +203,9 @@ impl DeviceRegistry {
         };
         self.devices.retain(|d| d.id != peer.id);
         self.devices.push(peer.clone());
+        if !self.successor_order.contains(&peer.id) {
+            self.successor_order.push(peer.id.clone());
+        }
         Ok((
             peer,
             SystemTicket {
