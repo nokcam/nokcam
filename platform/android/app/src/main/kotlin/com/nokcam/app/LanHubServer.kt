@@ -442,7 +442,7 @@ object LanHubServer {
         val reason = if (code == 200) "OK" else "Error"
         out.write(
             ("HTTP/1.1 $code $reason\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\n" +
-                "Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'self'\r\n" +
+                "Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'self' file:\r\n" +
                 "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
         )
         out.write(bytes)
