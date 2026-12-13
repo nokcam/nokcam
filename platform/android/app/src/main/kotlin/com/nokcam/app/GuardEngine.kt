@@ -38,6 +38,26 @@ object GuardEngine {
         }
     }
     private var cameraRunning = false
+    @Volatile private var cachedTgIp: String? = null
+    @Volatile private var cachedTgIpAt = 0L
+
+    /** Резолвим api.telegram.org штатным API Android: системный getaddrinfo из Rust сбоит после переподключения Wi-Fi. */
+    private fun ensureTelegramIp() {
+        val now = System.currentTimeMillis()
+        if (cachedTgIp != null && now - cachedTgIpAt < 5 * 60_000L) return
+        try {
+            val addr = java.net.InetAddress.getAllByName("api.telegram.org")
+                .firstOrNull { it is java.net.Inet4Address } ?: java.net.InetAddress.getByName("api.telegram.org")
+            val host = addr.hostAddress
+            if (host != null) {
+                cachedTgIp = host
+                cachedTgIpAt = now
+                NativeBridge.setTelegramResolvedIp(host)
+            }
+        } catch (e: java.io.IOException) {
+            Log.w("nokcam", "Android DNS для api.telegram.org не сработал: ${e.message}")
+        }
+    }
 
     private val loop = object : Runnable {
         override fun run() {
@@ -182,6 +202,11 @@ object GuardEngine {
             if (settings != null) {
                 cameraController?.recordAudioEnabled = settings.optBoolean("record_audio", false)
                 cameraController?.flashInDark = settings.optBoolean("flash_in_dark", false)
+                cameraController?.eventClipSecs = settings.optLong("event_clip_secs", 15L)
+                NativeBridge.setRecordingState(
+                    cameraController?.isRecording() == true,
+                    cameraController?.recordingStartedAtMs() ?: 0L,
+                )
                 cameraController?.torchDurationMs = settings.optJSONObject("night_config")?.optLong("torch_duration_ms", 7_000L) ?: 7_000L
             }
             // Автовозобновление камеры после перезагрузки или перезапуска процесса без открытия окна.
@@ -204,6 +229,7 @@ object GuardEngine {
 
         ioExecutor.execute {
             try {
+                ensureTelegramIp()
                 val pending = synchronized(this) {
                     val p = pendingTelegramAlert
                     pendingTelegramAlert = null

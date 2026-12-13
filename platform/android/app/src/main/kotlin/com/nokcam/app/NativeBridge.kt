@@ -74,4 +74,10 @@ object NativeBridge {
 
     @JvmStatic
     external fun statusJson(): String
+
+    @JvmStatic
+    external fun setRecordingState(active: Boolean, startedAtMs: Long)
+
+    @JvmStatic
+    external fun setTelegramResolvedIp(ip: String)
 }
