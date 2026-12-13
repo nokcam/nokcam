@@ -13,6 +13,29 @@ use crate::motion::{MotionConfig, MotionGrid};
 use crate::runtime::{AlertStatus, CoreRuntime, GuardMode, PinAttempt};
 use crate::telegram::{BotConfig, BotEngine, HttpTransport, Transport};
 
+/// IPv4-адрес api.telegram.org, полученный через штатный резолвер Android (обновляется при смене сети).
+static TELEGRAM_IP: std::sync::RwLock<Option<std::net::IpAddr>> = std::sync::RwLock::new(None);
+
+fn make_telegram_transport(token: String) -> HttpTransport {
+    let ip = TELEGRAM_IP.read().ok().and_then(|guard| *guard);
+    HttpTransport::with_api_root_and_ip("https://api.telegram.org", token, ip)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setTelegramResolvedIp(
+    mut env: JNIEnv,
+    _class: JClass,
+    ip: JString,
+) {
+    let Ok(raw) = env.get_string(&ip) else { return };
+    let raw: String = raw.into();
+    if let Ok(parsed) = raw.parse::<std::net::Ipv4Addr>() {
+        if let Ok(mut slot) = TELEGRAM_IP.write() {
+            *slot = Some(std::net::IpAddr::V4(parsed));
+        }
+    }
+}
+
 struct CoreState {
     grid: MotionGrid,
     frames_processed: u64,
@@ -86,6 +109,8 @@ struct HomeStateJson<'a> {
     active_alerts: Vec<AlertJson<'a>>,
     recent_events: Vec<AlertJson<'a>>,
     last_event: Option<AlertJson<'a>>,
+    recording: bool,
+    recording_since_ms: Option<i64>,
     settings: &'a crate::settings::DeviceSettings,
 }
 
@@ -215,11 +240,31 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_homeStateJson(
         active_alerts: active,
         recent_events: recent,
         last_event: last,
+        recording: rt.recording_started_at_ms.is_some(),
+        recording_since_ms: rt.recording_started_at_ms,
         settings: &rt.settings,
     };
     let json =
         serde_json::to_string(&payload).unwrap_or_else(|_| r#"{"initialized":false}"#.into());
     to_jstring(env, json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setRecordingState(
+    _env: JNIEnv,
+    _class: JClass,
+    active: jboolean,
+    started_at_ms: jlong,
+) {
+    if let Some(cell) = runtime().get() {
+        if let Ok(mut rt) = cell.lock() {
+            rt.recording_started_at_ms = if active != 0 {
+                Some(started_at_ms)
+            } else {
+                None
+            };
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -541,7 +586,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramAlert(
     let Ok(jpeg) = std::fs::read(jpeg_path) else {
         return 0;
     };
-    let transport = HttpTransport::new(token);
+    let transport = make_telegram_transport(token);
     let mut bot = BotEngine::new(
         transport,
         BotConfig {
@@ -570,7 +615,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
         Ok(s) => s.into(),
         Err(_) => return std::ptr::null_mut(),
     };
-    let transport = HttpTransport::new(token.clone());
+    let transport = make_telegram_transport(token.clone());
     let updates = match transport.get_updates(offset) {
         Ok(u) => u,
         Err(e) => {
@@ -710,7 +755,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
 
     if let Some(chat_id) = start_chat {
         let welcome = "nokcam подключён. Теперь тревоги с этой камеры будут приходить сюда.";
-        let _ = HttpTransport::new(token).call(
+        let _ = make_telegram_transport(token).call(
             "sendMessage",
             &serde_json::json!({"chat_id": chat_id, "text": welcome}),
         );
@@ -788,6 +833,7 @@ fn json_patch_settings(
     set_field!("language", language);
     set_field!("heartbeat_enabled", heartbeat_enabled);
     set_field!("exit_delay_secs", exit_delay_secs);
+    set_field!("event_clip_secs", event_clip_secs);
     Ok(())
 }
 

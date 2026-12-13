@@ -81,17 +81,56 @@ pub struct HttpTransport {
     token: String,
 }
 
+/// Резолвер с адресом, полученным штатным API операционной системы; TLS SNI остаётся по домену из URL.
+#[derive(Debug)]
+struct PinnedResolver {
+    ip: std::net::IpAddr,
+}
+
+impl ureq::unversioned::resolver::Resolver for PinnedResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let port = uri.port_u16().unwrap_or(443);
+        let out = ureq::unversioned::resolver::ResolvedSocketAddrs::from_fn(|_| {
+            std::net::SocketAddr::new(self.ip, port)
+        });
+        Ok(out)
+    }
+}
+
 impl HttpTransport {
     pub fn new(token: impl Into<String>) -> Self {
         Self::with_api_root("https://api.telegram.org", token)
     }
 
     pub fn with_api_root(api_root: impl Into<String>, token: impl Into<String>) -> Self {
+        Self::with_api_root_and_ip(api_root, token, None)
+    }
+
+    /// Вариант с заранее разрешённым IPv4 от ОС (Android InetAddress обходит сбои getaddrinfo после смены Wi-Fi).
+    pub fn with_api_root_and_ip(
+        api_root: impl Into<String>,
+        token: impl Into<String>,
+        resolved_ip: Option<std::net::IpAddr>,
+    ) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(40)))
+            .ip_family(ureq::config::IpFamily::Ipv4Only)
             .build();
+        let agent = match resolved_ip {
+            Some(ip) => ureq::Agent::with_parts(
+                config,
+                ureq::unversioned::transport::DefaultConnector::default(),
+                PinnedResolver { ip },
+            ),
+            None => config.into(),
+        };
         Self {
-            agent: config.into(),
+            agent,
             api_root: api_root.into().trim_end_matches('/').to_string(),
             token: token.into(),
         }
