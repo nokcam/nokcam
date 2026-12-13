@@ -23,6 +23,15 @@ pub enum BackupKind {
     Smb,
     S3,
     OAuth2,
+    TelegramChannel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelegramChannelConfig {
+    pub bot_token: String,
+    pub chat_id: i64,
+    #[serde(default)]
+    pub api_root: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +82,7 @@ pub enum BackupTargetConfig {
     Smb(SmbConfig),
     S3(S3Config),
     OAuth2(crate::oauth::OAuth2Config),
+    TelegramChannel(TelegramChannelConfig),
 }
 
 impl BackupTargetConfig {
@@ -82,6 +92,7 @@ impl BackupTargetConfig {
             Self::Smb(_) => BackupKind::Smb,
             Self::S3(_) => BackupKind::S3,
             Self::OAuth2(_) => BackupKind::OAuth2,
+            Self::TelegramChannel(_) => BackupKind::TelegramChannel,
         }
     }
 }
@@ -700,6 +711,35 @@ fn execute_remote(
                     }
                 })
         }
+        BackupTargetConfig::TelegramChannel(tg) => {
+            let http = crate::telegram::HttpTransport::with_api_root(
+                tg.api_root.as_deref().unwrap_or("https://api.telegram.org"),
+                &tg.bot_token,
+            );
+            match op {
+                RemoteOp::Upload { rel, data } => {
+                    if data.len() > 49_500_000 {
+                        return Err(BackupError::config(
+                            "Telegram Bot API принимает резервные копии до 50 МБ",
+                        ));
+                    }
+                    let file_name = rel.rsplit('/').next().unwrap_or("backup.bin");
+                    let resp = http
+                        .send_document(tg.chat_id, "nokcam backup", file_name, data)
+                        .map_err(|e| BackupError::network(e.to_string()))?;
+                    let msg_id = resp.get("message_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                    if rel.starts_with(".nokcam_probe_") && msg_id > 0 {
+                        let _ = http.delete_message(tg.chat_id, msg_id);
+                    }
+                    Ok(Vec::new())
+                }
+                RemoteOp::UploadFile { rel, path } => {
+                    let bytes = fs::read(path).map_err(|e| BackupError::config(e.to_string()))?;
+                    execute_remote(cfg, RemoteOp::Upload { rel, data: &bytes }, now_ms)
+                }
+                RemoteOp::Delete { .. } | RemoteOp::Read { .. } => Ok(Vec::new()),
+            }
+        }
     }
 }
 
@@ -760,6 +800,18 @@ pub fn test_target(target: &BackupTarget, now_ms: i64) -> Result<String, BackupE
             return Err(BackupError::config("зашифрованная проба не совпала"));
         }
         return Ok("Зашифровано, записано и прочитано".to_string());
+    }
+
+    if matches!(target.config, BackupTargetConfig::TelegramChannel(_)) {
+        execute_remote(
+            &target.config,
+            RemoteOp::Upload {
+                rel: &rel,
+                data: payload,
+            },
+            now_ms,
+        )?;
+        return Ok("Записано в Telegram-канал и проверено".to_string());
     }
 
     execute_remote(
@@ -1297,5 +1349,91 @@ mod tests {
         let mut plain = Vec::new();
         crate::vault::decrypt_stream(&mut &stored[..], &mut plain, &restored_key).unwrap();
         assert_eq!(plain, b"private-video-content");
+    }
+
+    #[test]
+    fn telegram_channel_probe_and_upload_work() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = Arc::clone(&calls);
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < deadline && log.lock().unwrap().len() < 3 {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                let mut req = String::new();
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if line.starts_with("Content-Length:") {
+                        content_len = line
+                            .split(':')
+                            .nth(1)
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(0);
+                    }
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                let _ = reader.read_exact(&mut body);
+                req.push_str(&String::from_utf8_lossy(&body));
+                let is_delete = req.contains("deleteMessage");
+                log.lock()
+                    .unwrap()
+                    .push(if is_delete { "delete" } else { "upload" }.to_string());
+                let resp = if is_delete {
+                    r#"{"ok":true,"result":true}"#
+                } else {
+                    r#"{"ok":true,"result":{"message_id":777}}"#
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp.len(),
+                    resp
+                );
+                let _ = s.flush();
+            }
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let target = BackupTarget {
+            id: "tg-1".into(),
+            name: "Telegram".into(),
+            config: BackupTargetConfig::TelegramChannel(TelegramChannelConfig {
+                bot_token: "test-token".into(),
+                chat_id: -1001234567890,
+                api_root: Some(url),
+            }),
+            retention_days: 0,
+            copy_videos: true,
+            copy_snapshots: true,
+            wifi_only: false,
+            enabled: true,
+            encrypt: false,
+            encryption_key: None,
+        };
+        assert!(test_target(&target, 1_000).is_ok());
+        let clip = tmp.path().join("clip.mp4");
+        fs::write(&clip, b"mp4-data").unwrap();
+        let store = BackupStore::new(tmp.path());
+        let mut state = store.load();
+        state.targets.push(target);
+        enqueue_copies(&mut state, &clip, "videos", true, false, 2_000);
+        let report = process_queue(&store, &mut state, true, 5, 2_100);
+        assert_eq!(
+            report.uploaded, 1,
+            "report={report:?} err={:?} queue={:?}",
+            state.last_error, state.queue
+        );
     }
 }
