@@ -21,10 +21,11 @@ const CALLBACK_LIVE: &str = "live";
 
 /// Постоянная клавиатура управления под полем ввода (ТЗ, п. 5.5).
 pub fn control_keyboard(role: Role) -> Value {
-    let mut rows = vec![json!(["📸 Снимок", "📊 Статус"])];
+    let mut rows = vec![json!(["📸 Снимок", "📊 Статус", "🎥 Вживую"])];
     if role == Role::Full {
         rows.push(json!(["🛡 Охрана", "🚨 Сирена", "👥 Пригласить"]));
     }
+    rows.push(json!(["⚙️ Настройки"]));
     json!({"keyboard": rows, "resize_keyboard": true})
 }
 
@@ -213,6 +214,36 @@ impl HttpTransport {
             .send(body.as_slice())
             .map_err(map_http_error)?;
         parse_api_response(&mut response)
+    }
+
+    /// Отправить файл документом в канал/чат как резервную копию (без перекодирования Telegram, до 50 МБ).
+    pub fn send_document(
+        &self,
+        chat_id: i64,
+        caption: &str,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<Value, TelegramError> {
+        self.send_file(
+            "sendDocument",
+            UploadFile {
+                field_name: "document",
+                file_name,
+                mime: "application/octet-stream",
+                bytes,
+            },
+            chat_id,
+            caption,
+            None,
+        )
+    }
+
+    /// Удалить служебное или устаревшее сообщение (если у бота есть права на удаление).
+    pub fn delete_message(&self, chat_id: i64, message_id: i64) -> Result<Value, TelegramError> {
+        self.call(
+            "deleteMessage",
+            &json!({"chat_id": chat_id, "message_id": message_id}),
+        )
     }
 
     /// Отправка видеоролика с подписью (ТЗ, п. 5.5 «Прислать ролик»).
@@ -721,6 +752,22 @@ impl<T: Transport> BotEngine<T> {
         match lower.as_str() {
             "📸 снимок" => actions.push(BotAction::TakeSnapshot { chat_id, role }),
             "📊 статус" => actions.push(BotAction::SendStatus { chat_id, role }),
+            "🎥 вживую" => actions.push(BotAction::OpenLive {
+                chat_id,
+                alert_id: "latest".to_string(),
+            }),
+            "⚙️ настройки" => {
+                let people = self.people.len();
+                actions.push(BotAction::SendMessage {
+                    chat_id,
+                    text: format!(
+                        "⚙️ Место: {}. Подключено людей: {people}. Смена места, чувствительности и зон — в приложении nokcam.",
+                        self.config.place
+                    ),
+                    alert_id: None,
+                    role,
+                });
+            }
             "🛡 охрана" if role == Role::Full => {
                 actions.push(BotAction::ToggleGuard { chat_id })
             }
