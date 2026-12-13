@@ -794,6 +794,47 @@ class MainActivity : FragmentActivity() {
         fun getP2pAddr(): String = NativeBridge.getP2pAddr()
 
         @JavascriptInterface
+        fun startBluetoothRelay(): String {
+            BluetoothRelay.start(applicationContext)
+            return BluetoothRelay.statusJson().toString()
+        }
+
+        @JavascriptInterface
+        fun getBluetoothRelayStatus(): String = BluetoothRelay.statusJson().toString()
+
+        @JavascriptInterface
+        fun sealRelayTest(kind: String): String =
+            NativeBridge.sealRelayPacket("poco-f3", 42L, kind, "")
+
+        @JavascriptInterface
+        fun sendBluetoothRelay(mac: String, kind: String): Boolean {
+            val file = File(filesDir, "events/snapshots/bt_test_${System.currentTimeMillis()}.jpg")
+            file.parentFile?.mkdirs()
+            val latch = java.util.concurrent.CountDownLatch(1)
+            var saved = false
+            runOnUiThread {
+                GuardEngine.takeManualSnapshot { snap ->
+                    try {
+                        snap.copyTo(file, overwrite = true)
+                        saved = true
+                    } catch (e: Exception) {
+                        Log.w("nokcam", "Не удалось сохранить снимок для BLE-теста", e)
+                    }
+                    latch.countDown()
+                }
+            }
+            latch.await(4, java.util.concurrent.TimeUnit.SECONDS)
+            if (!saved) return false
+            val b64 = android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP)
+            val sealed = NativeBridge.sealRelayPacket("poco-f3", System.currentTimeMillis(), kind, b64)
+            if (sealed.contains("\"error\"")) return false
+            BluetoothRelay.sendToPeer(applicationContext, mac, sealed) { ok ->
+                Log.i("nokcam", "Bluetooth-ретрансляция на $mac: $ok")
+            }
+            return true
+        }
+
+        @JavascriptInterface
         fun pairWithCode(ip: String, code: String, p2pAddr: String): String {
             return try {
                 LanCameraClient.pair(

@@ -16,6 +16,7 @@ pub mod p2p;
 pub mod platform;
 pub mod power;
 pub mod ram;
+pub mod relay;
 pub mod reports;
 pub mod runtime;
 pub mod security;

@@ -1244,6 +1244,74 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_ingestPeerEvent(
     1
 }
 
+/// Подписать пакет тревоги для офлайн-ретрансляции по Bluetooth.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_sealRelayPacket(
+    mut env: JNIEnv,
+    _class: JClass,
+    origin: JString,
+    seq: jlong,
+    kind: JString,
+    thumb_b64: JString,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(rt) = cell.lock() else {
+        return std::ptr::null_mut();
+    };
+    let (Ok(o), Ok(k), Ok(t)) = (
+        env.get_string(&origin),
+        env.get_string(&kind),
+        env.get_string(&thumb_b64),
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let (origin, kind, thumb): (String, String, String) = (o.into(), k.into(), t.into());
+    match crate::relay::seal(
+        &rt.devices,
+        &origin,
+        seq.max(0) as u64,
+        &kind,
+        &thumb,
+        0,
+        now_ms(),
+    ) {
+        Ok(json) => to_jstring(env, json),
+        Err(e) => to_jstring(env, serde_json::json!({"error": e}).to_string()),
+    }
+}
+
+/// Проверить подпись Bluetooth-пакета ключом системы и вернуть его содержимое.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_verifyRelayPacket(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw: JString,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(rt) = cell.lock() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(r) = env.get_string(&raw) else {
+        return std::ptr::null_mut();
+    };
+    let raw_str: String = r.into();
+    match crate::relay::verify_and_decode(
+        &rt.devices.shared_secret,
+        &rt.devices.system_id,
+        &raw_str,
+    ) {
+        Ok(packet) => to_jstring(
+            env,
+            serde_json::to_string(&packet).unwrap_or_else(|_| "{}".into()),
+        ),
+        Err(e) => to_jstring(env, serde_json::json!({"error": e}).to_string()),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_setPowerState(
     mut env: JNIEnv,
