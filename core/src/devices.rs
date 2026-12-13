@@ -52,15 +52,93 @@ pub struct DeviceRegistry {
     pub hub_last_seen_ms: i64,
 }
 
+/// Профиль возможностей устройства, которое сканирует QR (аудит п. 5 и 11).
+/// Неизвестные поля игнорируются для совместимости разных версий ядра.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeviceProfile {
+    #[serde(default)]
+    pub sdk_int: u32,
+    #[serde(default)]
+    pub webview_version: String,
+    #[serde(default)]
+    pub ram_mb: u32,
+    #[serde(default)]
+    pub abi: String,
+    #[serde(default)]
+    pub cameras: Vec<String>,
+    #[serde(default)]
+    pub codecs: Vec<String>,
+    #[serde(default)]
+    pub free_storage_mb: u64,
+    #[serde(default)]
+    pub timezone: String,
+}
+
+/// Персональная конфигурация узла, которую координатор возвращает после сопряжения.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SystemConfig {
+    pub epoch: u64,
+    #[serde(default)]
+    pub successor_order: Vec<String>,
+    /// Частота анализа кадров в секунду.
+    #[serde(default = "default_analysis_fps")]
+    pub analysis_fps: u8,
+    /// Использовать WebRTC H.264 (false — запасной MJPEG).
+    #[serde(default = "default_true")]
+    pub prefer_webrtc: bool,
+    /// Длительность ролика события в секундах.
+    #[serde(default = "default_clip_secs")]
+    pub clip_secs: u16,
+    #[serde(default)]
+    pub timezone: String,
+}
+
+fn default_analysis_fps() -> u8 {
+    4
+}
+fn default_true() -> bool {
+    true
+}
+fn default_clip_secs() -> u16 {
+    15
+}
+
+impl SystemConfig {
+    /// Подбирает параметры под возможности конкретного устройства и версии Android.
+    pub fn for_device(epoch: u64, successor_order: Vec<String>, profile: &DeviceProfile) -> Self {
+        let low_mem = profile.ram_mb > 0 && profile.ram_mb < 3_072;
+        let old_os = profile.sdk_int > 0 && profile.sdk_int < 26;
+        Self {
+            epoch,
+            successor_order,
+            analysis_fps: if low_mem { 2 } else { 4 },
+            prefer_webrtc: profile.codecs.iter().any(|c| c.contains("h264")) && !old_os,
+            clip_secs: if low_mem { 10 } else { 15 },
+            timezone: profile.timezone.clone(),
+        }
+    }
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    if getrandom::fill(&mut buf).is_err() {
+        // Запасной источник энтропии через ключ Ed25519 (внутри тот же OS CSPRNG).
+        let fallback = iroh::SecretKey::generate().to_bytes();
+        let n = buf.len().min(fallback.len());
+        buf[..n].copy_from_slice(&fallback[..n]);
+    }
+    let mut out = String::with_capacity(bytes * 2);
+    for b in buf {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
 impl Default for DeviceRegistry {
     fn default() -> Self {
-        let now_seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(42);
         Self {
-            system_id: format!("sys-{now_seed:x}"),
-            shared_secret: format!("sec-{:x}-{:x}", now_seed, now_seed.rotate_left(17)),
+            system_id: format!("sys-{}", random_hex(8)),
+            shared_secret: format!("sec-{}", random_hex(16)),
             local_role: DeviceRole::Hub,
             devices: Vec::new(),
             successor_order: Vec::new(),
@@ -74,7 +152,12 @@ impl Default for DeviceRegistry {
 impl DeviceRegistry {
     /// Создать одноразовый код сопряжения на 5 минут (показывается в QR или вводится вручную).
     pub fn create_pairing_offer(&mut self, now_ms: i64) -> PairingOffer {
-        let seed = now_ms as u64 ^ (self.system_id.len() as u64).wrapping_mul(0x9E3779B97F4A7C15);
+        let mut raw = [0u8; 4];
+        let seed = if getrandom::fill(&mut raw).is_ok() {
+            u32::from_le_bytes(raw) as u64
+        } else {
+            iroh::SecretKey::generate().to_bytes()[0] as u64
+        };
         let code = format!("{:06}", seed % 1_000_000);
         let offer = PairingOffer {
             code,
@@ -173,6 +256,52 @@ impl DeviceRegistry {
         true
     }
 
+    /// Обновить очередь преемников от координатора.
+    pub fn set_successor_order(&mut self, order: Vec<String>) {
+        self.successor_order = order;
+    }
+
+    /// Синхронизация конфигурации от другого узла с защитой от split-brain.
+    /// Возвращает `true`, если этот узел уступил роль координатора (`step_down`).
+    pub fn sync_from_hub(
+        &mut self,
+        from_device_id: &str,
+        epoch: u64,
+        order: Vec<String>,
+        now_ms: i64,
+    ) -> bool {
+        if !order.is_empty() {
+            self.successor_order = order;
+        }
+        if epoch > self.current_epoch {
+            self.current_epoch = epoch;
+            let was_hub = self.local_role == DeviceRole::Hub;
+            self.local_role = DeviceRole::Camera;
+            self.hub_last_seen_ms = now_ms;
+            return was_hub;
+        }
+        if epoch == self.current_epoch && self.local_role == DeviceRole::Hub {
+            // При равных эпохах главенствует узел выше в очереди преемников.
+            let remote_rank = self
+                .successor_order
+                .iter()
+                .position(|id| id == from_device_id);
+            let local_rank = self
+                .devices
+                .iter()
+                .find(|d| d.role == DeviceRole::Hub)
+                .and_then(|d| self.successor_order.iter().position(|id| id == &d.id));
+            if let (Some(r), Some(l)) = (remote_rank, local_rank) {
+                if r < l {
+                    self.local_role = DeviceRole::Camera;
+                    self.hub_last_seen_ms = now_ms;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Проверка цепного переключения: если «мозг» молчит >45 с и это устройство следующее в очереди,
     /// оно принимает управление с увеличением эпохи (защита от split-brain).
     pub fn check_hub_failover(&mut self, local_device_id: &str, now_ms: i64) -> bool {
@@ -267,5 +396,64 @@ mod tests {
         // Вернувшийся старый «мозг» с эпохой 1 отклоняется.
         assert!(!reg.note_hub_alive(1, 60_000));
         assert!(reg.note_hub_alive(2, 61_000));
+    }
+
+    #[test]
+    fn secrets_and_codes_come_from_csprng() {
+        let a = DeviceRegistry::default();
+        let b = DeviceRegistry::default();
+        assert_ne!(a.shared_secret, b.shared_secret);
+        assert_ne!(a.system_id, b.system_id);
+        assert_eq!(a.shared_secret.len(), 36); // "sec-" + 32 hex-символа (128 бит)
+        assert!(
+            a.shared_secret
+                .chars()
+                .skip(4)
+                .all(|c| c.is_ascii_hexdigit())
+        );
+
+        let mut reg = a;
+        let offer1 = reg.create_pairing_offer(1_000);
+        let offer2 = reg.create_pairing_offer(1_000);
+        assert_eq!(offer1.code.len(), 6);
+        assert_ne!(offer1.code, offer2.code);
+    }
+
+    #[test]
+    fn old_hub_steps_down_on_higher_epoch_and_config_adapts() {
+        let mut old_hub = DeviceRegistry::default();
+        let mut camera = DeviceRegistry {
+            local_role: DeviceRole::Camera,
+            current_epoch: 2,
+            ..DeviceRegistry::default()
+        };
+        camera.set_successor_order(vec!["cam-2".into(), "cam-1".into()]);
+
+        // Вернувшийся старый хаб с эпохой 1 уступает управление узлу с эпохой 2.
+        assert!(old_hub.sync_from_hub("cam-2", 2, vec!["cam-2".into(), "cam-1".into()], 50_000));
+        assert_eq!(old_hub.local_role, DeviceRole::Camera);
+        assert_eq!(old_hub.current_epoch, 2);
+
+        let weak = DeviceProfile {
+            ram_mb: 2048,
+            sdk_int: 24,
+            codecs: vec!["h264".into()],
+            timezone: "Europe/Minsk".into(),
+            ..DeviceProfile::default()
+        };
+        let cfg = SystemConfig::for_device(2, vec!["cam-2".into()], &weak);
+        assert_eq!(cfg.analysis_fps, 2);
+        assert!(!cfg.prefer_webrtc);
+        assert_eq!(cfg.clip_secs, 10);
+
+        let strong = DeviceProfile {
+            ram_mb: 8192,
+            sdk_int: 33,
+            codecs: vec!["h264".into(), "hevc".into()],
+            ..DeviceProfile::default()
+        };
+        let cfg2 = SystemConfig::for_device(2, vec![], &strong);
+        assert!(cfg2.prefer_webrtc);
+        assert_eq!(cfg2.clip_secs, 15);
     }
 }
