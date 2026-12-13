@@ -602,6 +602,29 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramAlert(
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramMessage(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+    chat_id: jlong,
+    text: JString,
+) -> jboolean {
+    let Ok(token) = env.get_string(&token) else {
+        return 0;
+    };
+    let Ok(text) = env.get_string(&text) else {
+        return 0;
+    };
+    let token: String = token.into();
+    let text: String = text.into();
+    let res = make_telegram_transport(token).call(
+        "sendMessage",
+        &serde_json::json!({"chat_id": chat_id, "text": text}),
+    );
+    if res.is_ok() { 1 } else { 0 }
+}
+
 /// Опрос `getUpdates` в фоне: первый `/start` становится владельцем, кнопки тревог применяются к ядру.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(

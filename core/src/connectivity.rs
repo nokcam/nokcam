@@ -54,6 +54,53 @@ pub fn classify_link(online: bool, free_mbps: f32, thresholds: &LinkThresholds) 
     }
 }
 
+/// Порог длительного обрыва, после которого при восстановлении уходит сводка с временем начала и конца.
+pub const OUTAGE_NOTIFY_THRESHOLD_MS: i64 = 10 * 60 * 1_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutageUpdate {
+    None,
+    Started,
+    RecoveredShort,
+    RecoveredLong { since_ms: i64, until_ms: i64 },
+}
+
+/// Отслеживает непрерывный обрыв связи: короткие моргания не спамят, длинный перебой сообщается при возврате сети.
+#[derive(Debug, Clone, Default)]
+pub struct OutageTracker {
+    pub offline_since_ms: Option<i64>,
+}
+
+impl OutageTracker {
+    pub fn on_failure(&mut self, now_ms: i64) -> OutageUpdate {
+        if self.offline_since_ms.is_none() {
+            self.offline_since_ms = Some(now_ms);
+            return OutageUpdate::Started;
+        }
+        OutageUpdate::None
+    }
+
+    pub fn on_success(&mut self, now_ms: i64) -> OutageUpdate {
+        let Some(since) = self.offline_since_ms.take() else {
+            return OutageUpdate::None;
+        };
+        if now_ms.saturating_sub(since) >= OUTAGE_NOTIFY_THRESHOLD_MS {
+            OutageUpdate::RecoveredLong {
+                since_ms: since,
+                until_ms: now_ms,
+            }
+        } else {
+            OutageUpdate::RecoveredShort
+        }
+    }
+
+    /// Форматирует время «ЧЧ:ММ» по смещению часового пояса устройства (минуты от UTC).
+    pub fn format_hm(ms: i64, tz_offset_min: i32) -> String {
+        let total = (ms.div_euclid(60_000) + i64::from(tz_offset_min)).rem_euclid(24 * 60);
+        format!("{:02}:{:02}", total / 60, total % 60)
+    }
+}
+
 /// Наблюдение за скоростью в конкретный час суток.
 #[derive(Debug, Clone, Copy)]
 pub struct SpeedSample {
@@ -121,5 +168,26 @@ mod tests {
             }
         }
         assert_eq!(detect_slow_hours(&samples), vec![20, 21, 22]);
+    }
+
+    #[test]
+    fn outage_summary_only_after_ten_minutes_and_formats_local_time() {
+        let mut tr = OutageTracker::default();
+        assert_eq!(tr.on_success(1_000), OutageUpdate::None);
+        assert_eq!(tr.on_failure(1_000), OutageUpdate::Started);
+        assert_eq!(tr.on_failure(60_000), OutageUpdate::None);
+        assert_eq!(tr.on_success(5 * 60_000), OutageUpdate::RecoveredShort);
+        assert_eq!(tr.on_failure(10 * 60_000), OutageUpdate::Started);
+        let res = tr.on_success(27 * 60_000);
+        assert_eq!(
+            res,
+            OutageUpdate::RecoveredLong {
+                since_ms: 10 * 60_000,
+                until_ms: 27 * 60_000
+            }
+        );
+        // 10 минут от полуночи UTC при поясе UTC+3 — это 03:10.
+        assert_eq!(OutageTracker::format_hm(10 * 60_000, 180), "03:10");
+        assert_eq!(OutageTracker::format_hm(27 * 60_000, 180), "03:27");
     }
 }

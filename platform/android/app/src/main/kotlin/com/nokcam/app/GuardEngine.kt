@@ -99,7 +99,7 @@ object GuardEngine {
             pv,
             onMotionSnapshot = { alertId, file ->
                 NativeBridge.markSnapshot(alertId, file.absolutePath)
-                synchronized(this) { pendingTelegramAlert = alertId to file }
+                queueUnsentAlert(app, alertId, file.absolutePath)
             },
             onPreviewFrame = { base64, motion ->
                 mainHandler.post {
@@ -230,24 +230,20 @@ object GuardEngine {
         ioExecutor.execute {
             try {
                 ensureTelegramIp()
-                val pending = synchronized(this) {
-                    val p = pendingTelegramAlert
-                    pendingTelegramAlert = null
-                    p
-                }
-                if (pending != null && ownerId != 0L) {
-                    val (alertId, file) = pending
-                    val state = org.json.JSONObject(NativeBridge.homeStateJson())
-                    val place = state.optString("place_name", "Камера")
-                    val caption = "🚨 Движение · $place"
-                    val sent = NativeBridge.sendTelegramAlert(token, ownerId, alertId, caption, file.absolutePath)
-                    if (!sent) {
-                        synchronized(this) { pendingTelegramAlert = pending }
+                if (ownerId != 0L) {
+                    val pending = peekUnsentAlert(ctx)
+                    if (pending != null) {
+                        val state = org.json.JSONObject(NativeBridge.homeStateJson())
+                        val place = state.optString("place_name", "Камера")
+                        val caption = "🚨 Движение · $place"
+                        val sent = NativeBridge.sendTelegramAlert(token, ownerId, pending.first, caption, pending.second)
+                        if (sent) removeUnsentAlert(ctx, pending.first) else noteOutageStart(ctx)
                     }
                 }
 
                 val response = org.json.JSONObject(NativeBridge.pollTelegram(token, ownerId, offset))
                 if (!response.optBoolean("ok")) {
+                    noteOutageStart(ctx)
                     Log.w("nokcam", "Опрос Telegram не удался: ${response.optString("error", "неизвестная ошибка")}")
                 }
                 if (response.optBoolean("ok")) {
@@ -257,6 +253,7 @@ object GuardEngine {
                         .putLong("owner_chat_id", newOwner)
                         .putLong("update_offset", nextOffset)
                         .apply()
+                    if (newOwner != 0L) notifyOutageRecovered(ctx, token, newOwner)
                     val actions = response.optJSONArray("actions")
                     if (actions != null) {
                         for (i in 0 until actions.length()) {
@@ -271,6 +268,66 @@ object GuardEngine {
                 Log.w("nokcam", "Сбой фонового опроса Telegram", e)
             }
         }
+    }
+
+    /** Неотправленные при обрыве тревоги хранятся на диске: свежие первыми, до 20 штук. */
+    @Synchronized
+    private fun queueUnsentAlert(ctx: Context, alertId: String, path: String) {
+        val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
+        val arr = org.json.JSONArray(prefs.getString("unsent_alerts", "[]"))
+        for (i in arr.length() - 1 downTo 0) {
+            if (arr.optJSONObject(i)?.optString("id") == alertId) arr.remove(i)
+        }
+        arr.put(0, org.json.JSONObject().put("id", alertId).put("path", path))
+        while (arr.length() > 20) arr.remove(arr.length() - 1)
+        prefs.edit().putString("unsent_alerts", arr.toString()).apply()
+    }
+
+    private fun readUnsentAlerts(ctx: Context): MutableList<Pair<String, String>> {
+        val raw = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getString("unsent_alerts", "[]")
+        val arr = org.json.JSONArray(raw)
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id")
+            val path = o.optString("path")
+            if (id.isNotEmpty() && path.isNotEmpty() && java.io.File(path).exists()) id to path else null
+        }.toMutableList()
+    }
+
+    @Synchronized
+    private fun peekUnsentAlert(ctx: Context): Pair<String, String>? = readUnsentAlerts(ctx).firstOrNull()
+
+    @Synchronized
+    private fun removeUnsentAlert(ctx: Context, alertId: String) {
+        val list = readUnsentAlerts(ctx).filterNot { it.first == alertId }
+        val arr = org.json.JSONArray()
+        list.forEach { (id, path) -> arr.put(org.json.JSONObject().put("id", id).put("path", path)) }
+        ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).edit().putString("unsent_alerts", arr.toString()).apply()
+    }
+
+    private fun noteOutageStart(ctx: Context) {
+        val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
+        if (prefs.getLong("outage_since_ms", 0L) == 0L) {
+            prefs.edit().putLong("outage_since_ms", System.currentTimeMillis()).apply()
+            Log.i("nokcam", "Начало периода без связи с Telegram")
+        }
+    }
+
+    private fun notifyOutageRecovered(ctx: Context, token: String, ownerId: Long) {
+        val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
+        val since = prefs.getLong("outage_since_ms", 0L)
+        if (since == 0L) return
+        val now = System.currentTimeMillis()
+        val durationMin = ((now - since) / 60_000L).toInt()
+        prefs.edit().putLong("outage_since_ms", 0L).apply()
+        if (durationMin < 10) return
+        val pendingCount = readUnsentAlerts(ctx).size
+        val tz = java.util.TimeZone.getDefault().rawOffset / 60_000
+        val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+        val text = "📡 Связь восстановлена. Не было связи с ${fmt.format(java.util.Date(since))} до ${fmt.format(java.util.Date(now))} ($durationMin мин)." +
+            if (pendingCount > 0) " Досылаю сохранённые тревоги: $pendingCount." else " Записи сохранены на устройстве."
+        Log.i("nokcam", "Связь восстановлена после $durationMin мин (часовой пояс смещение $tz мин)")
+        NativeBridge.sendTelegramMessage(token, ownerId, text)
     }
 
     private class ServiceLifecycleOwner : LifecycleOwner {
