@@ -33,11 +33,24 @@ pub struct PairingOffer {
     pub expires_at_ms: i64,
 }
 
+/// Параметры входящего запроса сопряжения от камеры.
+#[derive(Debug, Clone)]
+pub struct PairingRequest<'a> {
+    pub code: &'a str,
+    pub device_name: &'a str,
+    pub public_key: &'a str,
+    pub address: Option<String>,
+    pub p2p_addr: Option<String>,
+    pub profile: Option<DeviceProfile>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemTicket {
     pub system_id: String,
     pub shared_secret: String,
     pub epoch: u64,
+    #[serde(default)]
+    pub config: Option<SystemConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,7 +88,7 @@ pub struct DeviceProfile {
 }
 
 /// Персональная конфигурация узла, которую координатор возвращает после сопряжения.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemConfig {
     pub epoch: u64,
     #[serde(default)]
@@ -170,33 +183,29 @@ impl DeviceRegistry {
     /// Принять камеру по одноразовому коду. Возвращает билет системы для зашифрованного канала.
     pub fn accept_pairing(
         &mut self,
-        code: &str,
-        device_name: &str,
-        public_key: &str,
-        address: Option<String>,
-        p2p_addr: Option<String>,
+        req: PairingRequest<'_>,
         now_ms: i64,
     ) -> Result<(PeerDevice, SystemTicket), String> {
         let valid = self
             .pairing
             .as_ref()
-            .map(|o| o.code == code.trim() && o.expires_at_ms > now_ms)
+            .map(|o| o.code == req.code.trim() && o.expires_at_ms > now_ms)
             .unwrap_or(false);
         if !valid {
             return Err("Код сопряжения неверен или истёк".to_string());
         }
         self.pairing = None; // код сгорает после первого использования
         let peer = PeerDevice {
-            id: format!("cam-{:x}", now_ms as u64),
-            name: if device_name.trim().is_empty() {
+            id: format!("cam-{}", random_hex(4)),
+            name: if req.device_name.trim().is_empty() {
                 "Новая камера".to_string()
             } else {
-                device_name.trim().to_string()
+                req.device_name.trim().to_string()
             },
             role: DeviceRole::Camera,
-            address,
-            public_key: public_key.to_string(),
-            p2p_addr: p2p_addr.filter(|s| !s.trim().is_empty()),
+            address: req.address,
+            public_key: req.public_key.to_string(),
+            p2p_addr: req.p2p_addr.filter(|s| !s.trim().is_empty()),
             last_seen_ms: now_ms,
             online: true,
             epoch: self.current_epoch,
@@ -206,12 +215,16 @@ impl DeviceRegistry {
         if !self.successor_order.contains(&peer.id) {
             self.successor_order.push(peer.id.clone());
         }
+        let config = req.profile.map(|p| {
+            SystemConfig::for_device(self.current_epoch, self.successor_order.clone(), &p)
+        });
         Ok((
             peer,
             SystemTicket {
                 system_id: self.system_id.clone(),
                 shared_secret: self.shared_secret.clone(),
                 epoch: self.current_epoch,
+                config,
             },
         ))
     }
@@ -331,40 +344,47 @@ impl DeviceRegistry {
 mod tests {
     use super::*;
 
+    fn req<'a>(code: &'a str, name: &'a str, key: &'a str) -> PairingRequest<'a> {
+        PairingRequest {
+            code,
+            device_name: name,
+            public_key: key,
+            address: None,
+            p2p_addr: None,
+            profile: None,
+        }
+    }
+
     #[test]
     fn pairing_code_is_single_use_and_expires() {
         let mut reg = DeviceRegistry::default();
         let offer = reg.create_pairing_offer(10_000);
         assert!(
-            reg.accept_pairing("000000", "Чужой", "pk", None, None, 10_100)
+            reg.accept_pairing(req("000000", "Чужой", "pk"), 10_100)
                 .is_err()
         );
-        let (peer, ticket) = reg
-            .accept_pairing(
-                &offer.code,
-                "Гараж",
-                "pk-garage",
-                Some("192.168.1.5".into()),
-                Some("{\"id\":\"pk-garage\"}".into()),
-                10_200,
-            )
-            .unwrap();
+        let mut garage = req(&offer.code, "Гараж", "pk-garage");
+        garage.address = Some("192.168.1.5".into());
+        garage.p2p_addr = Some("{\"id\":\"pk-garage\"}".into());
+        garage.profile = Some(DeviceProfile {
+            ram_mb: 2048,
+            sdk_int: 24,
+            ..DeviceProfile::default()
+        });
+        let (peer, ticket) = reg.accept_pairing(garage, 10_200).unwrap();
         assert_eq!(peer.name, "Гараж");
         assert_eq!(peer.p2p_addr.as_deref(), Some("{\"id\":\"pk-garage\"}"));
         assert_eq!(ticket.system_id, reg.system_id);
+        assert!(ticket.config.is_some());
         assert!(
-            reg.accept_pairing(&offer.code, "Повтор", "pk2", None, None, 10_300)
+            reg.accept_pairing(req(&offer.code, "Повтор", "pk2"), 10_300)
                 .is_err()
         );
 
         let offer2 = reg.create_pairing_offer(20_000);
         assert!(
             reg.accept_pairing(
-                &offer2.code,
-                "Поздний",
-                "pk3",
-                None,
-                None,
+                req(&offer2.code, "Поздний", "pk3"),
                 20_000 + PAIRING_TTL_MS + 1
             )
             .is_err()
@@ -376,7 +396,7 @@ mod tests {
         let mut reg = DeviceRegistry::default();
         let offer = reg.create_pairing_offer(1_000);
         let (peer, _) = reg
-            .accept_pairing(&offer.code, "Крыльцо", "pk", None, None, 1_100)
+            .accept_pairing(req(&offer.code, "Крыльцо", "pk"), 1_100)
             .unwrap();
         reg.successor_order.push(peer.id.clone());
         assert!(reg.remove_device(&peer.id));

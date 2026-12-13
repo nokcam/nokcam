@@ -94,7 +94,7 @@ object NativeBridge {
     external fun stopP2p()
 
     @JvmStatic
-    external fun acceptPairing(code: String, name: String, publicKey: String, address: String, p2pAddr: String): String
+    external fun acceptPairing(code: String, name: String, publicKey: String, address: String, p2pAddr: String, profileJson: String): String
 
     @JvmStatic
     external fun ingestPeerEvent(deviceId: String, kind: String, thumbPath: String): Boolean

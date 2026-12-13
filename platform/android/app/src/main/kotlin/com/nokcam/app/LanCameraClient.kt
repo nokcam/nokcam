@@ -37,6 +37,7 @@ object LanCameraClient {
             .put("name", deviceName)
             .put("public_key", ownKey)
             .put("p2p_addr", P2pTransport.peerAddrJson() ?: "")
+            .put("profile", DeviceCapabilities.collect(ctx).toString())
 
         var res = if (hubIp.isNotBlank()) {
             postJson("http://$hubIp:${LanHubServer.PORT}/pair", body, null, timeoutMs = 1_800)
@@ -63,6 +64,12 @@ object LanCameraClient {
                     .putLong("hub_last_seen_ms", System.currentTimeMillis())
                 if (!p2pAddrJson.isNullOrBlank()) {
                     editor.putString("hub_p2p", p2pAddrJson)
+                }
+                ticket.optJSONObject("config")?.let { cfg ->
+                    editor.putInt("analysis_fps", cfg.optInt("analysis_fps", 4))
+                        .putBoolean("prefer_webrtc", cfg.optBoolean("prefer_webrtc", true))
+                        .putInt("clip_secs", cfg.optInt("clip_secs", 15))
+                        .putString("object_timezone", cfg.optString("timezone", ""))
                 }
                 editor.apply()
             }

@@ -1137,6 +1137,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_acceptPairing(
     public_key: JString,
     address: JString,
     p2p_addr: JString,
+    profile_json: JString,
 ) -> jstring {
     let Some(cell) = runtime().get() else {
         return std::ptr::null_mut();
@@ -1153,17 +1154,25 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_acceptPairing(
     ) else {
         return std::ptr::null_mut();
     };
+    let profile_raw: String = env
+        .get_string(&profile_json)
+        .map(Into::into)
+        .unwrap_or_default();
+    let profile = serde_json::from_str::<crate::devices::DeviceProfile>(&profile_raw).ok();
     let addr: String = a.into();
     let p2p: String = pa.into();
     let code_str: String = c.into();
     let name_str: String = n.into();
     let key_str: String = k.into();
     let res = rt.devices.accept_pairing(
-        &code_str,
-        &name_str,
-        &key_str,
-        if addr.is_empty() { None } else { Some(addr) },
-        if p2p.is_empty() { None } else { Some(p2p) },
+        crate::devices::PairingRequest {
+            code: &code_str,
+            device_name: &name_str,
+            public_key: &key_str,
+            address: if addr.is_empty() { None } else { Some(addr) },
+            p2p_addr: if p2p.is_empty() { None } else { Some(p2p) },
+            profile,
+        },
         now_ms(),
     );
     match res {

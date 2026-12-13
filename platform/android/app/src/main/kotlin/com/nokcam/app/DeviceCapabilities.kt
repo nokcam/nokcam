@@ -1,0 +1,50 @@
+package com.nokcam.app
+
+import android.app.ActivityManager
+import android.content.Context
+import android.media.MediaCodecList
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.webkit.WebView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.TimeZone
+
+/** Сбор аппаратного профиля устройства для адаптивного конфига от координатора (ТЗ, 4.2 и 4.5). */
+object DeviceCapabilities {
+    fun collect(ctx: Context): JSONObject {
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        val stat = StatFs(Environment.getDataDirectory().path)
+        val freeMb = (stat.availableBlocksLong * stat.blockSizeLong) / (1024 * 1024)
+        val codecs = JSONArray()
+        try {
+            for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
+                if (!info.isEncoder) continue
+                for (type in info.supportedTypes) {
+                    if (type.startsWith("video/")) codecs.put(type.substringAfter("/"))
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("nokcam", "Не удалось перечислить медиакодеки", e)
+        }
+        val webviewVersion = try {
+            WebView.getCurrentWebViewPackage()?.versionName ?: ""
+        } catch (e: Exception) {
+            ""
+        }
+        return JSONObject()
+            .put("manufacturer", Build.MANUFACTURER)
+            .put("model", Build.MODEL)
+            .put("device", Build.DEVICE)
+            .put("sdk_int", Build.VERSION.SDK_INT)
+            .put("webview_version", webviewVersion)
+            .put("ram_mb", (memInfo.totalMem / (1024 * 1024)).toInt())
+            .put("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "")
+            .put("cameras", JSONArray(GuardEngine.listCameras().map { it.id }))
+            .put("codecs", codecs)
+            .put("free_storage_mb", freeMb)
+            .put("timezone", TimeZone.getDefault().id)
+    }
+}
