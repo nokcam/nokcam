@@ -186,6 +186,7 @@ impl P2pNode {
             let (ep, port) = runtime.block_on(async {
                 let ep = builder
                     .secret_key(key)
+                    .alpns(vec![ALPN.to_vec()])
                     .bind()
                     .await
                     .map_err(|e| format!("Не удалось запустить P2P-клиент: {e}"))?;
@@ -197,7 +198,16 @@ impl P2pNode {
                     .map_err(|e| format!("Ошибка локального адреса: {e}"))?
                     .port();
                 let err_slot = Arc::clone(&last_error);
-                tokio::spawn(run_client_loop(listener, ep.clone(), hub_addr, err_slot));
+                tokio::spawn(run_client_loop(
+                    listener,
+                    ep.clone(),
+                    hub_addr,
+                    err_slot.clone(),
+                ));
+                // Камера также принимает входящий туннель от своего «мозга» (живой просмотр и команды).
+                if local_tcp_port > 0 {
+                    tokio::spawn(run_hub_loop(ep.clone(), local_tcp_port, allow, err_slot));
+                }
                 Ok::<_, String>((ep, port))
             })?;
             (P2pMode::Client, ep, port)

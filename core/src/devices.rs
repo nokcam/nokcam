@@ -20,6 +20,8 @@ pub struct PeerDevice {
     pub role: DeviceRole,
     pub address: Option<String>,
     pub public_key: String,
+    #[serde(default)]
+    pub p2p_addr: Option<String>,
     pub last_seen_ms: i64,
     pub online: bool,
     pub epoch: u64,
@@ -89,6 +91,7 @@ impl DeviceRegistry {
         device_name: &str,
         public_key: &str,
         address: Option<String>,
+        p2p_addr: Option<String>,
         now_ms: i64,
     ) -> Result<(PeerDevice, SystemTicket), String> {
         let valid = self
@@ -110,6 +113,7 @@ impl DeviceRegistry {
             role: DeviceRole::Camera,
             address,
             public_key: public_key.to_string(),
+            p2p_addr: p2p_addr.filter(|s| !s.trim().is_empty()),
             last_seen_ms: now_ms,
             online: true,
             epoch: self.current_epoch,
@@ -137,6 +141,14 @@ impl DeviceRegistry {
         if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
             d.online = false;
         }
+    }
+
+    /// Удалить камеру из системы (отвязка с головного устройства).
+    pub fn remove_device(&mut self, device_id: &str) -> bool {
+        let before = self.devices.len();
+        self.devices.retain(|d| d.id != device_id);
+        self.successor_order.retain(|id| id != device_id);
+        self.devices.len() != before
     }
 
     /// Открыто ли окно сопряжения (одноразовый код ещё не использован и не истёк).
@@ -192,7 +204,7 @@ mod tests {
         let mut reg = DeviceRegistry::default();
         let offer = reg.create_pairing_offer(10_000);
         assert!(
-            reg.accept_pairing("000000", "Чужой", "pk", None, 10_100)
+            reg.accept_pairing("000000", "Чужой", "pk", None, None, 10_100)
                 .is_err()
         );
         let (peer, ticket) = reg
@@ -201,13 +213,15 @@ mod tests {
                 "Гараж",
                 "pk-garage",
                 Some("192.168.1.5".into()),
+                Some("{\"id\":\"pk-garage\"}".into()),
                 10_200,
             )
             .unwrap();
         assert_eq!(peer.name, "Гараж");
+        assert_eq!(peer.p2p_addr.as_deref(), Some("{\"id\":\"pk-garage\"}"));
         assert_eq!(ticket.system_id, reg.system_id);
         assert!(
-            reg.accept_pairing(&offer.code, "Повтор", "pk2", None, 10_300)
+            reg.accept_pairing(&offer.code, "Повтор", "pk2", None, None, 10_300)
                 .is_err()
         );
 
@@ -218,10 +232,25 @@ mod tests {
                 "Поздний",
                 "pk3",
                 None,
+                None,
                 20_000 + PAIRING_TTL_MS + 1
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn remove_device_unpairs_camera_and_successor() {
+        let mut reg = DeviceRegistry::default();
+        let offer = reg.create_pairing_offer(1_000);
+        let (peer, _) = reg
+            .accept_pairing(&offer.code, "Крыльцо", "pk", None, None, 1_100)
+            .unwrap();
+        reg.successor_order.push(peer.id.clone());
+        assert!(reg.remove_device(&peer.id));
+        assert!(reg.devices.is_empty());
+        assert!(reg.successor_order.is_empty());
+        assert!(!reg.remove_device(&peer.id));
     }
 
     #[test]

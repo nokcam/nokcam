@@ -101,6 +101,7 @@ object LanHubServer {
                                 json.optString("name"),
                                 json.optString("public_key"),
                                 remoteAddr,
+                                json.optString("p2p_addr", ""),
                             )
                         )
                         if (result.optBoolean("ok")) {
@@ -129,6 +130,105 @@ object LanHubServer {
                         }
                         NativeBridge.ingestPeerEvent(deviceId, kind, thumbPath)
                         respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                    }
+                    method == "POST" && path.startsWith("/remote/") -> {
+                        if (sharedSecret.isEmpty() || token != sharedSecret) {
+                            respond(s.getOutputStream(), 401, JSONObject().put("ok", false).put("error", "unauthorized"))
+                            return
+                        }
+                        when (path) {
+                            "/remote/guard" -> {
+                                val armed = JSONObject(body).optBoolean("armed", false)
+                                if (armed) {
+                                    NativeBridge.armNow()
+                                    GuardEngine.startCamera()
+                                } else {
+                                    NativeBridge.disarm()
+                                }
+                                respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("armed", armed))
+                            }
+                            "/remote/live" -> {
+                                val res = JSONObject(NativeBridge.startLiveSession("hub"))
+                                if (res.optBoolean("ok")) {
+                                    GuardEngine.startCamera()
+                                    GuardEngine.onLiveSessionChanged(true)
+                                    res.put("port", PORT)
+                                }
+                                respond(s.getOutputStream(), 200, res)
+                            }
+                            "/remote/snapshot" -> {
+                                val file = File(ctx.filesDir, "events/snapshots/remote_${System.currentTimeMillis()}.jpg")
+                                GuardEngine.startCamera()
+                                GuardEngine.takeManualSnapshot { saved ->
+                                    LanCameraClient.sendEvent(ctx, "snapshot", saved)
+                                }
+                                respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                            }
+                            else -> respond(s.getOutputStream(), 404, JSONObject().put("ok", false))
+                        }
+                    }
+                    method == "POST" && path == "/hub/camera/live" -> {
+                        val id = JSONObject(body).optString("device_id")
+                        val device = findDevice(id)
+                        if (device == null) {
+                            respond(s.getOutputStream(), 404, JSONObject().put("ok", false).put("error", "Камера не найдена"))
+                        } else {
+                            val res = LanCameraClient.callCamera(device, "/remote/live", JSONObject(), sharedSecret)
+                            if (res.optBoolean("ok")) {
+                                res.put("proxy_url", "http://127.0.0.1:$PORT/hub/proxy/$id/${res.optString("token")}")
+                            }
+                            respond(s.getOutputStream(), 200, res)
+                        }
+                    }
+                    method == "POST" && path == "/hub/camera/snapshot" -> {
+                        val id = JSONObject(body).optString("device_id")
+                        val device = findDevice(id)
+                        val res = if (device != null) {
+                            LanCameraClient.callCamera(device, "/remote/snapshot", JSONObject(), sharedSecret)
+                        } else JSONObject().put("ok", false).put("error", "Камера не найдена")
+                        respond(s.getOutputStream(), 200, res)
+                    }
+                    method == "POST" && path == "/hub/camera/guard" -> {
+                        val armed = JSONObject(body).optBoolean("armed", false)
+                        val state = JSONObject(NativeBridge.homeStateJson())
+                        val devices = state.optJSONArray("devices") ?: org.json.JSONArray()
+                        var okCount = 0
+                        for (i in 0 until devices.length()) {
+                            val d = devices.getJSONObject(i)
+                            val r = LanCameraClient.callCamera(d, "/remote/guard", JSONObject().put("armed", armed), sharedSecret)
+                            if (r.optBoolean("ok")) okCount++
+                        }
+                        if (armed) {
+                            // Сначала ставим на охрану удалённые комнаты, а локальную — после выхода владельца.
+                            val delaySec = JSONObject(body).optInt("local_delay_secs", 0)
+                            if (delaySec > 0) {
+                                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                    NativeBridge.armNow()
+                                    GuardEngine.startCamera()
+                                }, delaySec * 1000L)
+                            } else {
+                                NativeBridge.armNow()
+                                GuardEngine.startCamera()
+                            }
+                        } else {
+                            NativeBridge.disarm()
+                        }
+                        respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("armed_count", okCount).put("total", devices.length()))
+                    }
+                    method == "POST" && path == "/hub/camera/remove" -> {
+                        val id = JSONObject(body).optString("device_id")
+                        val removed = NativeBridge.removeDevice(id)
+                        P2pTransport.stopPeerTunnel(id)
+                        respond(s.getOutputStream(), 200, JSONObject().put("ok", removed))
+                    }
+                    method == "GET" && path.startsWith("/hub/proxy/") -> {
+                        val seg = path.removePrefix("/hub/proxy/").split("/")
+                        val device = if (seg.size >= 2) findDevice(seg[0]) else null
+                        if (device == null) {
+                            respond(s.getOutputStream(), 404, JSONObject().put("ok", false))
+                        } else {
+                            proxyCameraStream(s, device, seg[1])
+                        }
                     }
                     method == "GET" && path == "/preview" -> {
                         val html = """
@@ -278,7 +378,64 @@ object LanHubServer {
         out.flush()
     }
 
-    fun findLocalIpv4(): String {
+    private fun findDevice(deviceId: String): JSONObject? {
+        val devices = JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return null
+        for (i in 0 until devices.length()) {
+            val d = devices.getJSONObject(i)
+            if (d.optString("id") == deviceId) return d
+        }
+        return null
+    }
+
+    /** Проксирует MJPEG-поток с подключённой камеры на головное устройство по LAN или P2P. */
+    private fun proxyCameraStream(socket: Socket, device: JSONObject, token: String) {
+        val path = "/live/$token/stream"
+        val urls = mutableListOf<String>()
+        val ip = device.optString("address", "")
+        if (ip.isNotBlank()) urls.add("http://$ip:$PORT$path")
+        val p2p = device.optString("p2p_addr", "")
+        if (p2p.isNotBlank()) {
+            val port = P2pTransport.ensurePeerTunnel(device.optString("id"), p2p)
+            if (port > 0) urls.add("http://127.0.0.1:$port$path")
+        }
+        var conn: java.net.HttpURLConnection? = null
+        for (url in urls) {
+            try {
+                val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 3_000
+                c.readTimeout = 65_000
+                if (c.responseCode == 200) { conn = c; break }
+                c.disconnect()
+            } catch (e: Exception) {
+                Log.w("nokcam", "Источник потока $url недоступен: ${e.message}")
+            }
+        }
+        try {
+            val input = conn?.inputStream ?: throw java.io.IOException("Камера не отдала поток")
+            val out = socket.getOutputStream()
+            out.write(
+                ("HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=nokcamframe\r\n" +
+                    "Cache-Control: no-cache, no-store\r\nCross-Origin-Resource-Policy: cross-origin\r\n" +
+                    "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+            )
+            input.use { inp ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    out.flush()
+                }
+            }
+        } catch (e: Exception) {
+            Log.i("nokcam", "Прокси потока камеры завершён: ${e.message}")
+        } finally {
+            conn?.disconnect()
+            try { socket.close() } catch (_: java.io.IOException) {}
+        }
+    }
+
+    private fun findLocalIpv4(): String {
         return try {
             NetworkInterface.getNetworkInterfaces().toList()
                 .flatMap { it.inetAddresses.toList() }

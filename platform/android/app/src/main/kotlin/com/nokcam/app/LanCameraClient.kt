@@ -36,6 +36,7 @@ object LanCameraClient {
             .put("code", code)
             .put("name", deviceName)
             .put("public_key", ownKey)
+            .put("p2p_addr", P2pTransport.peerAddrJson() ?: "")
 
         var res = if (hubIp.isNotBlank()) {
             postJson("http://$hubIp:${LanHubServer.PORT}/pair", body, null, timeoutMs = 1_800)
@@ -73,6 +74,28 @@ object LanCameraClient {
     fun isPaired(ctx: Context): Boolean =
         ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             .getString("hub_ip", null) != null
+
+    fun unpair(ctx: Context) {
+        ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    /** Вызов на подключённой камере с головного устройства: LAN напрямую или через P2P-туннель. */
+    fun callCamera(device: JSONObject, path: String, body: JSONObject, secret: String): JSONObject {
+        val id = device.optString("id")
+        val ip = device.optString("address", "").takeIf { it.isNotBlank() }
+        if (ip != null) {
+            val res = postJson("http://$ip:${LanHubServer.PORT}$path", body, secret, timeoutMs = 2_000)
+            if (res.optBoolean("ok")) return res
+        }
+        val p2p = device.optString("p2p_addr", "")
+        if (p2p.isNotBlank()) {
+            val port = P2pTransport.ensurePeerTunnel(id, p2p)
+            if (port > 0) {
+                return postJson("http://127.0.0.1:$port$path", body, secret, timeoutMs = 12_000)
+            }
+        }
+        return JSONObject().put("ok", false).put("error", "Камера недоступна по сети")
+    }
 
     fun sendEvent(ctx: Context, kind: String, thumbFile: File?) {
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)

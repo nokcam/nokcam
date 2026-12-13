@@ -792,6 +792,33 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun hubCameraRequest(action: String, deviceId: String, armed: Boolean, delaySecs: Int): String {
+            return try {
+                val body = org.json.JSONObject()
+                    .put("device_id", deviceId)
+                    .put("armed", armed)
+                    .put("local_delay_secs", delaySecs)
+                val conn = java.net.URL("http://127.0.0.1:${LanHubServer.PORT}/hub/camera/$action")
+                    .openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 3_000
+                conn.readTimeout = 20_000
+                conn.doOutput = true
+                val bytes = body.toString().toByteArray(Charsets.UTF_8)
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.outputStream.use { it.write(bytes) }
+                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+                val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                conn.disconnect()
+                text
+            } catch (e: Exception) {
+                android.util.Log.w("nokcam", "Ошибка команды камерам ($action)", e)
+                org.json.JSONObject().put("ok", false).put("error", e.message ?: "network").toString()
+            }
+        }
+
+        @JavascriptInterface
         fun getPeerThumb(deviceId: String): String {
             return try {
                 val file = java.io.File(cacheDir, "peer_${deviceId.hashCode()}.jpg")
