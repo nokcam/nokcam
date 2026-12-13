@@ -93,14 +93,14 @@ object LanCameraClient {
         val id = device.optString("id")
         val ip = device.optString("address", "").takeIf { it.isNotBlank() }
         if (ip != null) {
-            val res = postJson("http://$ip:${LanHubServer.PORT}$path", body, secret, timeoutMs = 2_000)
+            val res = postJson("http://$ip:${LanHubServer.PORT}$path", body, secret, timeoutMs = if (path == "/remote/webrtc") 20_000 else 2_000)
             if (res.optBoolean("ok")) return res
         }
         val p2p = device.optString("p2p_addr", "")
         if (p2p.isNotBlank()) {
             val port = P2pTransport.ensurePeerTunnel(id, p2p)
             if (port > 0) {
-                return postJson("http://127.0.0.1:$port$path", body, secret, timeoutMs = 12_000)
+                return postJson("http://127.0.0.1:$port$path", body, secret, timeoutMs = if (path == "/remote/webrtc") 20_000 else 12_000)
             }
         }
         return JSONObject().put("ok", false).put("error", "Камера недоступна по сети")

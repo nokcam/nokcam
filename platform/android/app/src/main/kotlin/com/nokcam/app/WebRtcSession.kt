@@ -88,8 +88,12 @@ object WebRtcSession {
     /** Камера: принять SDP offer от зрителя и вернуть answer с собранными ICE-кандидатами. */
     @Synchronized
     fun handleOffer(ctx: Context, offerSdp: String): String {
+        val startedAt = System.currentTimeMillis()
         return try {
             stopOutgoing()
+            if (offerSdp.isBlank()) {
+                return JSONObject().put("ok", false).put("error", "Пустой SDP offer").toString()
+            }
             val f = ensureFactory(ctx)
             val gate = CountDownLatch(1)
             val pc = f.createPeerConnection(iceServers, IceGate(gate))
@@ -129,6 +133,7 @@ object WebRtcSession {
                 JSONObject().put("ok", false).put("error", "Пустой SDP answer").toString()
             } else {
                 lastError = ""
+                Log.i(TAG, "WebRTC answer готов за ${System.currentTimeMillis() - startedAt} мс, offer=${offerSdp.length} answer=${local.length}")
                 JSONObject().put("ok", true).put("type", "answer").put("sdp", local).toString()
             }
         } catch (e: Exception) {
