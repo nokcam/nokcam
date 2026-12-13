@@ -40,6 +40,8 @@ object GuardEngine {
     private var cameraRunning = false
     @Volatile private var cachedTgIp: String? = null
     @Volatile private var cachedTgIpAt = 0L
+    @Volatile private var lastTgOkAt = 0L
+    @Volatile private var lastTgError: String? = null
 
     /** Резолвим api.telegram.org штатным API Android: системный getaddrinfo из Rust сбоит после переподключения Wi-Fi. */
     private fun ensureTelegramIp() {
@@ -214,6 +216,12 @@ object GuardEngine {
             // Автовозобновление камеры после перезагрузки или перезапуска процесса без открытия окна.
             if (guardMode != "off" && !cameraRunning && hasCameraPermission()) {
                 mainHandler.post { startCamera() }
+            } else if (guardMode == "off" && cameraRunning && webView == null) {
+                // Снятая охрана без открытого окна не должна держать камеру и службу в фоне.
+                mainHandler.post {
+                    stopCamera()
+                    appContext?.let { GuardService.stop(it) }
+                }
             }
             val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
                 ctx, android.Manifest.permission.RECORD_AUDIO,
@@ -224,9 +232,13 @@ object GuardEngine {
             Log.w("nokcam", "Ошибка синхронизации состояния ядра", e)
         }
 
-        val token = SecretStore(ctx).getToken() ?: return
+        val token = SecretStore(ctx).getToken()
         val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
         val ownerId = prefs.getLong("owner_chat_id", 0L)
+        if (token == null) {
+            NativeBridge.setConnectionState(false, readUnsentAlerts(ctx).size)
+            return
+        }
         val offset = prefs.getLong("update_offset", 0L)
 
         ioExecutor.execute {
@@ -246,8 +258,13 @@ object GuardEngine {
                 val response = org.json.JSONObject(NativeBridge.pollTelegram(token, ownerId, offset))
                 if (!response.optBoolean("ok")) {
                     noteOutageStart(ctx)
-                    Log.w("nokcam", "Опрос Telegram не удался: ${response.optString("error", "неизвестная ошибка")}")
+                    lastTgError = response.optString("error", "неизвестная ошибка")
+                    Log.w("nokcam", "Опрос Telegram не удался: $lastTgError")
+                } else {
+                    lastTgOkAt = System.currentTimeMillis()
+                    lastTgError = null
                 }
+                NativeBridge.setConnectionState(lastTgError == null, readUnsentAlerts(ctx).size)
                 if (response.optBoolean("ok")) {
                     val newOwner = response.optLong("owner_chat_id", ownerId)
                     val nextOffset = response.optLong("next_offset", offset)

@@ -24,7 +24,7 @@
       test_wait: "Движение пока не поймано. Можно проверить позже или просто пройти перед камерой.",
       test_ok: "Движение распознано", test_next: "Всё видно, далее",
       ready_title: "Готово к охране", arm_60: "Включить охрану", arm_now: "Включить сейчас", not_now: "Пока не включать",
-      disarm: "Снять охрану", siren: "Сирена", stop_siren: "Остановить сирену", ok_alert: "Всё в порядке",
+      disarm: "Снять охрану", unlock: "Разблокировать", siren: "Сирена", stop_siren: "Остановить сирену", ok_alert: "Всё в порядке",
       confirm_alert: "Подтвердить тревогу (запись)", false_mark: "Это было ложное", undo: "Отменить",
       share: "Поделиться", check_all: "Проверить всю систему", export_diag: "Собрать и поделиться отчётом"
     },
@@ -45,7 +45,7 @@
       test_wait: "No motion yet. You can check later or simply walk in front of the camera.",
       test_ok: "Motion detected", test_next: "Looks good, continue",
       ready_title: "Ready to guard", arm_60: "Arm guard", arm_now: "Arm now", not_now: "Not now",
-      disarm: "Disarm", siren: "Siren", stop_siren: "Stop siren", ok_alert: "All clear",
+      disarm: "Disarm", unlock: "Unlock", siren: "Siren", stop_siren: "Stop siren", ok_alert: "All clear",
       confirm_alert: "Confirm alarm (record)", false_mark: "Mark as false alarm", undo: "Undo",
       share: "Share", check_all: "Run full system check", export_diag: "Build and share diagnostic report"
     }
@@ -77,12 +77,22 @@
     zoneDraft: null,
     overlay: null,
     toastMsg: "",
-    wifiText: ""
+    wifiText: "",
+    onboarded: !!saved.onboarded,
+    pinSet: !!saved.pinSet,
+    controlUnlockedUntil: 0
   };
 
-  if (bridge && bridge.isGuardArmed && bridge.isGuardArmed() && state.step === "welcome") {
-    state.step = "main";
+  if (bridge && bridge.getHomeState) {
+    try {
+      var bootCore = JSON.parse(bridge.getHomeState());
+      if (bootCore && bootCore.initialized && bootCore.guard && bootCore.guard !== "off") {
+        state.step = "main";
+        state.onboarded = true;
+      }
+    } catch (e) {}
   }
+  if (state.onboarded && state.step === "welcome") state.step = "main";
 
   function persist() {
     var copy = {};
@@ -359,12 +369,13 @@
     if (hasAlert) {
       var al = alerts[0];
       var recStatus = core.recording
-        ? '<div class="rec-line">● ' + (lang === "ru" ? "Идёт запись видео" : "Recording video") + ' · ' + fmtElapsed(Date.now() - (core.recording_since_ms || Date.now())) + '</div>'
-        : ((al.videos && al.videos.length) ? '<p class="muted">✓ ' + (lang === "ru" ? "Ролик события сохранён" : "Event clip saved") + '</p>' : "");
-      alertActions = '<div class="card">' + recStatus +
-        (al.after_false_alarm ? '<p class="muted">' + (lang === "ru" ? "Новое движение после отметки «ложное»" : "New motion after a false-alarm mark") + "</p>" : "") +
-        (al.status !== "confirmed" ? '<button class="btn secondary" onclick="NokcamUI.confirmAlert(\'' + al.id + '\')">' + (lang === "ru" ? "Подтвердить угрозу — непрерывная запись" : "Confirm threat — continuous recording") + "</button>" : "") +
-        '<button class="btn secondary" onclick="NokcamUI.tab(\'events\')">' + (lang === "ru" ? "Открыть в событиях" : "Open in events") + "</button></div>";
+        ? '<div class="rec-line">● ' + (lang === "ru" ? "Запись" : "REC") + ' ' + fmtElapsed(Date.now() - (core.recording_since_ms || Date.now())) + '</div>'
+        : ((al.videos && al.videos.length) ? '<span class="muted">✓ ' + (lang === "ru" ? "Ролик сохранён" : "Clip saved") + '</span>' : "");
+      alertActions = '<div class="card compact-actions"><div class="row" style="border:0;padding:0">' + recStatus +
+        '<button class="btn sm secondary" onclick="NokcamUI.tab(\'events\')">' + (lang === "ru" ? "В события" : "Events") + '</button></div>' +
+        (al.after_false_alarm ? '<p class="muted" style="margin:6px 0 0">' + (lang === "ru" ? "Повтор после отметки «ложное»" : "Motion after a false-alarm mark") + "</p>" : "") +
+        (al.status !== "confirmed" ? '<button class="btn sm secondary" style="margin-top:8px" onclick="NokcamUI.confirmAlert(\'' + al.id + '\')">' + (lang === "ru" ? "Подтвердить угрозу — непрерывная запись" : "Confirm threat — continuous recording") + "</button>" : "") +
+        "</div>";
     }
 
     var noTgWarn = (guard === "armed" && state.dest === "nowhere")
@@ -377,22 +388,23 @@
       ? '<button class="btn tonal" style="margin:-4px 0 14px" onclick="NokcamUI.markAllFalse()">' + ic("check", true) + (lang === "ru" ? "Закрыть все события (" : "Close all events (") + alerts.length + ")</button>"
       : "";
 
-    return '<h1 style="margin:0 0 10px">' + t("nav_home") + "</h1>" + noTgWarn + hero + bulkClear +
-      '<div class="card">' + gridHtml() +
-      '<div class="row" style="padding-bottom:0"><span class="label">' + esc(place) + '</span><span class="value" id="wifiVal">' + esc(state.wifiText || "") + "</span></div>" +
-      '<div style="display:flex;gap:8px;margin-top:10px">' +
-        '<button class="btn sm secondary" onclick="NokcamUI.takeSnapshot()">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + "</button>" +
-        (core.has_flash ? '<button class="btn sm ' + (state.torchOn ? "tonal" : "secondary") + '" onclick="NokcamUI.toggleTorch()">' + (state.torchOn ? (lang === "ru" ? "Фонарик вкл" : "Torch on") : (lang === "ru" ? "Фонарик" : "Torch")) + "</button>" : "") +
-      "</div></div>" +
-      alertActions +
-      (!hasAlert ? '<div style="display:flex;gap:8px;margin-bottom:12px">' +
+    return '<div class="home-top"><b>' + esc(place) + '</b>' +
+      '<span class="standby-conn ' + (core.connection_online !== false ? "ok" : "warn") + '"><i></i>' +
+      (core.connection_online !== false ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span>" +
+      (guard === "armed" ? '<button class="btn sm secondary" onclick="NokcamUI.lockScreen()">' + ic("lock", true) + "</button>" : "") + "</div>" +
+      noTgWarn + hero +
+      (guard !== "armed" || hasAlert ? '<div class="card ' + (hasAlert ? "alert-preview" : "") + '">' + gridHtml() +
+        '<div style="display:flex;gap:8px;margin-top:6px">' +
+          '<button class="btn sm secondary" onclick="NokcamUI.takeSnapshot()">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + "</button>" +
+          (core.has_flash ? '<button class="btn sm ' + (state.torchOn ? "tonal" : "secondary") + '" onclick="NokcamUI.toggleTorch()">' + (state.torchOn ? (lang === "ru" ? "Фонарик вкл" : "Torch on") : (lang === "ru" ? "Фонарик" : "Torch")) + "</button>" : "") +
+        "</div></div>" : "") +
+      bulkClear + alertActions + (!hasAlert ? lastHtml : "") +
+      '<div class="home-actions">' +
         '<button class="btn secondary" style="margin:0" onclick="NokcamUI.openSirenSheet()">' + ic("alert", true) + t("siren") + "</button>" +
         (guard === "armed"
-          ? '<button class="btn tonal" style="margin:0" onclick="NokcamUI.requestDisarm()">' + ic("lock", true) + t("disarm") + "</button>"
+          ? '<button class="btn" style="margin:0" onclick="NokcamUI.requestDisarm()">' + ic("lock", true) + t("disarm") + "</button>"
           : '<button class="btn" style="margin:0" onclick="NokcamUI.arm()">' + ic("shield", true) + t("arm_60") + "</button>") +
-      "</div>" : "") + lastHtml +
-      '<div class="card"><h2>' + (lang === "ru" ? "Совет" : "Tip") + '</h2><p class="muted" style="margin:0">' +
-      (lang === "ru" ? "Закрепите устройство жёстче и закройте зонами «не следить» окна с улицей — так будет меньше ложных срабатываний." : "Mount the device firmly and mask street-facing windows in Settings → Zones to reduce false alarms.") + "</p></div>";
+      "</div>";
   }
 
   function thumbFor(e) {
@@ -572,6 +584,9 @@
     var top = document.getElementById("topBar");
     var tabs = document.getElementById("tabs");
     var inWizard = state.step !== "main";
+    var showStandby = !inWizard && !state.subScreen && state.tab === "home" &&
+      state.core && state.core.guard === "armed" && Date.now() > state.controlUnlockedUntil;
+    if (document.body.classList) document.body.classList.toggle("standby-active", !!showStandby);
 
     top.style.display = inWizard ? "flex" : "none";
     tabs.style.display = inWizard ? "none" : "flex";
@@ -583,6 +598,15 @@
 
     if (inWizard) {
       renderWizard();
+      return;
+    }
+    // Вооружённое устройство показывает тёмный охранный экран до разблокировки владельцем.
+    if (showStandby) {
+      top.style.display = "none";
+      tabs.style.display = "none";
+      app.style.paddingTop = "0";
+      app.innerHTML = renderStandby(state.core);
+      if (bridge && bridge.setPreviewEnabled) bridge.setPreviewEnabled(false);
       return;
     }
     if (state.subScreen === "zones") {
@@ -663,21 +687,75 @@
   var painting = false;
   var paintVal = "1";
 
+  // ---------- ТЁМНЫЙ ОХРАННЫЙ ЭКРАН ----------
+  function renderStandby(core) {
+    var alerts = core.active_alerts || [];
+    var online = core.connection_online !== false;
+    var pending = core.pending_telegram_count || 0;
+    var connText = !bridge ? "Режим браузера"
+      : online ? (lang === "ru" ? "На связи" : "Online")
+      : (lang === "ru" ? "Нет связи · пишем локально" : "Offline · recording locally");
+    var alertStrip = alerts.length > 0
+      ? '<div class="standby-alert">' + ic("alert") + '<span>' +
+        (lang === "ru" ? "Движение · ждёт реакции (" : "Motion · awaiting response (") + alerts.length + ")</span></div>"
+      : "";
+    var recHtml = core.recording
+      ? '<div class="standby-rec">● REC ' + fmtElapsed(Date.now() - (core.recording_since_ms || Date.now())) + "</div>"
+      : "";
+    return '<div class="standby-screen" onclick="NokcamUI.unlockScreen()">' +
+      '<div class="standby-top"><span class="standby-place">' + esc(core.place_name || state.place) + '</span>' +
+      '<span class="standby-conn ' + (online ? "ok" : "warn") + '"><i></i>' + connText + (pending > 0 ? " (" + pending + ")" : "") + "</span></div>" +
+      '<div class="standby-center">' + alertStrip +
+      '<div class="standby-shield">' + ic("shield") + '</div>' +
+      '<div class="standby-title">' + (lang === "ru" ? "Охрана активна" : "Guard is active") + '</div>' +
+      '<div class="standby-sub">' + (core.armed_since_ms ? (lang === "ru" ? "с " : "since ") + fmtTime(core.armed_since_ms) : "") + '</div>' +
+      recHtml + "</div>" +
+      '<div class="standby-hint">' + ic("lock", true) + "<span>" + (lang === "ru" ? "Коснитесь экрана для управления" : "Tap to unlock controls") + "</span></div>" +
+      "</div>";
+  }
+
   function openPinSheet(err) {
     openSheet('<h2>' + ic("lock", true) + " " + (lang === "ru" ? "Введите PIN владельца" : "Enter owner PIN") + '</h2>' +
       '<input type="password" id="pinSheetInput" inputmode="numeric" maxlength="4" placeholder="••••" autocomplete="off">' +
       (err ? '<p class="danger-text" style="font-size:13px;margin-top:6px">' + esc(err) + "</p>" : "") +
-      '<button class="btn" onclick="NokcamUI.submitPin()">' + (lang === "ru" ? "Снять охрану" : "Disarm") + '</button>' +
+      '<button class="btn" onclick="NokcamUI.submitPin()">' + (state.pinSet ? t("unlock") : t("disarm")) + '</button>' +
       '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + "</button>");
     var inp = document.getElementById("pinSheetInput");
     if (inp) inp.focus();
   }
 
+  window.onUnlockResult = function (res) {
+    if (res.result === "unlocked") {
+      state.pinSet = false;
+      state.controlUnlockedUntil = Date.now() + 120_000;
+      closeSheet();
+      render();
+    } else if (res.result === "wrong") {
+      openPinSheet(res.pause_ms > 0 ? (lang === "ru" ? "Неверный PIN. Пауза " : "Wrong PIN. Wait ") + Math.ceil(res.pause_ms / 1000) + " " + (lang === "ru" ? "с" : "s") : (lang === "ru" ? "Неверный PIN" : "Wrong PIN"));
+    } else if (res.result === "wait") {
+      openPinSheet((lang === "ru" ? "Подождите " : "Wait ") + Math.ceil(res.remaining_ms / 1000) + " " + (lang === "ru" ? "с" : "s"));
+    }
+  };
+
   window.NokcamUI = {
+    unlockScreen: function () {
+      if (!state.pinSet) {
+        state.controlUnlockedUntil = Date.now() + 120_000;
+        render();
+        return;
+      }
+      openPinSheet("");
+    },
+    lockScreen: function () {
+      state.controlUnlockedUntil = 0;
+      closeSheet();
+      render();
+    },
     go: go,
     closeSheet: closeSheet,
     tab: function (tab) {
       state.step = "main";
+      if (tab === "home") state.onboarded = true;
       state.tab = tab; state.subScreen = null;
       persist(); render();
     },
@@ -723,11 +801,11 @@
       if (pin && pin.value) {
         if (!/^\d{4}$/.test(pin.value)) { toast(lang === "ru" ? "PIN должен быть из 4 цифр" : "PIN must be 4 digits"); return; }
         if (bridge && bridge.setPin) bridge.setPin(pin.value);
-        saved.pinSet = true; persist();
+        state.pinSet = true;
       }
       var exitDelay = (state.core && state.core.settings && state.core.settings.exit_delay_secs != null) ? state.core.settings.exit_delay_secs : 60;
       if (bridge && bridge.requestArm) bridge.requestArm(exitDelay);
-      state.step = "main"; state.tab = "home"; persist();
+      state.step = "main"; state.tab = "home"; state.onboarded = true; persist();
       setTimeout(render, 150);
     },
     skipPin: function () {
@@ -739,15 +817,23 @@
     setEventClip: function (secs) { if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ event_clip_secs: secs })); render(); },
     cancelArm: function () { if (bridge && bridge.cancelArm) bridge.cancelArm(); render(); },
     requestDisarm: function () {
-      if (saved.pinSet) openPinSheet("");
+      if (state.pinSet) { state.unlockIntent = "disarm"; openPinSheet(""); }
       else if (bridge && bridge.requestDisarm) bridge.requestDisarm("");
-      else openPinSheet("");
+      else { state.unlockIntent = "disarm"; openPinSheet(""); }
     },
     submitPin: function () {
       var el = document.getElementById("pinSheetInput");
       var val = el ? el.value.trim() : "";
-      if (bridge && bridge.requestDisarm) bridge.requestDisarm(val);
-      else { closeSheet(); toast(lang === "ru" ? "Охрана снята" : "Disarmed"); }
+      var intent = state.unlockIntent;
+      state.unlockIntent = null;
+      if (intent === "disarm") {
+        if (bridge && bridge.requestDisarm) bridge.requestDisarm(val);
+        else { closeSheet(); toast(lang === "ru" ? "Охрана снята" : "Disarmed"); }
+      } else if (bridge && bridge.requestControlUnlock) {
+        bridge.requestControlUnlock(val);
+      } else {
+        closeSheet();
+      }
     },
     markFalse: function (id) {
       var res = bridge && bridge.markFalseAlarm ? JSON.parse(bridge.markFalseAlarm(id)) : { ok: true, old_ratio: 0.04, new_ratio: 0.045, hour: 12 };
@@ -921,7 +1007,7 @@
       var val = el ? el.value.trim() : "";
       if (!/^\d{4}$/.test(val)) { toast(lang === "ru" ? "Введите ровно 4 цифры" : "Enter exactly 4 digits"); return; }
       if (bridge && bridge.setPin) bridge.setPin(val);
-      saved.pinSet = true; persist(); closeSheet(); toast("PIN " + (lang === "ru" ? "сохранён" : "saved"));
+      state.pinSet = true; persist(); closeSheet(); toast("PIN " + (lang === "ru" ? "сохранён" : "saved"));
     },
     openZones: function () {
       var bits = (state.core && state.core.settings && state.core.settings.masked_cells) || [0, 0, 0];
@@ -970,15 +1056,25 @@
   };
 
   document.addEventListener("pointerup", function () { painting = false; });
+  document.addEventListener("visibilitychange", function () {
+    // При сворачивании сразу возвращаем тёмный охранный экран.
+    if (document.hidden && state.controlUnlockedUntil) {
+      state.controlUnlockedUntil = 0;
+      closeSheet();
+    }
+  });
   applyTheme();
   render();
   setInterval(function () {
     if (state.step !== "main" || state.subScreen === "zones" || state.overlay) return;
-    var prev = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) : "";
+    var prev = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) + ":" + state.core.connection_online : "";
     refreshCore();
-    var next = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) : "";
+    var next = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) + ":" + state.core.connection_online : "";
     updateRecBadge();
-    if (prev !== next) {
+    if (Date.now() > state.controlUnlockedUntil && state.core && state.core.guard === "armed" && state.controlUnlockedUntil > 0) {
+      state.controlUnlockedUntil = 0;
+      render();
+    } else if (prev !== next) {
       render();
     } else if (state.core && state.core.guard === "arming") {
       // Во время отсчёта меняем только цифру, не пересоздавая экран и картинку камеры.

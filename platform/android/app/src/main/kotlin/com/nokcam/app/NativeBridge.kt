@@ -28,6 +28,12 @@ object NativeBridge {
     external fun verifyPinAndDisarm(pin: String, hasPin: Boolean): String
 
     @JvmStatic
+    external fun verifyOwnerPin(pin: String, hasPin: Boolean): String
+
+    @JvmStatic
+    external fun setConnectionState(online: Boolean, pendingCount: Int)
+
+    @JvmStatic
     external fun markFalseAlarm(alertId: String): String
 
     @JvmStatic

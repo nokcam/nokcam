@@ -116,6 +116,8 @@ struct HomeStateJson<'a> {
     last_event: Option<AlertJson<'a>>,
     recording: bool,
     recording_since_ms: Option<i64>,
+    connection_online: bool,
+    pending_telegram_count: usize,
     settings: &'a crate::settings::DeviceSettings,
 }
 
@@ -247,10 +249,61 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_homeStateJson(
         last_event: last,
         recording: rt.recording_started_at_ms.is_some(),
         recording_since_ms: rt.recording_started_at_ms,
+        connection_online: rt.connection_online,
+        pending_telegram_count: rt.pending_telegram_count,
         settings: &rt.settings,
     };
     let json =
         serde_json::to_string(&payload).unwrap_or_else(|_| r#"{"initialized":false}"#.into());
+    to_jstring(env, json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setConnectionState(
+    _env: JNIEnv,
+    _class: JClass,
+    online: jboolean,
+    pending_count: jint,
+) {
+    if let Some(cell) = runtime().get() {
+        if let Ok(mut rt) = cell.lock() {
+            rt.connection_online = online != 0;
+            rt.pending_telegram_count = pending_count.max(0) as usize;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_verifyOwnerPin(
+    mut env: JNIEnv,
+    _class: JClass,
+    pin: JString,
+    has_pin: jboolean,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(pin_str) = env.get_string(&pin) else {
+        return std::ptr::null_mut();
+    };
+    let pin_str: String = pin_str.into();
+    let verified = pin_str == "__verified__";
+    let attempt = rt.verify_pin(&pin_str, has_pin != 0, now_ms(), |_| verified);
+    let json = match attempt {
+        PinAttempt::Unlocked | PinAttempt::NoPinConfigured => {
+            r#"{"result":"unlocked"}"#.to_string()
+        }
+        PinAttempt::Wrong { pause_ms } => {
+            format!(r#"{{"result":"wrong","pause_ms":{pause_ms}}}"#)
+        }
+        PinAttempt::Wait { remaining_ms } => {
+            format!(r#"{{"result":"wait","remaining_ms":{remaining_ms}}}"#)
+        }
+        PinAttempt::Disarmed => r#"{"result":"error"}"#.to_string(),
+    };
     to_jstring(env, json)
 }
 
@@ -344,7 +397,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_verifyPinAndDisarm(
         Ok(PinAttempt::Wait { remaining_ms }) => {
             format!(r#"{{"result":"wait","remaining_ms":{remaining_ms}}}"#)
         }
-        Err(_) => r#"{"result":"error"}"#.to_string(),
+        Err(_) | Ok(PinAttempt::Unlocked) => r#"{"result":"error"}"#.to_string(),
     };
     to_jstring(env, json)
 }
