@@ -1,0 +1,458 @@
+//! P2P-связь устройств в разных сетях без VPS (ТЗ, 5.5).
+//! Использует iroh (QUIC + NAT hole-punching + публичные релеи n0).
+//! Существующий локальный HTTP-протокол (`/pair`, `/event`, `/ping`) туннелируется
+//! через зашифрованный QUIC-канал без изменений на стороне камеры и «мозга».
+
+use std::path::Path;
+use std::sync::Arc;
+
+#[cfg(test)]
+use iroh::RelayMode;
+use iroh::{Endpoint, EndpointAddr, SecretKey, endpoint::presets};
+use serde::Serialize;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Runtime;
+
+const ALPN: &[u8] = b"nokcam-p2p/1";
+const KEY_FILE: &str = "p2p_key.bin";
+
+/// Проверка допуска входящего P2P-узла по его публичному ключу (EndpointId).
+pub type PeerAllowlist = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum P2pMode {
+    Hub,
+    Client,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct P2pStatus {
+    pub running: bool,
+    pub mode: &'static str,
+    pub endpoint_id: String,
+    pub local_port: u16,
+    pub last_error: Option<String>,
+}
+
+pub struct P2pNode {
+    runtime: Runtime,
+    endpoint: Endpoint,
+    mode: P2pMode,
+    local_port: u16,
+    last_error: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+fn load_or_create_key(root: &Path) -> Result<SecretKey, String> {
+    let path = root.join(KEY_FILE);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            if bytes.len() == 32 {
+                let mut arr = [0u8; 32];
+                arr.copy_from_slice(&bytes);
+                Ok(SecretKey::from_bytes(&arr))
+            } else {
+                Err(format!(
+                    "Повреждён файл ключа P2P ({} байт): {}",
+                    bytes.len(),
+                    path.display()
+                ))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let key = SecretKey::generate();
+            std::fs::create_dir_all(root)
+                .map_err(|err| format!("Не удалось создать папку P2P: {err}"))?;
+            std::fs::write(&path, key.to_bytes())
+                .map_err(|err| format!("Не удалось сохранить ключ P2P: {err}"))?;
+            Ok(key)
+        }
+        Err(e) => Err(format!("Ошибка чтения ключа P2P: {e}")),
+    }
+}
+
+/// Пересылка байтов между одним QUIC bi-потоком и локальным TCP-соединением.
+async fn pipe_quic_tcp(
+    mut send: iroh::endpoint::SendStream,
+    mut recv: iroh::endpoint::RecvStream,
+    tcp: TcpStream,
+) -> std::io::Result<()> {
+    fn benign(e: &std::io::Error) -> bool {
+        // HTTP-клиент закрывает локальный сокет сразу после ответа — это штатное завершение.
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::UnexpectedEof
+        )
+    }
+
+    let (mut tr, mut tw) = tcp.into_split();
+    let up = tokio::spawn(async move {
+        let res = tokio::io::copy(&mut recv, &mut tw).await;
+        let _ = tw.shutdown().await;
+        res
+    });
+    let down = tokio::spawn(async move {
+        let res = tokio::io::copy(&mut tr, &mut send).await;
+        let _ = send.shutdown().await;
+        res
+    });
+    if let Err(e) = up.await.map_err(std::io::Error::other)? {
+        if !benign(&e) {
+            return Err(e);
+        }
+    }
+    if let Err(e) = down.await.map_err(std::io::Error::other)? {
+        if !benign(&e) {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+impl P2pNode {
+    /// Запустить P2P-узел с публичными релеями n0 (боевой режим Android).
+    /// Если `hub_addr_json` не задан — узел работает «мозгом» и проксирует входящие
+    /// соединения на локальный HTTP-сервер `127.0.0.1:local_tcp_port`.
+    /// Иначе — клиентом камеры: слушает `127.0.0.1:<local_port>` и пересылает в туннель.
+    pub fn start(
+        root_dir: &Path,
+        hub_addr_json: Option<&str>,
+        local_tcp_port: u16,
+        allow: PeerAllowlist,
+    ) -> Result<Self, String> {
+        let key = load_or_create_key(root_dir)?;
+        Self::start_with_key(key, hub_addr_json, local_tcp_port, allow)
+    }
+
+    /// Запуск с явным ключом узла (например, временный ключ клиента при локальном тесте на одном устройстве).
+    pub fn start_with_key(
+        key: SecretKey,
+        hub_addr_json: Option<&str>,
+        local_tcp_port: u16,
+        allow: PeerAllowlist,
+    ) -> Result<Self, String> {
+        Self::build(
+            Path::new("."),
+            key,
+            Endpoint::builder(presets::N0),
+            hub_addr_json,
+            local_tcp_port,
+            allow,
+        )
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn load_key(root_dir: &Path) -> Result<SecretKey, String> {
+        load_or_create_key(root_dir)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn generate_key() -> SecretKey {
+        SecretKey::generate()
+    }
+
+    /// Локальный режим без публичных релеев — для автотестов на одном компьютере.
+    #[cfg(test)]
+    fn start_local(
+        root_dir: &Path,
+        hub_addr_json: Option<&str>,
+        local_tcp_port: u16,
+        allow: PeerAllowlist,
+    ) -> Result<Self, String> {
+        let key = load_or_create_key(root_dir)?;
+        let builder = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .bind_addr("127.0.0.1:0")
+            .map_err(|e| format!("Ошибка локального bind P2P: {e}"))?;
+        Self::build(root_dir, key, builder, hub_addr_json, local_tcp_port, allow)
+    }
+
+    fn build(
+        _root_dir: &Path,
+        key: SecretKey,
+        builder: iroh::endpoint::Builder,
+        hub_addr_json: Option<&str>,
+        local_tcp_port: u16,
+        allow: PeerAllowlist,
+    ) -> Result<Self, String> {
+        let runtime = Runtime::new().map_err(|e| format!("Ошибка tokio runtime: {e}"))?;
+        let last_error = Arc::new(std::sync::Mutex::new(None));
+
+        let (mode, endpoint, local_port) = if let Some(raw_addr) = hub_addr_json {
+            let hub_addr: EndpointAddr = serde_json::from_str(raw_addr)
+                .map_err(|e| format!("Некорректный P2P-адрес «мозга»: {e}"))?;
+            let (ep, port) = runtime.block_on(async {
+                let ep = builder
+                    .secret_key(key)
+                    .bind()
+                    .await
+                    .map_err(|e| format!("Не удалось запустить P2P-клиент: {e}"))?;
+                let listener = TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .map_err(|e| format!("Не удалось открыть локальный P2P-порт: {e}"))?;
+                let port = listener
+                    .local_addr()
+                    .map_err(|e| format!("Ошибка локального адреса: {e}"))?
+                    .port();
+                let err_slot = Arc::clone(&last_error);
+                tokio::spawn(run_client_loop(listener, ep.clone(), hub_addr, err_slot));
+                Ok::<_, String>((ep, port))
+            })?;
+            (P2pMode::Client, ep, port)
+        } else {
+            let ep = runtime.block_on(async {
+                builder
+                    .secret_key(key)
+                    .alpns(vec![ALPN.to_vec()])
+                    .bind()
+                    .await
+                    .map_err(|e| format!("Не удалось запустить P2P-«мозг»: {e}"))
+            })?;
+            let err_slot = Arc::clone(&last_error);
+            let hub_ep = ep.clone();
+            runtime.spawn(async move {
+                run_hub_loop(hub_ep, local_tcp_port, allow, err_slot).await;
+            });
+            (P2pMode::Hub, ep, 0)
+        };
+
+        Ok(Self {
+            runtime,
+            endpoint,
+            mode,
+            local_port,
+            last_error,
+        })
+    }
+
+    pub fn mode(&self) -> P2pMode {
+        self.mode
+    }
+
+    pub fn local_port(&self) -> u16 {
+        self.local_port
+    }
+
+    pub fn endpoint_id(&self) -> String {
+        self.endpoint.id().to_string()
+    }
+
+    pub fn endpoint_addr_json(&self) -> Result<String, String> {
+        serde_json::to_string(&self.endpoint.addr())
+            .map_err(|e| format!("Ошибка сериализации P2P-адреса: {e}"))
+    }
+
+    pub fn status(&self) -> P2pStatus {
+        P2pStatus {
+            running: true,
+            mode: match self.mode {
+                P2pMode::Hub => "hub",
+                P2pMode::Client => "client",
+            },
+            endpoint_id: self.endpoint_id(),
+            local_port: self.local_port,
+            last_error: self.last_error.lock().ok().and_then(|g| g.clone()),
+        }
+    }
+
+    /// Корректно закрыть QUIC-узел перед остановкой охраны или переключением роли.
+    pub fn shutdown(self) {
+        self.runtime.block_on(self.endpoint.close());
+    }
+}
+
+async fn run_hub_loop(
+    endpoint: Endpoint,
+    local_tcp_port: u16,
+    allow: PeerAllowlist,
+    last_error: Arc<std::sync::Mutex<Option<String>>>,
+) {
+    while let Some(incoming) = endpoint.accept().await {
+        let allow = Arc::clone(&allow);
+        let err_slot = Arc::clone(&last_error);
+        tokio::spawn(async move {
+            let conn = match incoming.await {
+                Ok(c) => c,
+                Err(e) => {
+                    if let Ok(mut slot) = err_slot.lock() {
+                        *slot = Some(format!("Ошибка P2P-рукопожатия: {e}"));
+                    }
+                    return;
+                }
+            };
+            let remote = conn.remote_id().to_string();
+            if !allow(&remote) {
+                conn.close(1u32.into(), b"peer not registered");
+                return;
+            }
+            loop {
+                let (send, recv) = match conn.accept_bi().await {
+                    Ok(streams) => streams,
+                    Err(_) => break, // соединение закрыто удалённой стороной
+                };
+                let err_slot = Arc::clone(&err_slot);
+                tokio::spawn(async move {
+                    match TcpStream::connect(("127.0.0.1", local_tcp_port)).await {
+                        Ok(tcp) => {
+                            if let Err(e) = pipe_quic_tcp(send, recv, tcp).await {
+                                if let Ok(mut slot) = err_slot.lock() {
+                                    *slot = Some(format!("Ошибка пересылки P2P: {e}"));
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            if let Ok(mut slot) = err_slot.lock() {
+                                *slot = Some(format!("Локальный сервер «мозга» недоступен: {e}"));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+}
+
+async fn run_client_loop(
+    listener: TcpListener,
+    endpoint: Endpoint,
+    hub_addr: EndpointAddr,
+    last_error: Arc<std::sync::Mutex<Option<String>>>,
+) {
+    while let Ok((tcp, _)) = listener.accept().await {
+        let ep = endpoint.clone();
+        let addr = hub_addr.clone();
+        let err_slot = Arc::clone(&last_error);
+        tokio::spawn(async move {
+            let conn = match ep.connect(addr, ALPN).await {
+                Ok(c) => c,
+                Err(e) => {
+                    if let Ok(mut slot) = err_slot.lock() {
+                        *slot = Some(format!("Не удалось подключиться к P2P-«мозгу»: {e}"));
+                    }
+                    return;
+                }
+            };
+            match conn.open_bi().await {
+                Ok((send, recv)) => {
+                    if let Err(e) = pipe_quic_tcp(send, recv, tcp).await {
+                        if let Ok(mut slot) = err_slot.lock() {
+                            *slot = Some(format!("Ошибка пересылки P2P: {e}"));
+                        }
+                    }
+                }
+                Err(e) => {
+                    if let Ok(mut slot) = err_slot.lock() {
+                        *slot = Some(format!("Ошибка открытия P2P-потока: {e}"));
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    #[test]
+    fn identity_persists_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let allow: PeerAllowlist = Arc::new(|_| true);
+        let first = P2pNode::start_local(dir.path(), None, 0, allow.clone()).unwrap();
+        let id1 = first.endpoint_id();
+        assert!(dir.path().join(KEY_FILE).is_file());
+        first.shutdown();
+
+        let second = P2pNode::start_local(dir.path(), None, 0, allow).unwrap();
+        assert_eq!(id1, second.endpoint_id());
+    }
+
+    #[test]
+    fn camera_talks_to_hub_over_quic_tunnel() {
+        // Локальный HTTP-сервер «мозга»
+        let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let http_port = http.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = http.accept() {
+                let mut buf = [0u8; 256];
+                let mut total = 0;
+                while total < 120 {
+                    let n = s.read(&mut buf[total..]).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") && total >= 65 {
+                        break;
+                    }
+                }
+                assert!(String::from_utf8_lossy(&buf[..total]).starts_with("POST /pair"));
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .unwrap();
+            }
+        });
+
+        let hub_dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen);
+        let hub = P2pNode::start_local(
+            hub_dir.path(),
+            None,
+            http_port,
+            Arc::new(move |id| {
+                seen_clone.lock().unwrap().push(id.to_string());
+                true
+            }),
+        )
+        .unwrap();
+        let hub_json = hub.endpoint_addr_json().unwrap();
+
+        let cam_dir = tempfile::tempdir().unwrap();
+        let cam =
+            P2pNode::start_local(cam_dir.path(), Some(&hub_json), 0, Arc::new(|_| true)).unwrap();
+        let cam_id = cam.endpoint_id();
+
+        let mut sock = std::net::TcpStream::connect(("127.0.0.1", cam.local_port())).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        // Имитируем HttpURLConnection: сначала заголовки, пауза, затем тело без закрытия потока.
+        sock.write_all(b"POST /pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 13\r\n\r\n")
+            .unwrap();
+        sock.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        sock.write_all(b"{\"code\":123}").unwrap();
+        let mut out = Vec::new();
+        sock.read_to_end(&mut out).unwrap();
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("200 OK"), "неожиданный ответ: {text}");
+        assert_eq!(seen.lock().unwrap().as_slice(), &[cam_id]);
+        assert_eq!(hub.status().last_error, None);
+        assert_eq!(cam.status().last_error, None);
+    }
+
+    #[test]
+    fn unauthorized_peer_is_rejected() {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let hub = P2pNode::start_local(
+            hub_dir.path(),
+            None,
+            0,
+            Arc::new(|_| false), // никого не пускаем
+        )
+        .unwrap();
+        let hub_json = hub.endpoint_addr_json().unwrap();
+
+        let cam_dir = tempfile::tempdir().unwrap();
+        let cam =
+            P2pNode::start_local(cam_dir.path(), Some(&hub_json), 0, Arc::new(|_| true)).unwrap();
+        let mut sock = std::net::TcpStream::connect(("127.0.0.1", cam.local_port())).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        sock.write_all(b"GET /ping HTTP/1.0\r\n\r\n").unwrap();
+        let mut buf = [0u8; 64];
+        let n = sock.read(&mut buf).unwrap_or(0);
+        assert_eq!(n, 0, "неавторизованный узел не должен получить ответ");
+    }
+}

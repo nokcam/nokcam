@@ -275,6 +275,13 @@ object GuardEngine {
             val needHearing = guardMode == "armed" && micGranted && settings?.optBoolean("night_hearing", false) == true
             if (needHearing) soundMonitor.start() else soundMonitor.stop()
             if (guardMode == "armed") motionMonitor?.start() else motionMonitor?.stop()
+            // Поддерживаем P2P-канал без VPS: «мозг» принимает камеры из других сетей,
+            // а сопряжённая камера держит туннель к своему «мозгу» (ТЗ, 5.5).
+            if (guardMode == "armed" && !P2pTransport.status().optBoolean("running")) {
+                val hasCameras = state.optJSONArray("devices")?.length()?.let { it > 0 } == true
+                if (hasCameras) ioExecutor.execute { P2pTransport.ensureHub(ctx) }
+                if (LanCameraClient.isPaired(ctx)) ioExecutor.execute { P2pTransport.restoreIfNeeded(ctx) }
+            }
             // Проверка живости «мозга» раз в 10 с для цепного переключения.
             if (LanCameraClient.isPaired(ctx) && System.currentTimeMillis() % 10_000L < 2_100L) {
                 ioExecutor.execute { LanCameraClient.pingHub(ctx) }

@@ -77,6 +77,20 @@ object NativeBridge {
     external fun createPairingOffer(): String
 
     @JvmStatic
+    external fun initP2pContext(appContext: android.content.Context)
+
+    @JvmStatic
+    external fun startP2pHub(localPort: Int): String
+    @JvmStatic
+    external fun startP2pClient(hubAddrJson: String): String
+
+    @JvmStatic
+    external fun getP2pStatus(): String
+
+    @JvmStatic
+    external fun stopP2p()
+
+    @JvmStatic
     external fun acceptPairing(code: String, name: String, publicKey: String, address: String): String
 
     @JvmStatic

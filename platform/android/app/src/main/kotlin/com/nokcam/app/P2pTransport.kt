@@ -1,0 +1,86 @@
+package com.nokcam.app
+
+import android.content.Context
+import android.util.Log
+import org.json.JSONObject
+
+/**
+ * Управление P2P-каналом между камерой и «мозгом» в разных сетях без VPS (ТЗ, 5.5).
+ * Внутри — QUIC с NAT hole-punching (iroh) и зашифрованный релей n0, если прямой путь недоступен.
+ * Все блокирующие вызовы выполнять только из фонового потока.
+ */
+object P2pTransport {
+    private const val TAG = "nokcam"
+    const val PREFS = "nokcam_lan"
+
+    @Volatile private var clientHubJson: String? = null
+
+    fun status(): JSONObject = try {
+        JSONObject(NativeBridge.getP2pStatus())
+    } catch (e: Exception) {
+        Log.e(TAG, "Не удалось получить статус P2P", e)
+        JSONObject().put("running", false)
+    }
+
+    fun ensureHub(ctx: Context): JSONObject {
+        NativeBridge.initP2pContext(ctx.applicationContext)
+        val current = status()
+        if (current.optBoolean("running") && current.optString("mode") == "hub") {
+            return current.put("ok", true).put("port", 0)
+        }
+        val res = try {
+            JSONObject(NativeBridge.startP2pHub(LanHubServer.PORT))
+        } catch (e: Exception) {
+            Log.e(TAG, "Ошибка запуска P2P-«мозга»", e)
+            JSONObject().put("ok", false).put("error", e.message ?: "p2p error")
+        }
+        if (!res.optBoolean("ok")) {
+            Log.w(TAG, "P2P-«мозг» не запущен: ${res.optString("error")}")
+        }
+        return res
+    }
+
+    fun ensureClient(ctx: Context, hubAddrJson: String): JSONObject {
+        NativeBridge.initP2pContext(ctx.applicationContext)
+        synchronized(this) {
+            if (hubAddrJson == clientHubJson) {
+                val current = status()
+                if (current.optBoolean("running") && current.optString("mode") == "client") {
+                    return current.put("ok", true)
+                        .put("port", current.optInt("local_port", 0))
+                }
+            }
+            val res = try {
+                JSONObject(NativeBridge.startP2pClient(hubAddrJson))
+            } catch (e: Exception) {
+                Log.e(TAG, "Ошибка запуска P2P-клиента", e)
+                JSONObject().put("ok", false).put("error", e.message ?: "p2p error")
+            }
+            if (res.optBoolean("ok")) {
+                clientHubJson = hubAddrJson
+            } else {
+                Log.w(TAG, "P2P-клиент не запущен: ${res.optString("error")}")
+            }
+            return res
+        }
+    }
+
+    /** Восстановить клиентский туннель после перезапуска процесса, если камера уже сопряжена. */
+    fun restoreIfNeeded(ctx: Context): Int {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val saved = prefs.getString("hub_p2p", null) ?: return 0
+        val res = ensureClient(ctx, saved)
+        return if (res.optBoolean("ok")) res.optInt("port", 0) else 0
+    }
+
+    fun stop() {
+        synchronized(this) {
+            clientHubJson = null
+            try {
+                NativeBridge.stopP2p()
+            } catch (e: Exception) {
+                Log.w(TAG, "Ошибка остановки P2P-узла", e)
+            }
+        }
+    }
+}

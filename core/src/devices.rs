@@ -139,6 +139,14 @@ impl DeviceRegistry {
         }
     }
 
+    /// Открыто ли окно сопряжения (одноразовый код ещё не использован и не истёк).
+    pub fn pairing_active(&self, now_ms: i64) -> bool {
+        self.pairing
+            .as_ref()
+            .map(|o| o.expires_at_ms > now_ms)
+            .unwrap_or(false)
+    }
+
     /// Камера получила сигнал от текущего «мозга».
     pub fn note_hub_alive(&mut self, epoch: u64, now_ms: i64) -> bool {
         if epoch < self.current_epoch {

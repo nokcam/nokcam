@@ -10,6 +10,7 @@ pub mod journal;
 pub mod live;
 pub mod motion;
 pub mod night;
+pub mod p2p;
 pub mod platform;
 pub mod power;
 pub mod ram;
