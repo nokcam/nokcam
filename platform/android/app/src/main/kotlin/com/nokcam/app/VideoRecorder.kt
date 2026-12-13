@@ -35,7 +35,10 @@ class VideoRecorder(
     private var recording: Recording? = null
     private var emergencyMode = false
     private var onSegmentReady: ((File, Boolean) -> Unit)? = null
-    private val rotateSegment = Runnable { rotateIfEmergency() }
+    private val rotateSegment = Runnable { finishSegment() }
+    @Volatile var eventDurationSecs: Long = 15L
+    @Volatile var recordingStartedAtMs: Long = 0L
+        private set
 
     fun isRecording(): Boolean = recording != null
 
@@ -93,12 +96,16 @@ class VideoRecorder(
             when (event) {
                 is VideoRecordEvent.Start -> {
                     Log.i("nokcam", "Начата запись сегмента ${file.name}")
+                    recordingStartedAtMs = System.currentTimeMillis()
                     mainHandler.removeCallbacks(rotateSegment)
-                    mainHandler.postDelayed(rotateSegment, SEGMENT_DURATION_SECS * 1000)
+                    // Обычный ролик короткий (по умолчанию 15 с), аварийная запись режется по 60 с (ТЗ, п. 5.6).
+                    val limitSecs = if (emergencyMode) SEGMENT_DURATION_SECS else eventDurationSecs
+                    mainHandler.postDelayed(rotateSegment, limitSecs * 1000)
                 }
                 is VideoRecordEvent.Finalize -> {
                     mainHandler.removeCallbacks(rotateSegment)
                     recording = null
+                    recordingStartedAtMs = 0L
                     if (event.hasError()) {
                         Log.e("nokcam", "Сегмент завершился с ошибкой ${event.error}: ${file.name}")
                     }
@@ -112,14 +119,13 @@ class VideoRecorder(
         }
     }
 
-    private fun rotateIfEmergency() {
-        if (emergencyMode) {
-            recording?.stop()
-        }
+    private fun finishSegment() {
+        recording?.stop()
     }
 
     fun stopEventRecording(keepEmergency: Boolean = false) {
         if (!keepEmergency) emergencyMode = false
+        mainHandler.removeCallbacks(rotateSegment)
         recording?.stop()
     }
 
@@ -128,6 +134,7 @@ class VideoRecorder(
         mainHandler.removeCallbacks(rotateSegment)
         recording?.stop()
         recording = null
+        recordingStartedAtMs = 0L
     }
 
     companion object {

@@ -48,6 +48,7 @@ class CameraController(
     @Volatile var previewEnabled = false
     @Volatile var recordAudioEnabled = false
     @Volatile var flashInDark = false
+    @Volatile var eventClipSecs: Long = 15L
     @Volatile var torchDurationMs = 7_000L
     @Volatile var selectedCameraId: String? = null
     private var lastPreviewAt = 0L
@@ -116,6 +117,17 @@ class CameraController(
                 }
                 imageCapture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    // 1280×960 достаточно для охранного снимка и отправляется в Telegram за доли секунды.
+                    .setResolutionSelector(
+                        androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                androidx.camera.core.resolutionselector.ResolutionStrategy(
+                                    Size(1280, 960),
+                                    androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                )
+                            )
+                            .build()
+                    )
                     .build()
 
                 val analysis = ImageAnalysis.Builder()
@@ -149,6 +161,7 @@ class CameraController(
     }
 
     fun setEmergencyRecording(active: Boolean) {
+        videoRecorder.eventDurationSecs = eventClipSecs
         if (active) {
             videoCapture?.let { capture ->
                 videoRecorder.startEventRecording(capture, withAudio = recordAudioEnabled, emergency = true) { _, _ -> }
@@ -157,6 +170,10 @@ class CameraController(
             videoRecorder.stopEventRecording(keepEmergency = false)
         }
     }
+
+    fun isRecording(): Boolean = videoRecorder.isRecording()
+
+    fun recordingStartedAtMs(): Long = videoRecorder.recordingStartedAtMs
 
     fun stop() {
         videoRecorder.stopAll()

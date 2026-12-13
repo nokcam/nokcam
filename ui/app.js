@@ -176,13 +176,31 @@
     ["TIME", "Часы устройства расходятся", "Включите автоматическое время и часовой пояс в настройках Android."]
   ];
 
+  function fmtElapsed(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000));
+    return (s < 600 ? "0" : "") + Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + (s % 60);
+  }
+
+  function updateRecBadge() {
+    var badge = document.getElementById("recBadge");
+    if (!badge) return;
+    var c = state.core || {};
+    if (c.recording && c.recording_since_ms) {
+      badge.style.display = "inline-flex";
+      var t = document.getElementById("recTime");
+      if (t) t.textContent = fmtElapsed(Date.now() - c.recording_since_ms);
+    } else {
+      badge.style.display = "none";
+    }
+  }
+
   var lastCamFrame = "";
   function gridHtml(showHits) {
     var cells = "";
     for (var i = 0; i < 144; i++) cells += "<div></div>";
     var src = lastCamFrame ? ' src="data:image/jpeg;base64,' + lastCamFrame + '"' : "";
     var phStyle = lastCamFrame ? ' style="display:none"' : "";
-    return '<div class="preview-wrap"><img id="camFrame"' + src + ' alt=""><div class="preview-placeholder" id="previewPh"' + phStyle + '>' + (lang === "ru" ? "Камера подключается…" : "Connecting to camera…") + '</div><div class="grid" id="motionGrid" data-hits="' + (showHits ? "1" : "0") + '">' + cells + "</div></div>";
+    return '<div class="preview-wrap"><div class="rec-badge" id="recBadge" style="display:none">● REC <span id="recTime">00:00</span></div><img id="camFrame"' + src + ' alt=""><div class="preview-placeholder" id="previewPh"' + phStyle + '>' + (lang === "ru" ? "Камера подключается…" : "Connecting to camera…") + '</div><div class="grid" id="motionGrid" data-hits="' + (showHits ? "1" : "0") + '">' + cells + "</div></div>";
   }
 
   // ---------- МАСТЕР ПЕРВЫХ 5 МИНУТ ----------
@@ -322,7 +340,10 @@
     var alertActions = "";
     if (hasAlert) {
       var al = alerts[0];
-      alertActions = '<div class="card">' +
+      var recStatus = core.recording
+        ? '<div class="rec-line">● ' + (lang === "ru" ? "Идёт запись видео" : "Recording video") + ' · ' + fmtElapsed(Date.now() - (core.recording_since_ms || Date.now())) + '</div>'
+        : ((al.videos && al.videos.length) ? '<p class="muted">✓ ' + (lang === "ru" ? "Ролик события сохранён" : "Event clip saved") + '</p>' : "");
+      alertActions = '<div class="card">' + recStatus +
         (al.after_false_alarm ? '<p class="muted">' + (lang === "ru" ? "Новое движение после отметки «ложное»" : "New motion after a false-alarm mark") + "</p>" : "") +
         '<button class="btn" onclick="NokcamUI.markFalse(\'' + al.id + '\')">' + ic("check", true) + (lang === "ru" ? "Всё в порядке (ложная)" : "All clear (false alarm)") + "</button>" +
         (al.status !== "confirmed" ? '<button class="btn secondary" onclick="NokcamUI.confirmAlert(\'' + al.id + '\')">' + (lang === "ru" ? "Подтвердить угрозу — непрерывная запись" : "Confirm threat — continuous recording") + "</button>" : "") +
@@ -435,6 +456,8 @@
       '<div class="row"><span class="label">' + (lang === "ru" ? "Звук в записях" : "Record audio") + '<span class="sub">' + (lang === "ru" ? "В ряде стран требует предупреждения людей" : "May require notifying people by law") + '</span></span>' +
         toggleHtml(!!st.record_audio, "NokcamUI.toggleRecordAudio()") + "</div>" +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Сирена по умолчанию" : "Default siren") + '</span><span class="value">' + (st.siren_default_secs || 30) + " " + (lang === "ru" ? "с" : "s") + '</span></div>' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Ролик события" : "Event clip length") + '<span class="sub">' + (lang === "ru" ? "Короткий ролик сразу открывается в Telegram" : "Short clip plays right in Telegram") + '</span></span><div class="chips" style="margin:0">' +
+        [10, 15, 30].map(function (s) { var cur = st.event_clip_secs || 15; return '<button class="chip ' + (cur === s ? "active" : "") + '" onclick="NokcamUI.setEventClip(' + s + ')">' + s + " " + (lang === "ru" ? "с" : "s") + "</button>"; }).join("") + "</div></div>" +
       '<button class="btn secondary" onclick="NokcamUI.testSiren()">' + (lang === "ru" ? "Проверить тихо (3 с)" : "Quiet test (3 s)") + '</button></div>' +
 
       '<div class="card"><h2>' + (lang === "ru" ? "Хранение" : "Storage") + '</h2>' +
@@ -560,6 +583,7 @@
       app.innerHTML = '<div class="screen">' + renderHome(state.core || {}) + "</div>";
       startPreview();
       refreshWifi();
+      updateRecBadge();
     }
   }
 
@@ -686,6 +710,7 @@
     },
     armNow: function () { if (bridge && bridge.armNow) bridge.armNow(); render(); },
     setExitDelay: function (secs) { if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ exit_delay_secs: secs })); render(); },
+    setEventClip: function (secs) { if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ event_clip_secs: secs })); render(); },
     cancelArm: function () { if (bridge && bridge.cancelArm) bridge.cancelArm(); render(); },
     requestDisarm: function () {
       if (saved.pinSet) openPinSheet("");
@@ -908,9 +933,10 @@
   render();
   setInterval(function () {
     if (state.step !== "main" || state.subScreen === "zones" || state.overlay) return;
-    var prev = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length : "";
+    var prev = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) : "";
     refreshCore();
-    var next = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length : "";
+    var next = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) : "";
+    updateRecBadge();
     if (prev !== next) {
       render();
     } else if (state.core && state.core.guard === "arming") {

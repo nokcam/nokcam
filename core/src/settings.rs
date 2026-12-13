@@ -45,10 +45,17 @@ pub struct DeviceSettings {
     /// Время на выход из помещения до начала тревог (секунды).
     #[serde(default = "default_exit_delay")]
     pub exit_delay_secs: u32,
+    /// Длительность видеоролика обычного события движения (секунды).
+    #[serde(default = "default_event_clip")]
+    pub event_clip_secs: u32,
 }
 
 fn default_exit_delay() -> u32 {
     60
+}
+
+fn default_event_clip() -> u32 {
+    15
 }
 
 impl Default for DeviceSettings {
@@ -79,6 +86,7 @@ impl Default for DeviceSettings {
             language: "ru".to_string(),
             heartbeat_enabled: true,
             exit_delay_secs: 60,
+            event_clip_secs: 15,
         }
     }
 }
@@ -113,6 +121,9 @@ impl DeviceSettings {
         }
         if self.exit_delay_secs > 300 {
             return Err("Задержка выхода должна быть от 0 до 300 с".to_string());
+        }
+        if !(5..=120).contains(&self.event_clip_secs) {
+            return Err("Длительность ролика события должна быть от 5 до 120 с".to_string());
         }
         Ok(())
     }

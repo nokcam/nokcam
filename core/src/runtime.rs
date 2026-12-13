@@ -114,6 +114,8 @@ pub struct CoreRuntime {
     pub pin_limiter: RateLimiter,
     pub hearing: crate::night::NightHearing,
     pub pending_telegram_edits: Vec<String>,
+    /// Момент начала текущей записи видео (только в памяти, сообщается Android-прослойкой).
+    pub recording_started_at_ms: Option<i64>,
     settings_store: SettingsStore,
     state_path: PathBuf,
     journal: EventJournal,
@@ -155,6 +157,7 @@ impl CoreRuntime {
             pin_limiter: RateLimiter::new(3, 1_000, 60_000),
             hearing,
             pending_telegram_edits: persisted.pending_telegram_edits,
+            recording_started_at_ms: None,
             settings_store,
             state_path,
             journal,
