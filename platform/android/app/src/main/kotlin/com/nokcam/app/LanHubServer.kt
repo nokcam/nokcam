@@ -130,6 +130,26 @@ object LanHubServer {
                         NativeBridge.ingestPeerEvent(deviceId, kind, thumbPath)
                         respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
                     }
+                    method == "GET" && path.startsWith("/live/") -> {
+                        val segments = path.removePrefix("/live/").split("/")
+                        val liveToken = segments.firstOrNull().orEmpty()
+                        if (!NativeBridge.validateLiveToken(liveToken)) {
+                            respond(s.getOutputStream(), 403, JSONObject().put("ok", false).put("error", "Сеанс просмотра истёк"))
+                        } else if (segments.size == 1) {
+                            val html = """
+                                <!doctype html><html><head><meta charset="utf-8">
+                                <meta name="viewport" content="width=device-width,initial-scale=1">
+                                <style>body{margin:0;background:#0b1220;color:#e2e8f0;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh}
+                                img{width:100%;height:100vh;object-fit:cover;display:block;background:#000}p{position:fixed;bottom:4px;left:0;right:0;text-align:center;font-size:13px;opacity:.75;margin:0}</style></head>
+                                <body><img src="/live/$liveToken/stream" alt="live"><p>nokcam · прямой эфир · сеанс до 60 секунд</p></body></html>
+                            """.trimIndent()
+                            respondHtml(s.getOutputStream(), 200, html)
+                        } else if (segments.size == 2 && segments[1] == "stream") {
+                            streamLive(s, liveToken)
+                        } else {
+                            respond(s.getOutputStream(), 404, JSONObject().put("ok", false))
+                        }
+                    }
                     else -> respond(s.getOutputStream(), 404, JSONObject().put("ok", false))
                 }
             }
@@ -172,6 +192,52 @@ object LanHubServer {
             readLineBytes(input) // завершающий CRLF чанка
         }
         return out.toByteArray()
+    }
+
+    /** MJPEG-поток 4 кадра/с на время жизни одноразового токена (ТЗ, п. 5.5). */
+    private fun streamLive(socket: Socket, token: String) {
+        val out = socket.getOutputStream()
+        try {
+            out.write(
+                ("HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=nokcamframe\r\n" +
+                    "Cache-Control: no-cache, no-store\r\nCross-Origin-Resource-Policy: cross-origin\r\n" +
+                    "Access-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+            )
+            out.flush()
+            val deadline = System.currentTimeMillis() + 60_000L
+            var lastSentAt = 0L
+            while (System.currentTimeMillis() < deadline && NativeBridge.validateLiveToken(token)) {
+                val frame = GuardEngine.latestLiveFrame()
+                if (frame != null && frame.second > lastSentAt) {
+                    lastSentAt = frame.second
+                    val jpeg = frame.first
+                    out.write(
+                        ("--nokcamframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.size}\r\n\r\n").toByteArray(Charsets.UTF_8)
+                    )
+                    out.write(jpeg)
+                    out.write("\r\n".toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } else {
+                    Thread.sleep(150)
+                }
+            }
+        } catch (e: java.io.IOException) {
+            // Зритель закрыл страницу или оборвалось соединение — штатное завершение сеанса.
+            Log.i("nokcam", "Поток «Вживую» завершён: ${e.javaClass.simpleName}")
+        } finally {
+            NativeBridge.stopLiveSession(token)
+            GuardEngine.onLiveSessionChanged(false)
+        }
+    }
+
+    private fun respondHtml(out: OutputStream, code: Int, html: String) {
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        val reason = if (code == 200) "OK" else "Error"
+        out.write(
+            ("HTTP/1.1 $code $reason\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+        )
+        out.write(bytes)
+        out.flush()
     }
 
     private fun respond(out: OutputStream, code: Int, json: JSONObject) {

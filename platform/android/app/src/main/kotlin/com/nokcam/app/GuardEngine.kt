@@ -45,6 +45,23 @@ object GuardEngine {
     @Volatile private var lastTgOkAt = 0L
     @Volatile private var lastTgError: String? = null
 
+    // Последний кадр превью для сеанса «Вживую» (ТЗ, п. 5.5).
+    @Volatile private var latestLiveJpeg: ByteArray? = null
+    @Volatile private var latestLiveAtMs = 0L
+    @Volatile private var liveSessionActive = false
+    @Volatile private var localPreviewWanted = false
+
+    fun latestLiveFrame(): Pair<ByteArray, Long>? {
+        val bytes = latestLiveJpeg ?: return null
+        return bytes to latestLiveAtMs
+    }
+
+    fun onLiveSessionChanged(active: Boolean) {
+        liveSessionActive = active
+        if (!active) latestLiveJpeg = null
+        cameraController?.previewEnabled = active || localPreviewWanted
+    }
+
     fun ensureTelegramIpPublic() = ensureTelegramIp()
 
     /** Резолвим api.telegram.org штатным API Android: системный getaddrinfo из Rust сбоит после переподключения Wi-Fi. */
@@ -134,6 +151,14 @@ object GuardEngine {
                 LanCameraClient.sendEvent(app, "motion", thumb)
             },
             onPreviewFrame = { base64, motion ->
+                if (liveSessionActive) {
+                    try {
+                        latestLiveJpeg = android.util.Base64.decode(base64, android.util.Base64.NO_WRAP)
+                        latestLiveAtMs = System.currentTimeMillis()
+                    } catch (e: IllegalArgumentException) {
+                        Log.w("nokcam", "Не удалось декодировать кадр для просмотра вживую", e)
+                    }
+                }
                 mainHandler.post {
                     webView?.evaluateJavascript(
                         "window.onPreviewFrame && window.onPreviewFrame('$base64', $motion)",
@@ -216,7 +241,8 @@ object GuardEngine {
     }
 
     fun setPreviewEnabled(enabled: Boolean) {
-        cameraController?.previewEnabled = enabled
+        localPreviewWanted = enabled
+        cameraController?.previewEnabled = enabled || liveSessionActive
     }
 
     fun setEmergencyRecording(active: Boolean) {

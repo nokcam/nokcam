@@ -143,6 +143,7 @@
       (guard !== "armed" || hasAlert ? '<div class="card ' + (hasAlert ? "alert-preview" : "") + '">' + NK.gridHtml() +
         '<div style="display:flex;gap:8px;margin-top:6px">' +
           '<button class="btn sm secondary" onclick="NokcamUI.takeSnapshot()">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + "</button>" +
+          '<button class="btn sm secondary" onclick="NokcamUI.startLiveView()">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + "</button>" +
           (core.has_flash ? '<button class="btn sm ' + (state.torchOn ? "tonal" : "secondary") + '" onclick="NokcamUI.toggleTorch()">' + (state.torchOn ? (lang === "ru" ? "Фонарик вкл" : "Torch on") : (lang === "ru" ? "Фонарик" : "Torch")) + "</button>" : "") +
         "</div></div>" : "") +
       bulkClear + alertActions + (!hasAlert ? lastHtml : "") +

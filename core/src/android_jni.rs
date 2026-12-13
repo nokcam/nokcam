@@ -1973,6 +1973,68 @@ fn pending_oauth_cell() -> &'static Mutex<Option<PendingOAuth>> {
     PENDING.get_or_init(|| Mutex::new(None))
 }
 
+fn live_sessions_cell() -> &'static Mutex<crate::live::LiveSessions> {
+    static LIVE: OnceLock<Mutex<crate::live::LiveSessions>> = OnceLock::new();
+    LIVE.get_or_init(|| Mutex::new(crate::live::LiveSessions::new(60)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_startLiveSession(
+    mut env: JNIEnv,
+    _class: JClass,
+    viewer: JString,
+) -> jstring {
+    let viewer: String = env
+        .get_string(&viewer)
+        .map(|s| s.into())
+        .unwrap_or_else(|_| "ui".to_string());
+    use base64::Engine;
+    use sha2::Digest;
+    let seed = iroh::SecretKey::generate().to_bytes();
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&seed[..16]);
+    let digest = sha2::Sha256::digest(viewer.as_bytes());
+    let chat_id = i64::from_le_bytes(digest[..8].try_into().unwrap_or([0; 8]));
+    let secs = match live_sessions_cell().lock() {
+        Ok(mut mgr) => mgr.issue(&token, chat_id, now_ms()),
+        Err(_) => return to_jstring(env, r#"{"ok":false,"error":"Сеанс занят"}"#.to_string()),
+    };
+    to_jstring(
+        env,
+        serde_json::json!({"ok": true, "token": token, "expires_in_secs": secs}).to_string(),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_validateLiveToken(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+) -> jboolean {
+    let Ok(t) = env.get_string(&token) else {
+        return 0;
+    };
+    let t: String = t.into();
+    let valid = live_sessions_cell()
+        .lock()
+        .map(|mgr| mgr.is_valid(&t, now_ms()))
+        .unwrap_or(false);
+    if valid { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopLiveSession(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+) {
+    if let Ok(t) = env.get_string(&token) {
+        let t: String = t.into();
+        if let Ok(mut mgr) = live_sessions_cell().lock() {
+            mgr.revoke(&t);
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_startOAuthFlow(
     mut env: JNIEnv,
