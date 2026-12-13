@@ -26,6 +26,7 @@ import java.io.File
 class MainActivity : FragmentActivity() {
 
     private lateinit var webView: WebView
+    private var rootLayout: FrameLayout? = null
     private val prefs by lazy { getSharedPreferences("nokcam", Context.MODE_PRIVATE) }
     private val secretStore by lazy { SecretStore(this) }
 
@@ -144,6 +145,7 @@ class MainActivity : FragmentActivity() {
         webView.addJavascriptInterface(NokcamJsBridge(), "NokcamBridge")
 
         val root = FrameLayout(this)
+        rootLayout = root
         setContentView(root)
         GuardEngine.attachUi(this, root, webView)
         root.addView(webView, FrameLayout.LayoutParams(-1, -1))
@@ -807,6 +809,56 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun sealRelayTest(kind: String): String =
             NativeBridge.sealRelayPacket("poco-f3", 42L, kind, "")
+
+        @JavascriptInterface
+        fun startWebRtcLive(deviceId: String): String {
+            val container = rootLayout ?: return "{\"ok\":false,\"error\":\"Нет контейнера\"}"
+            val state = org.json.JSONObject(NativeBridge.homeStateJson())
+            val device = (0 until (state.optJSONArray("devices")?.length() ?: 0))
+                .mapNotNull { state.optJSONArray("devices")?.optJSONObject(it) }
+                .firstOrNull { it.optString("id") == deviceId }
+                ?: return "{\"ok\":false,\"error\":\"Камера не найдена\"}"
+            val secret = LanHubServer.sharedSecret
+            val closeBtn = android.widget.TextView(this@MainActivity).apply {
+                text = "✕"
+                textSize = 22f
+                setTextColor(android.graphics.Color.WHITE)
+                setBackgroundColor(0x99000000.toInt())
+                gravity = android.view.Gravity.CENTER
+                setPadding(36, 12, 36, 12)
+            }
+            val lp = FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END).apply {
+                topMargin = 48
+                marginEnd = 24
+            }
+            closeBtn.setOnClickListener {
+                WebRtcSession.stopViewer()
+                (it.parent as? FrameLayout)?.removeView(it)
+            }
+            WebRtcSession.startViewer(
+                applicationContext,
+                container,
+                exchange = { offer ->
+                    val ans = LanCameraClient.callCamera(device, "/remote/webrtc", org.json.JSONObject(offer), secret)
+                    Log.i("nokcam", "WebRTC SDP exchange ok=${ans.optBoolean("ok")} err=${ans.optString("error")}")
+                    ans
+                },
+                onError = {
+                    WebRtcSession.stopViewer()
+                    runOnUiThread {
+                        container.removeView(closeBtn)
+                        webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
+                    }
+                },
+            )
+            runOnUiThread { container.addView(closeBtn, lp) }
+            return "{\"ok\":true}"
+        }
+
+        @JavascriptInterface
+        fun stopWebRtcLive() {
+            WebRtcSession.stopViewer()
+        }
 
         @JavascriptInterface
         fun sendBluetoothRelay(mac: String, kind: String): Boolean {

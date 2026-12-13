@@ -112,21 +112,27 @@ class VideoRecorder(
             val file = File(ringDir, "pre_${System.currentTimeMillis()}.mp4")
             recordingIsRing = true
             val pending = capture.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
-            recording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
-                when (event) {
-                    is VideoRecordEvent.Start -> {
-                        mainHandler.removeCallbacks(rotateSegment)
-                        mainHandler.postDelayed(rotateSegment, RING_SEGMENT_MS)
+            try {
+                recording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                    when (event) {
+                        is VideoRecordEvent.Start -> {
+                            mainHandler.removeCallbacks(rotateSegment)
+                            mainHandler.postDelayed(rotateSegment, RING_SEGMENT_MS)
+                        }
+                        is VideoRecordEvent.Finalize -> {
+                            mainHandler.removeCallbacks(rotateSegment)
+                            recording = null
+                            recordingIsRing = false
+                            if (event.hasError()) file.delete() else trimRing()
+                            if (ringWanted) maybeStartRing()
+                        }
+                        else -> Unit
                     }
-                    is VideoRecordEvent.Finalize -> {
-                        mainHandler.removeCallbacks(rotateSegment)
-                        recording = null
-                        recordingIsRing = false
-                        if (event.hasError()) file.delete() else trimRing()
-                        if (ringWanted) maybeStartRing()
-                    }
-                    else -> Unit
                 }
+            } catch (e: IllegalStateException) {
+                recordingIsRing = false
+                Log.w("nokcam", "Кольцевая запись отложена — Recorder занят: ${e.message}")
+                mainHandler.postDelayed({ maybeStartRing() }, 500)
             }
         }
     }
@@ -168,6 +174,11 @@ class VideoRecorder(
 
     private fun startSegment(capture: VideoCapture<Recorder>) {
         val alertId = activeAlertId ?: return
+        if (recording != null) {
+            // Предыдущий сегмент ещё останавливается — ждём Finalize, иначе CameraX бросит IllegalStateException.
+            mainHandler.postDelayed({ startSegment(capture) }, 250)
+            return
+        }
         val file = File(outputDir, "seg_${dateFormat.format(Date())}_${System.currentTimeMillis() % 1000}.mp4")
         val pending = capture.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
         if (withAudioEnabled && ContextCompat.checkSelfPermission(
@@ -177,7 +188,8 @@ class VideoRecorder(
             pending.withAudioEnabled()
         }
         recordingIsRing = false
-        recording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+        try {
+            recording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
                     Log.i("nokcam", "Начата запись сегмента ${file.name} (событие $alertId)")
@@ -205,6 +217,10 @@ class VideoRecorder(
                 }
                 else -> Unit
             }
+        }
+        } catch (e: IllegalStateException) {
+            Log.w("nokcam", "Recorder ещё занят предыдущим сегментом, повтор через 500 мс: ${e.message}")
+            mainHandler.postDelayed({ startSegment(capture) }, 500)
         }
     }
 

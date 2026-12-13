@@ -238,6 +238,11 @@ object LanHubServer {
                                 }
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
                             }
+                            "/remote/webrtc" -> {
+                                GuardEngine.startCamera()
+                                val res = JSONObject(WebRtcSession.handleOffer(ctx, JSONObject(body).optString("sdp")))
+                                respond(s.getOutputStream(), 200, res)
+                            }
                             else -> respond(s.getOutputStream(), 404, JSONObject().put("ok", false))
                         }
                     }
