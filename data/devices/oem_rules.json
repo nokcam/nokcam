@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "families": {
+    "xiaomi": {
+      "quirks": [
+        "autostart_required",
+        "aggressive_doze",
+        "background_popup_permission"
+      ],
+      "autostart_intent": "com.miui.securitycenter/com.miui.permcenter.autostart.AutoStartManagementActivity",
+      "battery_intent": "com.miui.powerkeeper/.ui.HiddenAppsConfigActivity",
+      "notes": "Включить автозапуск и «Нет ограничений» в экономии батареи, иначе HyperOS/MIUI останавливает камеру."
+    },
+    "samsung": {
+      "quirks": [
+        "sleeping_apps"
+      ],
+      "autostart_intent": "com.samsung.android.lool/com.samsung.android.sm.battery.ui.BatteryActivity",
+      "notes": "Добавить nokcam в исключения оптимизации батареи."
+    },
+    "oppo": {
+      "quirks": [
+        "autostart_required",
+        "aggressive_doze",
+        "background_popup_permission"
+      ],
+      "autostart_intent": "com.coloros.safecenter/.permission.startup.StartupAppListActivity",
+      "notes": "Разрешить автозапуск и работу в фоне в Oppo/Realme/OnePlus (ColorOS)."
+    },
+    "vivo": {
+      "quirks": [
+        "autostart_required",
+        "aggressive_doze"
+      ],
+      "autostart_intent": "com.vivo.permissionmanager/.activity.BgStartUpManagerActivity",
+      "notes": "Разрешить «Фоновый запуск» и высокий фоновый расход энергии."
+    },
+    "huawei": {
+      "quirks": [
+        "protected_apps_required",
+        "aggressive_doze"
+      ],
+      "autostart_intent": "com.huawei.systemmanager/.startupmgr.ui.StartupNormalAppListActivity",
+      "notes": "Добавить в «Защищённые приложения» и отключить автоматическое управление батареей."
+    },
+    "transsion": {
+      "quirks": [
+        "aggressive_doze",
+        "autostart_required"
+      ],
+      "autostart_intent": "",
+      "notes": "Tecno/Infinix/Itel: отключить экономию батареи для nokcam и разрешить автозапуск."
+    },
+    "motorola": {
+      "quirks": [],
+      "autostart_intent": "",
+      "notes": "Почти чистый Android, достаточно исключения из оптимизации."
+    },
+    "nokia": {
+      "quirks": [],
+      "autostart_intent": "",
+      "notes": "Достаточно исключения из оптимизации батареи."
+    },
+    "lenovo": {
+      "quirks": [
+        "autostart_required"
+      ],
+      "autostart_intent": "",
+      "notes": "Проверить раздел автозапуска Lenovo."
+    },
+    "asus": {
+      "quirks": [
+        "autostart_required"
+      ],
+      "autostart_intent": "",
+      "notes": "Добавить в автозапуск Asus."
+    },
+    "zte": {
+      "quirks": [
+        "autostart_required"
+      ],
+      "autostart_intent": "",
+      "notes": "Проверить разрешения фона ZTE/nubia."
+    }
+  }
+}

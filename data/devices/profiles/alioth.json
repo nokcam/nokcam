@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "manufacturer": "Xiaomi",
+  "model": "M2012K11AG",
+  "device": "alioth",
+  "name": "POCO F3",
+  "family": "xiaomi",
+  "android_min": 11,
+  "android_max": 14,
+  "ram_mb": 8192,
+  "quirks": [
+    "autostart_required",
+    "aggressive_doze",
+    "background_popup_permission"
+  ],
+  "features": {
+    "h264": true,
+    "hevc": true,
+    "flash": true,
+    "accel": true,
+    "gyro": true,
+    "multi_cam": true,
+    "api24_css_fallback": false
+  },
+  "verified_on": [
+    {
+      "os_build": "HyperOS 1.0.5 / Android 13 (SDK 33)",
+      "date": "2026-12-13",
+      "result": "pass",
+      "notes": "Обе камеры, MJPEG 20 к/с, P2P, BLE-ретранслятор, OAuth облаков"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "manufacturer": "Xiaomi",
+  "model": "23049PCD8G",
+  "device": "marble",
+  "name": "POCO F5",
+  "family": "xiaomi",
+  "android_min": 13,
+  "android_max": 15,
+  "ram_mb": 12288,
+  "quirks": [
+    "autostart_required",
+    "aggressive_doze"
+  ],
+  "features": {
+    "h264": true,
+    "hevc": true,
+    "flash": true,
+    "accel": true,
+    "gyro": true,
+    "multi_cam": true
+  },
+  "verified_on": []
+}

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "manufacturer": "OnePlus",
+  "model": "ONEPLUS A6003",
+  "device": "enchilada",
+  "name": "OnePlus 6",
+  "family": "oppo",
+  "android_min": 8,
+  "android_max": 11,
+  "ram_mb": 8192,
+  "quirks": [
+    "autostart_required",
+    "aggressive_doze"
+  ],
+  "features": {
+    "h264": true,
+    "hevc": true,
+    "flash": true,
+    "accel": true,
+    "gyro": true,
+    "multi_cam": true
+  },
+  "verified_on": []
+}
