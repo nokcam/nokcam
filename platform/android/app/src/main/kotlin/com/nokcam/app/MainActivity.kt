@@ -356,6 +356,9 @@ class MainActivity : FragmentActivity() {
         fun markFalseAlarm(alertId: String): String = NativeBridge.markFalseAlarm(alertId)
 
         @JavascriptInterface
+        fun markAllFalseAlarms(): Int = NativeBridge.markAllFalseAlarms()
+
+        @JavascriptInterface
         fun undoFalseAlarm(alertId: String): Boolean = NativeBridge.undoFalseAlarm(alertId)
 
         @JavascriptInterface

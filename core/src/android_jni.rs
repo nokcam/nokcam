@@ -376,6 +376,18 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_markFalseAlarm(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_markAllFalseAlarms(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    rt.mark_all_false_alarms(now_ms()) as jint
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_undoFalseAlarm(
     mut env: JNIEnv,
     _class: JClass,

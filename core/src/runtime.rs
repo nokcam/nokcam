@@ -454,6 +454,30 @@ impl CoreRuntime {
         Ok(result)
     }
 
+    /// Массовое закрытие накопленных тревог: порог самообучения меняем один раз по последнему событию.
+    pub fn mark_all_false_alarms(&mut self, now_ms: i64) -> usize {
+        let mut latest: Option<(u8, f32, [u64; 3])> = None;
+        let mut count = 0;
+        for alert in &mut self.alerts {
+            if matches!(alert.status, AlertStatus::Active | AlertStatus::Confirmed) {
+                alert.status = AlertStatus::FalseAlarm;
+                alert.emergency_recording = false;
+                latest = Some((alert.hour, alert.base_ratio, alert.changed_cells));
+                if !self.pending_telegram_edits.contains(&alert.id) {
+                    self.pending_telegram_edits.push(alert.id.clone());
+                }
+                count += 1;
+            }
+        }
+        if let Some((hour, base, cells)) = latest {
+            self.adaptive.mark_false_alarm(hour, base, cells, now_ms);
+        }
+        if count > 0 {
+            let _ = self.persist();
+        }
+        count
+    }
+
     pub fn undo_false_alarm(&mut self, alert_id: &str) -> Result<(), String> {
         let alert = self
             .alerts

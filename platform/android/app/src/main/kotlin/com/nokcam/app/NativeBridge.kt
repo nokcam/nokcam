@@ -31,6 +31,9 @@ object NativeBridge {
     external fun markFalseAlarm(alertId: String): String
 
     @JvmStatic
+    external fun markAllFalseAlarms(): Int
+
+    @JvmStatic
     external fun undoFalseAlarm(alertId: String): Boolean
 
     @JvmStatic

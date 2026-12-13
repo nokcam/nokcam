@@ -111,12 +111,17 @@
   }
 
   var toastTimer = null;
-  function toast(msg) {
+  function toast(msg, actionLabel, actionFn) {
     state.toastMsg = msg;
     var el = document.getElementById("overlay");
-    if (!state.overlay) el.innerHTML = '<div class="toast">' + esc(msg) + "</div>";
+    if (!state.overlay) {
+      var btn = actionLabel ? '<button class="toast-action" onclick="NokcamUI.runToastAction()">' + esc(actionLabel) + "</button>" : "";
+      el.innerHTML = '<div class="toast"><span>' + esc(msg) + "</span>" + btn + "</div>";
+      state.toastAction = actionFn || null;
+    }
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { state.toastMsg = ""; if (!state.overlay) el.innerHTML = ""; }, 2600);
+    var delay = actionLabel ? 6000 : 2600;
+    toastTimer = setTimeout(function () { state.toastMsg = ""; state.toastAction = null; if (!state.overlay) el.innerHTML = ""; }, delay);
   }
 
   function openSheet(html) {
@@ -368,7 +373,11 @@
         '<a href="#" onclick="NokcamUI.go(\'telegram\');return false" style="color:inherit;font-weight:600">' + (lang === "ru" ? "Подключить" : "Connect") + "</a></p></div>"
       : "";
 
-    return '<h1 style="margin:0 0 10px">' + t("nav_home") + "</h1>" + noTgWarn + hero +
+    var bulkClear = (alerts.length > 1)
+      ? '<button class="btn tonal" style="margin:-4px 0 14px" onclick="NokcamUI.markAllFalse()">' + ic("check", true) + (lang === "ru" ? "Закрыть все события (" : "Close all events (") + alerts.length + ")</button>"
+      : "";
+
+    return '<h1 style="margin:0 0 10px">' + t("nav_home") + "</h1>" + noTgWarn + hero + bulkClear +
       '<div class="card">' + gridHtml() +
       '<div class="row" style="padding-bottom:0"><span class="label">' + esc(place) + '</span><span class="value" id="wifiVal">' + esc(state.wifiText || "") + "</span></div>" +
       '<div style="display:flex;gap:8px;margin-top:10px">' +
@@ -425,8 +434,13 @@
             ic("chevron", true) + "</div>";
         }).join("");
 
+    var activeCount = (core.active_alerts || []).length;
+    var bulkBtn = activeCount > 0
+      ? '<button class="btn tonal" style="margin:0 0 12px" onclick="NokcamUI.markAllFalse()">' + ic("check", true) + (lang === "ru" ? "Закрыть все ждущие (" : "Close all unanswered (") + activeCount + ")</button>"
+      : "";
+
     return '<h1 style="margin:0 0 10px">' + t("nav_events") + '</h1><div class="card filled">' + summary + "</div>" +
-      '<div class="chips">' + chips + "</div>" +
+      '<div class="chips">' + chips + "</div>" + bulkBtn +
       '<div class="card">' + list + "</div>";
   }
 
@@ -739,12 +753,27 @@
       var res = bridge && bridge.markFalseAlarm ? JSON.parse(bridge.markFalseAlarm(id)) : { ok: true, old_ratio: 0.04, new_ratio: 0.045, hour: 12 };
       if (!res.ok) { toast(res.error || "Error"); return; }
       render();
-      openSheet('<h2>' + (lang === "ru" ? "Отмечено как ложное" : "Marked as false alarm") + '</h2>' +
-        '<p>' + (lang === "ru" ? "Охрана остаётся включённой. Порог детектора для часа " : "Guard stays on. Detector threshold for ") + res.hour + ":00–" + ((res.hour + 1) % 24) + ":00: <b>" +
-        (res.old_ratio * 100).toFixed(1) + "% → " + (res.new_ratio * 100).toFixed(1) + "%</b>" +
-        (res.reached_cap ? (lang === "ru" ? " (достигнут безопасный максимум — помогут зоны «не следить»)" : " (safety cap reached — use ignored zones)") : "") + "</p>" +
-        '<button class="btn secondary" onclick="NokcamUI.undoFalse(\'' + id + '\')">' + t("undo") + '</button>' +
-        '<button class="btn" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Понятно" : "Got it") + "</button>");
+      var msg = (lang === "ru" ? "Закрыто · Порог для часа " : "Closed · Hourly threshold ") + res.hour + ":00: " +
+        (res.old_ratio * 100).toFixed(1) + "% → " + (res.new_ratio * 100).toFixed(1) + "%";
+      toast(msg, lang === "ru" ? "Отменить" : "Undo", function () { NokcamUI.undoFalse(id); });
+    },
+    markAllFalse: function () {
+      var ids = ((state.core && state.core.active_alerts) || []).map(function (a) { return a.id; });
+      if (!ids.length) return;
+      var n = bridge && bridge.markAllFalseAlarms ? bridge.markAllFalseAlarms() : ids.length;
+      render();
+      toast((lang === "ru" ? "Закрыто событий: " : "Events closed: ") + n, lang === "ru" ? "Отменить" : "Undo", function () {
+        if (bridge && bridge.undoFalseAlarm) ids.forEach(function (id) { bridge.undoFalseAlarm(id); });
+        toast(lang === "ru" ? "Закрытие отменено" : "Undo complete");
+        render();
+      });
+    },
+    runToastAction: function () {
+      var fn = state.toastAction;
+      state.toastAction = null;
+      if (toastTimer) clearTimeout(toastTimer);
+      if (!state.overlay) document.getElementById("overlay").innerHTML = "";
+      if (fn) fn();
     },
     undoFalse: function (id) {
       if (bridge && bridge.undoFalseAlarm) bridge.undoFalseAlarm(id);
