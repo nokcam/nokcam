@@ -74,7 +74,9 @@ object WebRtcSession {
             if (state == PeerConnection.IceGatheringState.COMPLETE) latch.countDown()
         }
         override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
-        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) = Unit
+        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+            Log.i(TAG, "WebRTC ICE state: $state")
+        }
         override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
         override fun onIceCandidate(candidate: IceCandidate?) = Unit
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
@@ -179,6 +181,8 @@ object WebRtcSession {
             val frame = VideoFrame(buffer, 0, System.nanoTime())
             source.capturerObserver.onFrameCaptured(frame)
             frame.release()
+            pushedFrames++
+            if (pushedFrames % 30L == 1L) Log.i(TAG, "WebRTC передано кадров: $pushedFrames (${w}x$h)")
         } catch (e: Exception) {
             Log.w(TAG, "Ошибка передачи кадра в WebRTC: ${e.message}")
         }
@@ -186,12 +190,20 @@ object WebRtcSession {
 
     fun isOutgoingActive(): Boolean = outPeer != null
 
+    private val webrtcExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    @Volatile private var pushedFrames = 0L
+
     @Synchronized
     fun stopOutgoing() {
-        try { outPeer?.close() } catch (_: Exception) {}
-        try { outSource?.dispose() } catch (_: Exception) {}
+        val pc = outPeer
+        val src = outSource
         outPeer = null
         outSource = null
+        pushedFrames = 0L
+        webrtcExecutor.execute {
+            try { pc?.close() } catch (_: Exception) {}
+            try { src?.dispose() } catch (_: Exception) {}
+        }
     }
 
     /** Зритель: создать offer, обменяться SDP через `exchange` и вывести поток на `SurfaceViewRenderer`. */
@@ -215,12 +227,20 @@ object WebRtcSession {
                         main.post { track?.addSink(renderer) }
                     }
                 }) ?: throw IllegalStateException("PeerConnection недоступен")
+                pc.addTransceiver(
+                    org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+                    RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
+                )
                 viewerPeer = pc
 
                 Thread {
                     try {
                         val offerLatch = CountDownLatch(1)
                         var offerSdp = ""
+                        val constraints = MediaConstraints().apply {
+                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
+                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
+                        }
                         pc.createOffer(object : org.webrtc.SdpObserver {
                             override fun onCreateSuccess(sdp: SessionDescription?) {
                                 if (sdp != null) {
@@ -231,7 +251,7 @@ object WebRtcSession {
                             override fun onSetSuccess() { offerLatch.countDown() }
                             override fun onCreateFailure(error: String?) { offerLatch.countDown() }
                             override fun onSetFailure(error: String?) { offerLatch.countDown() }
-                        }, MediaConstraints())
+                        }, constraints)
                         offerLatch.await(3, TimeUnit.SECONDS)
                         gate.await(2, TimeUnit.SECONDS)
                         val localOffer = pc.localDescription?.description ?: offerSdp
@@ -255,16 +275,17 @@ object WebRtcSession {
         }
     }
 
-    @Synchronized
     fun stopViewer() {
-        val close = {
-            try { viewerPeer?.close() } catch (_: Exception) {}
-            viewerPeer = null
-            try { viewerRenderer?.release() } catch (_: Exception) {}
-            (viewerRenderer?.parent as? ViewGroup)?.removeView(viewerRenderer)
-            viewerRenderer = null
+        val pc = viewerPeer
+        val renderer = viewerRenderer
+        viewerPeer = null
+        viewerRenderer = null
+        val detach = { (renderer?.parent as? ViewGroup)?.removeView(renderer) }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) detach()
+        else android.os.Handler(android.os.Looper.getMainLooper()).post { detach() }
+        webrtcExecutor.execute {
+            try { pc?.close() } catch (_: Exception) {}
+            try { renderer?.release() } catch (_: Exception) {}
         }
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) close()
-        else android.os.Handler(android.os.Looper.getMainLooper()).post { close() }
     }
 }
