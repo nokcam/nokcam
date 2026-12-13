@@ -104,8 +104,9 @@ class MainActivity : FragmentActivity() {
         val contents = result.contents ?: return@registerForActivityResult
         try {
             val json = org.json.JSONObject(contents)
+            val p2p = json.optString("p2p", "").takeIf { it.isNotBlank() }
             val res = LanCameraClient.pair(
-                this, json.optString("ip"), json.optString("code"), android.os.Build.MODEL,
+                this, json.optString("ip"), json.optString("code"), android.os.Build.MODEL, p2p,
             )
             webView.evaluateJavascript("window.onLanPaired && window.onLanPaired($res)", null)
         } catch (e: Exception) {
@@ -711,15 +712,18 @@ class MainActivity : FragmentActivity() {
         fun getPairingQr(): String {
             return try {
                 LanHubServer.start(applicationContext)
+                val p2p = P2pTransport.ensureHub(applicationContext)
                 val offer = org.json.JSONObject(NativeBridge.createPairingOffer())
                 val payload = org.json.JSONObject()
                     .put("v", 1)
                     .put("ip", LanHubServer.localIp)
                     .put("port", LanHubServer.PORT)
                     .put("code", offer.optString("code"))
-                    .toString()
+                if (p2p.optBoolean("ok")) {
+                    payload.put("p2p", p2p.optString("addr"))
+                }
                 val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
-                    payload, com.google.zxing.BarcodeFormat.QR_CODE, 512, 512,
+                    payload.toString(), com.google.zxing.BarcodeFormat.QR_CODE, 512, 512,
                 )
                 val bmp = android.graphics.Bitmap.createBitmap(512, 512, android.graphics.Bitmap.Config.ARGB_8888)
                 for (x in 0 until 512) for (y in 0 until 512) {
@@ -732,6 +736,8 @@ class MainActivity : FragmentActivity() {
                     .put("ok", true)
                     .put("code", offer.optString("code"))
                     .put("ip", LanHubServer.localIp)
+                    .put("p2pOk", p2p.optBoolean("ok"))
+                    .put("p2pError", p2p.optString("error", ""))
                     .put("png", "data:image/png;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP))
                     .toString()
             } catch (e: Exception) {
@@ -739,6 +745,9 @@ class MainActivity : FragmentActivity() {
                 "{\"ok\":false}"
             }
         }
+
+        @JavascriptInterface
+        fun getP2pStatus(): String = P2pTransport.status().toString()
 
         @JavascriptInterface
         fun startQrScan() {

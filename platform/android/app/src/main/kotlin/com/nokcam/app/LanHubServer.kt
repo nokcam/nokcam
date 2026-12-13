@@ -61,29 +61,31 @@ object LanHubServer {
         try {
             socket.use { s ->
                 s.soTimeout = 5_000
-                val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
-                val requestLine = reader.readLine() ?: return
+                // Читаем заголовки и тело через один BufferedInputStream: Content-Length
+                // задан в байтах, поэтому CharArray/BufferedReader искажал длину UTF-8 тела.
+                val input = java.io.BufferedInputStream(s.getInputStream())
+                val requestLine = readLineBytes(input) ?: return
                 val parts = requestLine.split(" ")
                 if (parts.size < 2) return
                 val method = parts[0]
                 val path = parts[1]
                 var contentLength = 0
+                var chunked = false
                 var token = ""
                 while (true) {
-                    val line = reader.readLine() ?: break
+                    val line = readLineBytes(input) ?: break
                     if (line.isEmpty()) break
                     val lower = line.lowercase()
                     if (lower.startsWith("content-length:")) contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                    if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) chunked = true
                     if (lower.startsWith("x-nokcam-token:")) token = line.substringAfter(":").trim()
                 }
-                val bodyChars = CharArray(contentLength.coerceAtMost(2_000_000))
-                var readTotal = 0
-                while (readTotal < bodyChars.size) {
-                    val n = reader.read(bodyChars, readTotal, bodyChars.size - readTotal)
-                    if (n < 0) break
-                    readTotal += n
+                val bodyBytes = if (chunked) {
+                    readChunkedBytes(input)
+                } else {
+                    readExactBytes(input, contentLength.coerceAtMost(2_000_000))
                 }
-                val body = String(bodyChars, 0, readTotal)
+                val body = bodyBytes.toString(Charsets.UTF_8)
 
                 when {
                     method == "GET" && path == "/ping" -> {
@@ -134,6 +136,42 @@ object LanHubServer {
         } catch (e: Exception) {
             Log.w("nokcam", "Ошибка обработки локального запроса", e)
         }
+    }
+
+    private fun readLineBytes(input: java.io.InputStream): String? {
+        val out = java.io.ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (out.size() == 0) null else out.toString(Charsets.UTF_8.name())
+            if (b == '\n'.code) return out.toString(Charsets.UTF_8.name())
+            if (b != '\r'.code) out.write(b)
+        }
+    }
+
+    private fun readExactBytes(input: java.io.InputStream, size: Int): ByteArray {
+        val out = ByteArray(size)
+        var offset = 0
+        while (offset < size) {
+            val n = input.read(out, offset, size - offset)
+            if (n < 0) break
+            offset += n
+        }
+        return if (offset == size) out else out.copyOf(offset)
+    }
+
+    private fun readChunkedBytes(input: java.io.InputStream): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        while (true) {
+            val sizeLine = readLineBytes(input)?.substringBefore(";")?.trim() ?: break
+            val size = sizeLine.toIntOrNull(16) ?: break
+            if (size == 0) {
+                readLineBytes(input)
+                break
+            }
+            out.write(readExactBytes(input, size))
+            readLineBytes(input) // завершающий CRLF чанка
+        }
+        return out.toByteArray()
     }
 
     private fun respond(out: OutputStream, code: Int, json: JSONObject) {

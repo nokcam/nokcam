@@ -9,85 +9,149 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Клиент камеры: сопряжение с «мозгом» и отправка событий/миниатюр по локальной сети. */
+/**
+ * Клиент камеры: сопряжение с «мозгом» и отправка событий/миниатюр.
+ * Сначала пробует прямой адрес в локальной сети; если «мозг» в другой сети или за NAT —
+ * автоматически использует зашифрованный P2P-туннель (ТЗ, 5.5).
+ */
 object LanCameraClient {
     private const val TAG = "nokcam"
 
-    fun pair(ctx: Context, hubIp: String, code: String, deviceName: String): JSONObject {
+    fun pair(
+        ctx: Context,
+        hubIp: String,
+        code: String,
+        deviceName: String,
+        p2pAddrJson: String? = null,
+    ): JSONObject {
+        // Поднимаем P2P-клиент заранее, чтобы передать «мозгу» наш настоящий публичный ключ.
+        val p2pPort = p2pAddrJson?.let { raw ->
+            val started = P2pTransport.ensureClient(ctx, raw)
+            if (started.optBoolean("ok")) started.optInt("port", 0) else 0
+        } ?: 0
+        val ownKey = P2pTransport.status().optString("endpoint_id", "").ifEmpty {
+            "local-${android.os.Build.MODEL}"
+        }
         val body = JSONObject()
             .put("code", code)
             .put("name", deviceName)
-            .put("public_key", "local-${android.os.Build.MODEL}")
-        val res = postJson("http://$hubIp:${LanHubServer.PORT}/pair", body, null)
+            .put("public_key", ownKey)
+
+        var res = if (hubIp.isNotBlank()) {
+            postJson("http://$hubIp:${LanHubServer.PORT}/pair", body, null, timeoutMs = 1_800)
+        } else {
+            JSONObject().put("ok", false)
+        }
+        var usedP2p = false
+        if (!res.optBoolean("ok") && p2pPort > 0) {
+            Log.i(TAG, "Прямой адрес «мозга» недоступен — пробуем через P2P-туннель")
+            res = postJson("http://127.0.0.1:$p2pPort/pair", body, null, timeoutMs = 10_000)
+            usedP2p = res.optBoolean("ok")
+        }
+
         if (res.optBoolean("ok")) {
             val ticket = res.optJSONObject("ticket")
             val device = res.optJSONObject("device")
             if (ticket != null && device != null) {
-                ctx.getSharedPreferences("nokcam_lan", Context.MODE_PRIVATE).edit()
+                val editor = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
                     .putString("hub_ip", hubIp)
                     .putString("device_id", device.optString("id"))
                     .putString("shared_secret", ticket.optString("shared_secret"))
                     .putLong("epoch", ticket.optLong("epoch", 1L))
                     .putLong("hub_last_seen_ms", System.currentTimeMillis())
-                    .apply()
+                if (!p2pAddrJson.isNullOrBlank()) {
+                    editor.putString("hub_p2p", p2pAddrJson)
+                }
+                editor.apply()
             }
+        } else if (usedP2p) {
+            res.put("error", "Мозг не принял код через P2P")
         }
         return res
     }
 
     fun isPaired(ctx: Context): Boolean =
-        ctx.getSharedPreferences("nokcam_lan", Context.MODE_PRIVATE).getString("hub_ip", null) != null
+        ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .getString("hub_ip", null) != null
 
     fun sendEvent(ctx: Context, kind: String, thumbFile: File?) {
-        val prefs = ctx.getSharedPreferences("nokcam_lan", Context.MODE_PRIVATE)
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         val hubIp = prefs.getString("hub_ip", null) ?: return
         val deviceId = prefs.getString("device_id", "") ?: return
         val secret = prefs.getString("shared_secret", "") ?: return
+        val b64 = thumbFile?.takeIf { it.isFile }?.let {
+            Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)
+        } ?: ""
+        val body = JSONObject()
+            .put("device_id", deviceId)
+            .put("kind", kind)
+            .put("thumb_b64", b64)
         Thread {
             try {
-                val b64 = thumbFile?.takeIf { it.isFile }?.let {
-                    Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)
-                } ?: ""
-                val body = JSONObject()
-                    .put("device_id", deviceId)
-                    .put("kind", kind)
-                    .put("thumb_b64", b64)
-                val res = postJson("http://$hubIp:${LanHubServer.PORT}/event", body, secret)
+                var res = postJson(
+                    "http://$hubIp:${LanHubServer.PORT}/event", body, secret, timeoutMs = 1_800,
+                )
+                if (!res.optBoolean("ok")) {
+                    val port = P2pTransport.restoreIfNeeded(ctx)
+                    if (port > 0) {
+                        res = postJson("http://127.0.0.1:$port/event", body, secret, timeoutMs = 10_000)
+                    }
+                }
                 if (res.optBoolean("ok")) {
                     prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
+                } else {
+                    Log.w(TAG, "«Мозг» отклонил событие: $res")
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Не удалось отправить событие на «мозг» $hubIp", e)
+                Log.w(TAG, "Не удалось отправить событие на «мозг»", e)
             }
         }.start()
     }
 
     fun pingHub(ctx: Context): Boolean {
-        val prefs = ctx.getSharedPreferences("nokcam_lan", Context.MODE_PRIVATE)
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         val hubIp = prefs.getString("hub_ip", null) ?: return false
+        var ok = pingUrl("http://$hubIp:${LanHubServer.PORT}/ping", timeoutMs = 1_500)
+        if (!ok) {
+            val port = P2pTransport.restoreIfNeeded(ctx)
+            if (port > 0) {
+                ok = pingUrl("http://127.0.0.1:$port/ping", timeoutMs = 6_000)
+            }
+        }
+        if (ok) prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
+        return ok
+    }
+
+    private fun pingUrl(url: String, timeoutMs: Int): Boolean {
         return try {
-            val conn = URL("http://$hubIp:${LanHubServer.PORT}/ping").openConnection() as HttpURLConnection
-            conn.connectTimeout = 2_000
-            conn.readTimeout = 2_000
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
             val ok = conn.responseCode == 200
             conn.disconnect()
-            if (ok) prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
             ok
         } catch (e: Exception) {
             false
         }
     }
 
-    private fun postJson(url: String, body: JSONObject, token: String?): JSONObject {
+    private fun postJson(
+        url: String,
+        body: JSONObject,
+        token: String?,
+        timeoutMs: Int = 5_000,
+    ): JSONObject {
         val conn = URL(url).openConnection() as HttpURLConnection
         return try {
             conn.requestMethod = "POST"
-            conn.connectTimeout = 3_000
-            conn.readTimeout = 5_000
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
             conn.doOutput = true
+            val payload = body.toString().toByteArray(Charsets.UTF_8)
+            conn.setFixedLengthStreamingMode(payload.size)
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             if (token != null) conn.setRequestProperty("X-Nokcam-Token", token)
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+            conn.outputStream.use { it.write(payload) }
             val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
             val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             JSONObject(text)

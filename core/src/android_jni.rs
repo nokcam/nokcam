@@ -5,7 +5,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};
 use serde::Serialize;
 
@@ -183,6 +183,26 @@ fn update_json() -> &'static std::sync::RwLock<String> {
     UPD.get_or_init(|| std::sync::RwLock::new("{}".to_string()))
 }
 
+fn core_root() -> &'static std::sync::RwLock<Option<std::path::PathBuf>> {
+    static ROOT: OnceLock<std::sync::RwLock<Option<std::path::PathBuf>>> = OnceLock::new();
+    ROOT.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+fn p2p_hub_cell() -> &'static Mutex<Option<crate::p2p::P2pNode>> {
+    static P2P_HUB: OnceLock<Mutex<Option<crate::p2p::P2pNode>>> = OnceLock::new();
+    P2P_HUB.get_or_init(|| Mutex::new(None))
+}
+
+fn p2p_client_cell() -> &'static Mutex<Option<crate::p2p::P2pNode>> {
+    static P2P_CLIENT: OnceLock<Mutex<Option<crate::p2p::P2pNode>>> = OnceLock::new();
+    P2P_CLIENT.get_or_init(|| Mutex::new(None))
+}
+
+fn p2p_client_target() -> &'static std::sync::RwLock<String> {
+    static TARGET: OnceLock<std::sync::RwLock<String>> = OnceLock::new();
+    TARGET.get_or_init(|| std::sync::RwLock::new(String::new()))
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkUpdateJson(
     mut env: JNIEnv,
@@ -308,6 +328,9 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_initRuntime(
         return 0;
     };
     let path_str: String = path.into();
+    if let Ok(mut slot) = core_root().write() {
+        *slot = Some(std::path::PathBuf::from(&path_str));
+    }
     if let Ok(mut slot) = bot_state_path().lock() {
         *slot = Some(std::path::PathBuf::from(&path_str).join("bot_state.json"));
     }
@@ -767,6 +790,218 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_createPairingOffer(
         "secret": rt.devices.shared_secret,
     });
     to_jstring(env, json.to_string())
+}
+
+fn replace_p2p_node(
+    cell: &'static Mutex<Option<crate::p2p::P2pNode>>,
+    node: crate::p2p::P2pNode,
+) -> Result<(), String> {
+    let mut guard = cell
+        .lock()
+        .map_err(|_| "P2P-узел временно заблокирован".to_string())?;
+    if let Some(old) = guard.take() {
+        old.shutdown();
+    }
+    *guard = Some(node);
+    Ok(())
+}
+
+/// Передаёт JVM и глобальную ссылку на Context приложения в iroh-dns:
+/// без этого чтение системных DNS через ConnectivityManager аварийно завершает процесс.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_initP2pContext(
+    env: JNIEnv,
+    _class: JClass,
+    app_context: JObject,
+) {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let Ok(vm) = env.get_java_vm() else { return };
+        let Ok(global_ctx) = env.new_global_ref(app_context) else {
+            return;
+        };
+        let vm_ptr = vm.get_java_vm_pointer() as *mut std::ffi::c_void;
+        let ctx_ptr = global_ctx.as_raw() as *mut std::ffi::c_void;
+        // Ссылка живёт до конца процесса — требование ndk-context.
+        std::mem::forget(global_ctx);
+        unsafe {
+            iroh::dns::install_android_jni_context(vm_ptr, ctx_ptr);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pHub(
+    env: JNIEnv,
+    _class: JClass,
+    local_port: jint,
+) -> jstring {
+    let root = core_root().read().ok().and_then(|g| g.clone());
+    let Some(root) = root else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Ядро ещё не инициализировано"}"#.to_string(),
+        );
+    };
+    if let Ok(guard) = p2p_hub_cell().lock() {
+        if let Some(existing) = guard.as_ref() {
+            let json = match existing.endpoint_addr_json() {
+                Ok(addr) => {
+                    serde_json::json!({"ok": true, "id": existing.endpoint_id(), "addr": addr, "port": 0})
+                }
+                Err(err) => serde_json::json!({"ok": false, "error": err}),
+            };
+            return to_jstring(env, json.to_string());
+        }
+    }
+    let allow: crate::p2p::PeerAllowlist = std::sync::Arc::new(|peer_id| {
+        let Some(cell) = runtime().get() else {
+            return false;
+        };
+        let Ok(rt) = cell.lock() else { return false };
+        // Во время активного сопряжения пускаем новый узел по одноразовому коду;
+        // после сопряжения — только зарегистрированные камеры.
+        rt.devices.pairing_active(now_ms())
+            || rt.devices.devices.iter().any(|d| d.public_key == peer_id)
+    });
+    match crate::p2p::P2pNode::start(&root, None, local_port.max(0) as u16, allow) {
+        Ok(node) => {
+            let addr = node.endpoint_addr_json();
+            let id = node.endpoint_id();
+            let res = replace_p2p_node(p2p_hub_cell(), node);
+            match (addr, res) {
+                (Ok(addr), Ok(())) => to_jstring(
+                    env,
+                    serde_json::json!({"ok": true, "id": id, "addr": addr, "port": 0}).to_string(),
+                ),
+                (Err(err), _) | (_, Err(err)) => to_jstring(
+                    env,
+                    serde_json::json!({"ok": false, "error": err}).to_string(),
+                ),
+            }
+        }
+        Err(err) => to_jstring(
+            env,
+            serde_json::json!({"ok": false, "error": err}).to_string(),
+        ),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pClient(
+    mut env: JNIEnv,
+    _class: JClass,
+    hub_addr_json: JString,
+) -> jstring {
+    let Ok(raw) = env.get_string(&hub_addr_json) else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Пустой адрес «мозга»"}"#.to_string(),
+        );
+    };
+    let addr_str: String = raw.into();
+    let root = core_root().read().ok().and_then(|g| g.clone());
+    let Some(root) = root else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Ядро ещё не инициализировано"}"#.to_string(),
+        );
+    };
+    let same_target = p2p_client_target()
+        .read()
+        .map(|t| t.as_str() == addr_str)
+        .unwrap_or(false);
+    if same_target {
+        if let Ok(guard) = p2p_client_cell().lock() {
+            if let Some(existing) = guard.as_ref() {
+                return to_jstring(
+                    env,
+                    serde_json::json!({
+                        "ok": true,
+                        "id": existing.endpoint_id(),
+                        "port": existing.local_port(),
+                    })
+                    .to_string(),
+                );
+            }
+        }
+    }
+    let allow: crate::p2p::PeerAllowlist = std::sync::Arc::new(|_| true);
+    // Если в этом же процессе поднят локальный хаб (живой тест на одном устройстве),
+    // даём клиенту временный ключ: iroh запрещает соединение с самим собой.
+    let local_hub_running = p2p_hub_cell().lock().map(|g| g.is_some()).unwrap_or(false);
+    let key_res = if local_hub_running {
+        Ok(crate::p2p::P2pNode::generate_key())
+    } else {
+        crate::p2p::P2pNode::load_key(&root)
+    };
+    let started =
+        key_res.and_then(|key| crate::p2p::P2pNode::start_with_key(key, Some(&addr_str), 0, allow));
+    match started {
+        Ok(node) => {
+            let id = node.endpoint_id();
+            let port = node.local_port();
+            match replace_p2p_node(p2p_client_cell(), node) {
+                Ok(()) => {
+                    if let Ok(mut target) = p2p_client_target().write() {
+                        *target = addr_str;
+                    }
+                    to_jstring(
+                        env,
+                        serde_json::json!({"ok": true, "id": id, "port": port}).to_string(),
+                    )
+                }
+                Err(err) => to_jstring(
+                    env,
+                    serde_json::json!({"ok": false, "error": err}).to_string(),
+                ),
+            }
+        }
+        Err(err) => to_jstring(
+            env,
+            serde_json::json!({"ok": false, "error": err}).to_string(),
+        ),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pStatus(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    for cell in [p2p_client_cell(), p2p_hub_cell()] {
+        if let Ok(guard) = cell.lock() {
+            if let Some(node) = guard.as_ref() {
+                let mut status = node.status();
+                if status.mode == "hub" {
+                    status.local_port = 0;
+                }
+                return to_jstring(
+                    env,
+                    serde_json::to_string(&status)
+                        .unwrap_or_else(|_| r#"{"running":false}"#.into()),
+                );
+            }
+        }
+    }
+    to_jstring(
+        env,
+        r#"{"running":false,"mode":"stopped","endpoint_id":"","local_port":0}"#.to_string(),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopP2p(_env: JNIEnv, _class: JClass) {
+    for cell in [p2p_client_cell(), p2p_hub_cell()] {
+        if let Ok(mut guard) = cell.lock() {
+            if let Some(node) = guard.take() {
+                node.shutdown();
+            }
+        }
+    }
+    if let Ok(mut target) = p2p_client_target().write() {
+        target.clear();
+    }
 }
 
 #[unsafe(no_mangle)]

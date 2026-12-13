@@ -29,7 +29,10 @@
     try { qr = bridge && bridge.getPairingQr ? JSON.parse(bridge.getPairingQr()) : null; } catch (e) {}
     var qrBlock = qr && qr.ok
       ? '<p class="muted">' + (lang === "ru" ? "Отсканируйте этот код камерой второго телефона в приложении nokcam (или введите код вручную)." : "Scan this code from the second phone in nokcam.") + '</p>' +
-        '<img class="qr-img" src="' + qr.png + '" alt="QR"><div class="pair-code">' + esc(qr.code) + '</div><p class="muted" style="text-align:center">' + esc(qr.ip) + '</p>'
+        '<img class="qr-img" src="' + qr.png + '" alt="QR"><div class="pair-code">' + esc(qr.code) + '</div><p class="muted" style="text-align:center">' + esc(qr.ip) + '</p>' +
+        '<p class="muted" style="text-align:center">' + (qr.p2pOk
+          ? (lang === "ru" ? "В одной сети — напрямую; в разных — через зашифрованный P2P-канал без сервера." : "Direct on LAN; encrypted P2P across networks.")
+          : (lang === "ru" ? "Локальная сеть готова; удалённый P2P-канал сейчас недоступен." : "LAN ready; remote P2P unavailable right now.")) + '</p>'
       : '<p class="muted">' + (lang === "ru" ? "QR доступен в приложении на устройстве." : "QR is available in the device app.") + '</p>';
     NK.openSheet('<h2>' + ic("camera", true) + " " + (lang === "ru" ? "Добавить камеру" : "Add camera") + '</h2>' +
       '<div class="chips"><button class="chip ' + (state.pairTab !== "join" ? "active" : "") + '" onclick="NokcamUI.setPairTab(\'host\')">' + (lang === "ru" ? "Показать QR" : "Show QR") + '</button>' +
