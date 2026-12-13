@@ -699,7 +699,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processGrayFrame(
     if env.get_byte_array_region(&data, 0, &mut signed).is_err() {
         return -1;
     }
-    for (dst, src) in pixels.iter_mut().zip(signed.into_iter()) {
+    for (dst, src) in pixels.iter_mut().zip(signed) {
         *dst = src as u8;
     }
 
@@ -2094,7 +2094,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_completeOAuthFlow(
             );
         }
     };
-    let mut target = crate::backup::BackupTarget {
+    let target = crate::backup::BackupTarget {
         id: format!("bt-{:x}", now as u64),
         name: if name.trim().is_empty() {
             pending.provider.label().to_string()
