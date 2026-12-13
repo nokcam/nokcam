@@ -41,7 +41,7 @@ class P2pTunnelTest {
         assertEquals(1, devices?.length())
         assertEquals("P2P-камера", devices?.optJSONObject(0)?.optString("name"))
 
-        assertTrue("Пинг через P2P-туннель не прошёл", LanCameraClient.pingHub(ctx))
+        assertTrue("Пинг через P2P-туннель не прошёл, статус: ${P2pTransport.status()}", LanCameraClient.pingHub(ctx))
 
         assertTrue(NativeBridge.armNow())
         val thumb = File(ctx.cacheDir, "p2p_thumb.jpg")
