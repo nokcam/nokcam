@@ -120,6 +120,9 @@ pub fn authorize_url(
     );
     if provider == OAuthProvider::GoogleDrive {
         url.push_str("&access_type=offline&prompt=consent");
+    } else if provider == OAuthProvider::Dropbox {
+        // Без token_access_type=offline Dropbox выдаёт только краткоживущий access-токен.
+        url.push_str("&token_access_type=offline");
     }
     url
 }
@@ -143,6 +146,7 @@ fn form_encode(pairs: &[(&str, &str)]) -> String {
 fn post_token_form(provider: OAuthProvider, form: &str) -> Result<TokenSet, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .http_status_as_error(false)
         .build()
         .into();
     let mut resp = agent
@@ -150,10 +154,18 @@ fn post_token_form(provider: OAuthProvider, form: &str) -> Result<TokenSet, Stri
         .header("Content-Type", "application/x-www-form-urlencoded")
         .send(form.as_bytes())
         .map_err(|e| format!("Ошибка авторизации {}: {e}", provider.label()))?;
+    let status = resp.status();
     let text = resp
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("Ошибка чтения ответа авторизации: {e}"))?;
+    if !status.is_success() {
+        let snippet: String = text.chars().take(300).collect();
+        return Err(format!(
+            "Ошибка авторизации {}: http {status}: {snippet}",
+            provider.label()
+        ));
+    }
     serde_json::from_str::<TokenSet>(&text)
         .map_err(|e| format!("Некорректный ответ сервера авторизации: {e}"))
 }
@@ -221,9 +233,23 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
     };
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .http_status_as_error(false)
         .build()
         .into();
     let auth = bearer_header(&cfg.access_token);
+    let check = |resp: ureq::http::Response<ureq::Body>, what: &str| -> Result<String, String> {
+        let status = resp.status();
+        let mut resp = resp;
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| format!("{what}: ошибка чтения ответа: {e}"))?;
+        if !status.is_success() {
+            let snippet: String = text.chars().take(300).collect();
+            return Err(format!("{what}: http {status}: {snippet}"));
+        }
+        Ok(text)
+    };
 
     match cfg.provider {
         OAuthProvider::GoogleDrive => {
@@ -243,11 +269,13 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
                 .and_then(|v| v.to_str().ok())
                 .ok_or_else(|| "Google Диск: сервер не вернул адрес сессии".to_string())?
                 .to_string();
-            agent
+            check(init, "Google Диск: инициализация")?;
+            let resp = agent
                 .put(&location)
                 .header("Content-Type", "application/octet-stream")
                 .send(data)
                 .map_err(|e| format!("Google Диск: ошибка передачи файла: {e}"))?;
+            check(resp, "Google Диск: передача файла")?;
             Ok(())
         }
         OAuthProvider::Dropbox => {
@@ -257,13 +285,14 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
                 "mute": true,
             })
             .to_string();
-            agent
+            let resp = agent
                 .post("https://content.dropboxapi.com/2/files/upload")
                 .header("Authorization", &auth)
                 .header("Dropbox-API-Arg", &arg)
                 .header("Content-Type", "application/octet-stream")
                 .send(data)
                 .map_err(|e| format!("Dropbox: ошибка загрузки: {e}"))?;
+            check(resp, "Dropbox: загрузка")?;
             Ok(())
         }
         OAuthProvider::OneDrive => {
@@ -272,37 +301,37 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
                 "https://graph.microsoft.com/v1.0/me/drive/root:/{}:/content",
                 encoded.join("/")
             );
-            agent
+            let resp = agent
                 .put(&url)
                 .header("Authorization", &auth)
                 .header("Content-Type", "application/octet-stream")
                 .send(data)
                 .map_err(|e| format!("OneDrive: ошибка загрузки: {e}"))?;
+            check(resp, "OneDrive: загрузка")?;
             Ok(())
         }
         OAuthProvider::YandexDisk => {
-            let disk_path = format!("disk:/{path}");
+            // Доступ cloud_api:disk.app_folder ограничивает запись папкой приложения (app:/).
+            let disk_path = format!("app:/{path}");
             let encoded = url_encode(&disk_path);
-            let mut resp = agent
+            let resp = agent
                 .get(&format!(
                     "https://cloud-api.yandex.net/v1/disk/resources/upload?path={encoded}&overwrite=true"
                 ))
                 .header("Authorization", &auth)
                 .call()
                 .map_err(|e| format!("Яндекс Диск: не удалось получить адрес загрузки: {e}"))?;
-            let text = resp
-                .body_mut()
-                .read_to_string()
-                .map_err(|e| format!("Яндекс Диск: ошибка чтения ответа: {e}"))?;
+            let text = check(resp, "Яндекс Диск: получение адреса загрузки")?;
             let href = serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
                 .and_then(|v| v.get("href").and_then(|h| h.as_str()).map(str::to_string))
                 .ok_or_else(|| "Яндекс Диск: сервер не вернул ссылку для загрузки".to_string())?;
-            agent
+            let resp = agent
                 .put(&href)
                 .header("Content-Type", "application/octet-stream")
                 .send(data)
                 .map_err(|e| format!("Яндекс Диск: ошибка передачи файла: {e}"))?;
+            check(resp, "Яндекс Диск: передача файла")?;
             Ok(())
         }
     }
@@ -333,6 +362,13 @@ mod tests {
             assert!(url.contains("client_id=client-123"));
             assert!(url.contains("nokcam%3A%2F%2Foauth%2Fcallback"));
         }
+        let dbx = authorize_url(
+            OAuthProvider::Dropbox,
+            "client-123",
+            "nokcam://oauth/callback",
+            &pkce,
+        );
+        assert!(dbx.contains("token_access_type=offline"));
     }
 
     #[test]
