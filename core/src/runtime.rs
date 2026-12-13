@@ -92,6 +92,8 @@ struct PersistedRuntime {
     alerts: Vec<ActiveAlert>,
     adaptive: AdaptiveProfile,
     pending_telegram_edits: Vec<String>,
+    #[serde(default)]
+    devices: crate::devices::DeviceRegistry,
 }
 
 impl Default for PersistedRuntime {
@@ -101,6 +103,7 @@ impl Default for PersistedRuntime {
             alerts: Vec::new(),
             adaptive: AdaptiveProfile::default(),
             pending_telegram_edits: Vec::new(),
+            devices: crate::devices::DeviceRegistry::default(),
         }
     }
 }
@@ -115,6 +118,9 @@ pub struct CoreRuntime {
     pub pin_limiter: RateLimiter,
     pub hearing: crate::night::NightHearing,
     pub tamper: crate::tamper::TamperDetector,
+    pub devices: crate::devices::DeviceRegistry,
+    /// Последние миниатюры удалённых камер (только в памяти, для сетки на «мозге»).
+    pub peer_thumbs: std::collections::HashMap<String, String>,
     pub pending_telegram_edits: Vec<String>,
     /// Момент начала текущей записи видео (только в памяти, сообщается Android-прослойкой).
     pub recording_started_at_ms: Option<i64>,
@@ -163,6 +169,8 @@ impl CoreRuntime {
             pin_limiter: RateLimiter::new(3, 1_000, 60_000),
             hearing,
             tamper: crate::tamper::TamperDetector::default(),
+            devices: persisted.devices,
+            peer_thumbs: std::collections::HashMap::new(),
             pending_telegram_edits: persisted.pending_telegram_edits,
             recording_started_at_ms: None,
             connection_online: true,
@@ -193,6 +201,7 @@ impl CoreRuntime {
             alerts: self.alerts.clone(),
             adaptive: self.adaptive.clone(),
             pending_telegram_edits: self.pending_telegram_edits.clone(),
+            devices: self.devices.clone(),
         };
         let tmp = self.state_path.with_extension("json.tmp");
         let data = serde_json::to_string(&payload)
