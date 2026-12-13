@@ -497,6 +497,19 @@
       if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify(patch));
       setTimeout(NK.render, 120);
     },
+    toggleCamera: function () {
+      if (!bridge || !bridge.getCameraList) return;
+      try {
+        var cams = JSON.parse(bridge.getCameraList());
+        var list = Array.isArray(cams) ? cams : (cams.cameras || []);
+        if (list.length < 2) return;
+        var cur = JSON.parse(NK.bridge.getHomeState()).settings.camera_id || (list[0] && list[0].id);
+        var idx = -1;
+        for (var i = 0; i < list.length; i++) if (String(list[i].id) === String(cur)) idx = i;
+        var next = list[(idx + 1) % list.length];
+        NokcamUI.switchCamera(String(next.id));
+      } catch (e) {}
+    },
     switchCamera: function (id) {
       var wrap = document.querySelector(".preview-wrap");
       if (wrap) wrap.classList.add("switching");

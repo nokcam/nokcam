@@ -172,7 +172,11 @@ object GuardEngine {
 
         val owner = ServiceLifecycleOwner().also { it.start() }
         serviceOwner = owner
-        val pv = PreviewView(app).apply { visibility = android.view.View.GONE }
+        val pv = PreviewView(app).apply {
+            // COMPATIBLE (TextureView): быстрый getBitmap без блокировки главного потока PixelCopy.
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            visibility = android.view.View.GONE
+        }
         previewView = pv
         val audio = AudioController(app)
         audioController = audio
@@ -260,6 +264,17 @@ object GuardEngine {
 
     fun startCamera() {
         initRequired()
+        if (cameraController?.selectedCameraId == null) {
+            try {
+                val settings = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONObject("settings")
+                if (settings != null && !settings.isNull("camera_id")) {
+                    val savedId = settings.optString("camera_id", "")
+                    if (savedId.isNotEmpty()) cameraController?.selectedCameraId = savedId
+                }
+            } catch (e: Exception) {
+                Log.w("nokcam", "Не удалось прочитать выбранную камеру из настроек", e)
+            }
+        }
         previewView?.visibility = android.view.View.VISIBLE
         cameraController?.start()
         cameraRunning = true
@@ -285,10 +300,11 @@ object GuardEngine {
     }
 
     fun switchCamera(cameraId: String?) {
-        cameraController?.selectedCameraId = cameraId
-        cameraController?.stop()
-        // Сбрасываем фон и маски при смене камеры через перезапуск захвата.
-        cameraController?.start()
+        mainHandler.post {
+            cameraController?.selectedCameraId = cameraId
+            cameraController?.stop()
+            cameraController?.start()
+        }
     }
 
     fun hasCameraPermission(): Boolean {
