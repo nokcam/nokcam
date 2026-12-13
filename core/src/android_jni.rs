@@ -183,10 +183,12 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_homeStateJson(
     let Some(cell) = runtime().get() else {
         return to_jstring(env, r#"{"initialized":false}"#.to_string());
     };
-    let Ok(rt) = cell.lock() else {
+    let Ok(mut rt) = cell.lock() else {
         return to_jstring(env, r#"{"initialized":false}"#.to_string());
     };
     let now = now_ms();
+    // Фоновый опрос состояния завершает отсчёт 60 с, даже если в кадре нет движения.
+    rt.tick(now);
     let (guard_str, armed_since, remaining) = match rt.guard {
         GuardMode::Off => ("off", None, None),
         GuardMode::Arming { until_ms } => ("arming", None, Some((until_ms - now).max(0))),
@@ -571,7 +573,10 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
     let transport = HttpTransport::new(token.clone());
     let updates = match transport.get_updates(offset) {
         Ok(u) => u,
-        Err(_) => return to_jstring(env, r#"{"ok":false}"#.to_string()),
+        Err(e) => {
+            let msg = format!("{e:?}").replace('"', "'");
+            return to_jstring(env, format!(r#"{{"ok":false,"error":"{msg}"}}"#));
+        }
     };
     let mut next_offset = offset;
     let mut new_owner = owner_chat_id;
@@ -782,6 +787,7 @@ fn json_patch_settings(
     set_field!("stealth_mode", stealth_mode);
     set_field!("language", language);
     set_field!("heartbeat_enabled", heartbeat_enabled);
+    set_field!("exit_delay_secs", exit_delay_secs);
     Ok(())
 }
 
