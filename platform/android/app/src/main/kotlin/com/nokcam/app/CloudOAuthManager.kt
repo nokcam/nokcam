@@ -19,8 +19,14 @@ object CloudOAuthManager {
     @Volatile private var pendingEncrypt: Boolean = false
 
     fun startLogin(ctx: Context, provider: String, clientId: String, clientSecret: String, name: String, encrypt: Boolean): String {
+        // Для нативных Android-клиентов Google redirect_uri строится из ID клиента.
+        val redirect = if (provider == "google_drive" && clientId.trim().isNotEmpty()) {
+            "com.googleusercontent.apps.${clientId.trim()}:/oauth2redirect"
+        } else {
+            REDIRECT_URI
+        }
         val start = try {
-            JSONObject(NativeBridge.startOAuthFlow(provider, clientId, clientSecret, REDIRECT_URI))
+            JSONObject(NativeBridge.startOAuthFlow(provider, clientId, clientSecret, redirect))
         } catch (e: Exception) {
             Log.e(TAG, "Не удалось начать OAuth-вход", e)
             return JSONObject().put("ok", false).put("error", e.message ?: "oauth error").toString()
@@ -42,7 +48,7 @@ object CloudOAuthManager {
     /** Вызывается из MainActivity при возврате по `nokcam://oauth/callback`. */
     fun handleRedirect(intent: Intent?): String? {
         val uri = intent?.data ?: return null
-        if (uri.scheme != "nokcam" || uri.host != "oauth") return null
+        if (uri.scheme != "nokcam" && uri.scheme?.startsWith("com.googleusercontent.apps.") != true) return null
         val error = uri.getQueryParameter("error")
         if (error != null) {
             return JSONObject().put("ok", false).put("error", "Облако отклонило вход: $error").toString()

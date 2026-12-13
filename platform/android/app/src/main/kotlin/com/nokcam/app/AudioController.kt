@@ -43,6 +43,37 @@ class AudioController(context: Context) {
     private var savedVolume: Int? = null
     private val stopSirenRunnable = Runnable { stopSiren() }
 
+    /** Подключённая A2DP-колонка (если есть): сирена и keep-alive звучат через неё, иначе через динамик телефона. */
+    private fun bluetoothSpeaker(): android.media.AudioDeviceInfo? {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M) return null
+        return try {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось получить список аудиоустройств", e)
+            null
+        }
+    }
+
+    private fun routeTrack(track: AudioTrack) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            val bt = bluetoothSpeaker()
+            if (bt != null) {
+                val ok = track.setPreferredDevice(bt)
+                Log.i("nokcam", "Маршрутизация звука на Bluetooth-колонку: $ok")
+            }
+        }
+    }
+
+    /** Перенаправить активную сирену при отключении Bluetooth-колонки (на динамик телефона или обратно). */
+    fun rerouteActiveTracks() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            val bt = bluetoothSpeaker()
+            sirenTrack?.setPreferredDevice(bt)
+            keepAliveTrack?.setPreferredDevice(bt)
+        }
+    }
+
     private val keepAliveRunnable = object : Runnable {
         override fun run() {
             playKeepAlivePulse()
@@ -59,6 +90,7 @@ class AudioController(context: Context) {
             audioManager.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0)
 
             val track = buildLoopingTrack(sirenSweepPcm(), AudioAttributes.USAGE_ALARM)
+            routeTrack(track)
             track.play()
             sirenTrack = track
             handler.postDelayed(stopSirenRunnable, durationMs)
@@ -114,6 +146,7 @@ class AudioController(context: Context) {
 
                 override fun onPeriodicNotification(t: AudioTrack?) = Unit
             }, handler)
+            routeTrack(track)
             track.play()
             keepAliveTrack = track
         } catch (e: Exception) {
