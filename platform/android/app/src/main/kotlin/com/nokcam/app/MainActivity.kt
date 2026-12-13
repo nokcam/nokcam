@@ -158,7 +158,8 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleOAuthIntent(intent: Intent?) {
-        if (intent?.data?.scheme != "nokcam") return
+        val scheme = intent?.data?.scheme ?: return
+        if (scheme != "nokcam" && !scheme.startsWith("com.googleusercontent.apps.")) return
         Thread {
             val res = CloudOAuthManager.handleRedirect(intent) ?: return@Thread
             Log.i("nokcam", "Результат OAuth-входа: ${org.json.JSONObject(res).optBoolean("ok")}")
