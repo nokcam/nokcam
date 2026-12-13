@@ -694,6 +694,12 @@ class MainActivity : FragmentActivity() {
             }
 
             val token = secretStore.getToken()
+            val skew = GuardEngine.clockSkewMs
+            if (kotlin.math.abs(skew) > 60_000L) {
+                checks.put(org.json.JSONObject().put("id", "clock").put("title", "Часы").put("required", false)
+                    .put("ok", false).put("code", "TIME-01")
+                    .put("detail", "Часы устройства расходятся с сетью на ${kotlin.math.abs(skew) / 60_000} мин — включите авто-время"))
+            }
             if (token == null) {
                 checks.put(org.json.JSONObject().put("id", "telegram").put("title", "Telegram").put("required", false)
                     .put("ok", true).put("idle", true).put("code", "")
@@ -860,6 +866,27 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun chooseExportFolder() {
             runOnUiThread { storageFolderLauncher.launch(null) }
+        }
+
+        /** Полный сброс системы (ТЗ, п. 5.15): стирает ключи, настройки и опционально записи. */
+        @JavascriptInterface
+        fun factoryReset(wipeMedia: Boolean) {
+            NativeBridge.disarm()
+            GuardEngine.stopCamera()
+            for (name in listOf("nokcam_secrets", "nokcam_lan", "nokcam_tg", packageName + "_preferences")) {
+                getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
+            }
+            val root = filesDir
+            for (f in root.listFiles().orEmpty()) {
+                if (f.name == "events" && !wipeMedia) continue
+                if (f.isDirectory) f.deleteRecursively() else f.delete()
+            }
+            runOnUiThread {
+                val intent = packageManager.getLaunchIntentForPackage(packageName)
+                intent?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                if (intent != null) startActivity(intent)
+                finish()
+            }
         }
 
         @JavascriptInterface

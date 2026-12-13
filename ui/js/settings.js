@@ -52,7 +52,7 @@
       var data = JSON.parse(bridge.listBackupTargets());
       var targets = data.targets || [];
       var rows = targets.map(function (t) {
-        var kindName = t.kind === "WebDav" ? "WebDAV" : t.kind === "Smb" ? "SMB" : t.kind === "OAuth2" ? "OAuth" : "S3";
+        var kindName = t.kind === "WebDav" ? "WebDAV" : t.kind === "Smb" ? "SMB" : t.kind === "OAuth2" ? "OAuth" : t.kind === "TelegramChannel" ? "Telegram-канал" : "S3";
         var sub = t.last_error
           ? '<span class="warn-text">' + esc(t.last_error) + "</span>"
           : (t.queue_count > 0
@@ -115,6 +115,9 @@
       '<div class="row"><span class="label">' + (lang === "ru" ? "Свободно на устройстве" : "Free on device") + '</span><span class="value">' + freeMb + " " + (lang === "ru" ? "МБ" : "MB") + '</span></div>' +
       '<label class="field-label" style="display:flex;justify-content:space-between">' + (lang === "ru" ? "Квота записей" : "Recording quota") + " <b>" + quota + " " + (lang === "ru" ? "МБ" : "MB") + '</b></label>' +
       '<input type="range" min="128" max="4096" step="64" value="' + quota + '" onchange="NokcamUI.setQuota(this.value)">' +
+      '<p class="muted" style="margin:2px 0 8px">' + (lang === "ru"
+        ? "При обычной активности оставшегося места хватит примерно на " + Math.max(1, Math.round((quota - usedMb) / (st.power_saving !== false ? 120 : 350))) + " дн. (зависит от числа тревог)"
+        : "At typical activity the remaining quota lasts about " + Math.max(1, Math.round((quota - usedMb) / (st.power_saving !== false ? 120 : 350))) + " days") + '</p>' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Копия записей в папку" : "Copy recordings to folder") + '<span class="sub">' + esc((bridge && bridge.getExportFolderName && bridge.getExportFolderName()) || (lang === "ru" ? "По умолчанию — только в приложении" : "Default — inside the app")) + '</span></span>' +
         '<button class="btn sm secondary" onclick="NokcamUI.chooseExportFolder()">' + (lang === "ru" ? "Выбрать" : "Choose") + '</button></div>' +
       backupSectionHtml(lang) +
@@ -124,7 +127,9 @@
       '<div class="card"><h2>' + (lang === "ru" ? "Дополнительно" : "Advanced") + '</h2>' +
         accItem("tg", "Telegram", '<div class="row"><span class="label">' + (lang === "ru" ? "Ключ бота" : "Bot token") + '</span><button class="btn sm secondary" onclick="NokcamUI.go(\'telegram\')">' + (lang === "ru" ? "Заменить" : "Replace") + '</button></div>' +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Отметка жизни раз в сутки" : "Daily heartbeat") + '</span>' + toggleHtml(st.heartbeat_enabled !== false, "NokcamUI.toggleSetting(\'heartbeat_enabled\')") + "</div>") +
-        accItem("sec", lang === "ru" ? "Безопасность и PIN" : "Security & PIN", '<button class="btn secondary" onclick="NokcamUI.changePin()">' + (lang === "ru" ? "Задать / изменить PIN" : "Set / change PIN") + "</button>") +
+        accItem("sec", lang === "ru" ? "Безопасность и PIN" : "Security & PIN",
+          '<button class="btn secondary" onclick="NokcamUI.changePin()">' + (lang === "ru" ? "Задать / изменить PIN" : "Set / change PIN") + "</button>" +
+          '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Полный сброс системы" : "Factory reset") + '<span class="sub">' + (lang === "ru" ? "Удаляет ключ бота, настройки и связи с камерами" : "Wipes bot token, settings and pairings") + '</span></span><button class="btn sm danger" onclick="NokcamUI.factoryReset()">' + (lang === "ru" ? "Сбросить" : "Reset") + '</button></div>') +
         accItem("cams", lang === "ru" ? "Камеры системы" : "System cameras", '<p class="muted">' + (lang === "ru" ? "Подключено дополнительных камер: " : "Extra cameras connected: ") + ((core.devices || []).length) + '</p><button class="btn secondary" onclick="NokcamUI.openPairSheet()">' + (lang === "ru" ? "Добавить камеру по QR или коду" : "Add camera via QR or code") + "</button>") +
         accItem("app", lang === "ru" ? "Приложение и тема" : "App & theme",
           '<div class="row"><span class="label">' + (lang === "ru" ? "Язык" : "Language") + '</span><div class="chips" style="margin:0"><button class="chip ' + (lang === "ru" ? "active" : "") + '" onclick="NokcamUI.setLang(\'ru\')">RU</button><button class="chip ' + (lang === "en" ? "active" : "") + '" onclick="NokcamUI.setLang(\'en\')">EN</button></div></div>' +
@@ -531,6 +536,19 @@
       var patch = {}; patch[key] = !cur;
       if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify(patch));
       setTimeout(NK.render, 120);
+    },
+    factoryReset: function () {
+      var lang = state.lang;
+      NK.openSheet('<h2>' + (lang === "ru" ? "Полный сброс системы" : "Factory reset") + '</h2>' +
+        '<p class="muted">' + (lang === "ru" ? "Будут удалены ключ бота, настройки и привязки камер. Записи можно сохранить." : "Bot token, settings and camera pairings will be erased.") + '</p>' +
+        '<button class="btn danger" onclick="NokcamUI.factoryResetConfirm(true)">' + (lang === "ru" ? "Стереть всё вместе с записями" : "Erase everything including recordings") + '</button>' +
+        '<button class="btn secondary" onclick="NokcamUI.factoryResetConfirm(false)">' + (lang === "ru" ? "Стереть настройки, оставить записи" : "Keep recordings") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Отмена" : "Cancel") + '</button>');
+    },
+    factoryResetConfirm: function (wipeMedia) {
+      NK.closeSheet();
+      localStorage.clear();
+      if (bridge && bridge.factoryReset) bridge.factoryReset(wipeMedia);
     },
     toggleCamera: function () {
       if (!bridge || !bridge.getCameraList) return;
