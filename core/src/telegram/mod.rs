@@ -211,6 +211,7 @@ impl HttpTransport {
                 "Content-Type",
                 &format!("multipart/form-data; boundary={boundary}"),
             )
+            .header("Connection", "close")
             .send(body.as_slice())
             .map_err(map_http_error)?;
         parse_api_response(&mut response)
