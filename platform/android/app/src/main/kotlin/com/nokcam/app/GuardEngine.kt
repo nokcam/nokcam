@@ -43,6 +43,8 @@ object GuardEngine {
     @Volatile private var lastTgOkAt = 0L
     @Volatile private var lastTgError: String? = null
 
+    fun ensureTelegramIpPublic() = ensureTelegramIp()
+
     /** Резолвим api.telegram.org штатным API Android: системный getaddrinfo из Rust сбоит после переподключения Wi-Fi. */
     private fun ensureTelegramIp() {
         val now = System.currentTimeMillis()
@@ -349,8 +351,42 @@ object GuardEngine {
         NativeBridge.sendTelegramMessage(token, ownerId, text)
     }
 
-    private class ServiceLifecycleOwner : LifecycleOwner {
-        private val registry = LifecycleRegistry(this)
+    /** Состояние питания: если на кабеле (например, USB ноутбука) заряд падает — кабель не справляется. */
+    data class PowerStatus(val levelPct: Int, val plugged: Boolean, val insufficient: Boolean, val tempC: Float)
+
+    fun readPowerStatus(): PowerStatus {
+        val ctx = appContext ?: return PowerStatus(-1, false, false, 0f)
+        val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
+        val pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val props = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+        val status = props?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val plugged = (props?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        val temp = (props?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
+        val prefs = ctx.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        var insufficient = prefs.getBoolean("insufficient", false)
+        if (!plugged || pct >= 95) {
+            prefs.edit().putLong("plugged_since", 0L).putInt("start_level", pct).putBoolean("insufficient", false).apply()
+            insufficient = false
+        } else if (status == android.os.BatteryManager.BATTERY_STATUS_CHARGING || status == android.os.BatteryManager.BATTERY_STATUS_FULL) {
+            val since = prefs.getLong("plugged_since", 0L)
+            if (since == 0L) {
+                prefs.edit().putLong("plugged_since", now).putInt("start_level", pct).apply()
+            } else if (now - since >= 5 * 60_000L) {
+                val startLevel = prefs.getInt("start_level", pct)
+                if (pct < startLevel - 1) {
+                    insufficient = true
+                    prefs.edit().putBoolean("insufficient", true).apply()
+                }
+                if (now - since >= 15 * 60_000L) {
+                    prefs.edit().putLong("plugged_since", now).putInt("start_level", pct).apply()
+                }
+            }
+        }
+        return PowerStatus(pct, plugged, insufficient, temp)
+    }
+
+    private class ServiceLifecycleOwner : LifecycleOwner {        private val registry = LifecycleRegistry(this)
 
         @Suppress("DEPRECATION")
         fun start() {

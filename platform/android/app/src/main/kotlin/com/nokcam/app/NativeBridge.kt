@@ -34,6 +34,9 @@ object NativeBridge {
     external fun setConnectionState(online: Boolean, pendingCount: Int)
 
     @JvmStatic
+    external fun pingTelegram(token: String): String
+
+    @JvmStatic
     external fun markFalseAlarm(alertId: String): String
 
     @JvmStatic

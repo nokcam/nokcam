@@ -44,6 +44,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_setTelegramResolvedIp(
 struct CoreState {
     grid: MotionGrid,
     frames_processed: u64,
+    last_frame_at_ms: i64,
     motion_active: bool,
     last_changed_ratio: f32,
     last_mean_luma: f32,
@@ -55,6 +56,7 @@ impl Default for CoreState {
         Self {
             grid: MotionGrid::new(MotionConfig::default()),
             frames_processed: 0,
+            last_frame_at_ms: 0,
             motion_active: false,
             last_changed_ratio: 0.0,
             last_mean_luma: 0.0,
@@ -68,6 +70,7 @@ struct StatusJson {
     version: &'static str,
     abi: u32,
     frames_processed: u64,
+    last_frame_at_ms: i64,
     motion_active: bool,
     changed_ratio: f32,
     mean_luma: f32,
@@ -568,6 +571,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processGrayFrame(
             let alert = rt.process_frame(&pixels, width as usize, height as usize, hour, now);
             if let Ok(mut st) = state().lock() {
                 st.frames_processed += 1;
+                st.last_frame_at_ms = now;
                 st.motion_active = alert.is_some();
                 st.last_changed_ratio = rt.grid.last_changed_ratio();
                 st.last_mean_luma = rt.grid.last_mean_luma();
@@ -600,6 +604,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processGrayFrame(
         return -1;
     };
     guard.frames_processed += 1;
+    guard.last_frame_at_ms = now;
     guard.motion_active = result.is_motion;
     guard.last_changed_ratio = result.changed_ratio;
     guard.last_mean_luma = result.mean_luma;
@@ -693,6 +698,36 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramMessage(
         &serde_json::json!({"chat_id": chat_id, "text": text}),
     );
     if res.is_ok() { 1 } else { 0 }
+}
+
+/// Предполётная проверка доступности Telegram: различает отозванный ключ, блокировку бота и обрыв сети.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_pingTelegram(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+) -> jstring {
+    let Ok(token) = env.get_string(&token) else {
+        return to_jstring(env, r#"{"ok":false,"code":"TG-03"}"#.to_string());
+    };
+    let token: String = token.into();
+    match make_telegram_transport(token).ping() {
+        Ok(username) => {
+            let name = username.replace('"', "");
+            to_jstring(env, format!(r#"{{"ok":true,"username":"{name}"}}"#))
+        }
+        Err(crate::telegram::TelegramError::Fatal { status, .. }) => {
+            let code = if status == 403 { "TG-02" } else { "TG-03" };
+            to_jstring(
+                env,
+                format!(r#"{{"ok":false,"kind":"fatal","code":"{code}","status":{status}}}"#),
+            )
+        }
+        Err(_) => to_jstring(
+            env,
+            r#"{"ok":false,"kind":"retryable","code":"NET-02"}"#.to_string(),
+        ),
+    }
 }
 
 /// Опрос `getUpdates` в фоне: первый `/start` становится владельцем, кнопки тревог применяются к ядру.
@@ -1034,6 +1069,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_statusJson(
             version: crate::version(),
             abi: crate::nokcam_core_abi_version(),
             frames_processed: guard.frames_processed,
+            last_frame_at_ms: guard.last_frame_at_ms,
             motion_active: guard.motion_active,
             changed_ratio: guard.last_changed_ratio,
             mean_luma: guard.last_mean_luma,
@@ -1043,6 +1079,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_statusJson(
             version: crate::version(),
             abi: crate::nokcam_core_abi_version(),
             frames_processed: 0,
+            last_frame_at_ms: 0,
             motion_active: false,
             changed_ratio: 0.0,
             mean_luma: 0.0,

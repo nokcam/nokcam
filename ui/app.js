@@ -304,7 +304,7 @@
           ? '<label class="field-label">PIN (4 ' + (lang === "ru" ? "цифры" : "digits") + ')</label><input type="password" id="pinInput" inputmode="numeric" maxlength="4" placeholder="••••">' +
             '<button class="btn ghost" onclick="NokcamUI.skipPin()">' + (lang === "ru" ? "Без PIN — снять сможет любой" : "No PIN — anyone can disarm") + "</button>"
           : "") +
-        '<button class="btn" onclick="NokcamUI.arm()">' + t("arm_60") + "</button>" +
+        '<button class="btn" onclick="NokcamUI.startPreFlight()">' + t("arm_60") + "</button>" +
         '<button class="btn ghost" onclick="NokcamUI.tab(\'home\')">' + t("not_now") + "</button></div>";
     }
     document.getElementById("app").innerHTML = '<div class="screen">' + h + "</div>";
@@ -403,7 +403,7 @@
         '<button class="btn secondary" style="margin:0" onclick="NokcamUI.openSirenSheet()">' + ic("alert", true) + t("siren") + "</button>" +
         (guard === "armed"
           ? '<button class="btn" style="margin:0" onclick="NokcamUI.requestDisarm()">' + ic("lock", true) + t("disarm") + "</button>"
-          : '<button class="btn" style="margin:0" onclick="NokcamUI.arm()">' + ic("shield", true) + t("arm_60") + "</button>") +
+          : '<button class="btn" style="margin:0" onclick="NokcamUI.startPreFlight()">' + ic("shield", true) + t("arm_60") + "</button>") +
       "</div>";
   }
 
@@ -558,6 +558,68 @@
       '<div class="card"><h2>' + (lang === "ru" ? "Коды неполадок" : "Error codes") + '</h2>' + errs + "</div>" +
       '<div class="card"><h2>FAQ</h2>' + faq + "</div>";
   }
+
+  // ---------- ПРЕДПОЛЁТНАЯ ДИАГНОСТИКА ----------
+  function renderPreFlight() {
+    var pf = state.preFlight || { checks: [] };
+    var rows = pf.checks.map(function (c) {
+      var icon = c.pending ? '<span class="spinner"></span>'
+        : c.idle ? '<span class="muted">' + ic("check", true) + '</span>'
+        : c.ok ? '<span class="ok-text">' + ic("check", true) + '</span>'
+        : (c.required ? '<span class="danger-text">' + ic("x", true) + '</span>' : '<span class="warn-text">' + ic("alert", true) + "</span>");
+      var fix = "";
+      if (!c.ok && !c.pending) {
+        if (c.id === "camera") fix = '<button class="btn sm secondary" onclick="NokcamUI.enableCam()">' + (lang === "ru" ? "Разрешить" : "Allow") + '</button>';
+        else if (c.id === "mic") fix = '<button class="btn sm secondary" onclick="NokcamUI.enableMic()">' + (lang === "ru" ? "Разрешить" : "Allow") + '</button>';
+        else if (c.code === "TG-02" || c.code === "TG-03") fix = '<button class="btn sm secondary" onclick="NokcamUI.closeSheet();NokcamUI.go(\'telegram\')">' + (lang === "ru" ? "Ключ" : "Token") + '</button>';
+        else fix = '<button class="btn sm secondary" onclick="NokcamUI.startPreFlight()">' + (lang === "ru" ? "Снова" : "Retry") + '</button>';
+      }
+      return '<div class="row preflight-row"><div style="display:flex;gap:10px;align-items:flex-start">' + icon +
+        '<span class="label" style="font-size:15px">' + esc(c.title) + '<span class="sub">' + esc(c.detail) + '</span>' +
+        (c.code ? '<span class="sub" style="font-family:monospace">' + esc(c.code) + "</span>" : "") + "</span></div>" + fix + "</div>";
+    }).join("");
+
+    var pending = pf.checks.some(function (c) { return c.pending; });
+    var blocked = pf.checks.some(function (c) { return c.required && !c.ok && !c.pending; });
+    var warned = pf.checks.some(function (c) { return !c.required && !c.ok && !c.idle; });
+    var actions = "";
+    if (pending) {
+      actions = '<button class="btn" disabled><span class="spinner"></span> ' + (lang === "ru" ? "Проверяем систему…" : "Checking system…") + "</button>";
+    } else if (blocked) {
+      actions = '<p class="danger-text" style="margin-top:8px">' + (lang === "ru" ? "В таком состоянии охрана будет слепой. Исправьте пункт с крестиком." : "The camera cannot see. Fix the failed item first.") + "</p>" +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + "</button>";
+    } else if (warned) {
+      actions = '<p class="muted" style="margin-top:8px">' + (lang === "ru" ? "Можно поставить на охрану: записи сохранятся на устройстве, а тревоги дойдут при восстановлении связи." : "You can arm: recordings stay on the device and alerts will be delivered once online.") + "</p>" +
+        '<button class="btn" onclick="NokcamUI.confirmArm()">' + (lang === "ru" ? "Принять и поставить на охрану" : "Accept & arm") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Отмена — исправить" : "Cancel & fix") + "</button>";
+    } else {
+      actions = '<p class="ok-text" style="margin-top:8px">' + (lang === "ru" ? "Все системы в порядке. Ставим на охрану…" : "All systems go. Arming…") + "</p>";
+      if (!state.armScheduled) {
+        state.armScheduled = true;
+        setTimeout(function () { state.armScheduled = false; NokcamUI.confirmArm(); }, 600);
+      }
+    }
+    openSheet('<h2>' + ic("shield", true) + " " + (lang === "ru" ? "Проверка перед охраной" : "Pre-arm check") + '</h2>' +
+      '<div class="preflight-list">' + rows + "</div>" + actions);
+  }
+
+  window.onPreFlightNetworkResult = function (res) {
+    if (!state.overlay || !state.preFlight) return;
+    var check = null;
+    for (var i = 0; i < state.preFlight.checks.length; i++) {
+      if (state.preFlight.checks[i].id === "telegram") check = state.preFlight.checks[i];
+    }
+    if (!check) return;
+    check.pending = false;
+    check.ok = !!res.ok;
+    check.code = res.code || "";
+    check.detail = res.ok
+      ? (lang === "ru" ? "Бот @" + res.username + " отвечает" : "Bot @" + res.username + " is reachable")
+      : res.code === "TG-02" ? (lang === "ru" ? "Бот заблокирован в Telegram — разблокируйте диалог с ботом" : "Bot is blocked in Telegram")
+      : res.code === "TG-03" ? (lang === "ru" ? "Ключ бота отозван или неверен — подключите заново" : "Bot token is invalid or revoked")
+      : (lang === "ru" ? "Нет связи с Telegram — тревоги сохранятся и дойдут позже" : "Telegram unreachable — alerts will be queued");
+    renderPreFlight();
+  };
 
   function renderZones() {
     var draft = state.zoneDraft || "0".repeat(144);
@@ -762,6 +824,13 @@
     setLang: function (l) { lang = l; state.lang = l; persist(); render(); },
     setTheme: function (th) { state.theme = th; persist(); applyTheme(); render(); },
     enableCam: function () { if (bridge) bridge.startCamera(); else { state.cameraGranted = true; persist(); render(); } },
+    enableMic: function () { if (bridge && bridge.requestMicrophonePermission) bridge.requestMicrophonePermission(); },
+    startPreFlight: function () {
+      if (!bridge || !bridge.runPreFlightCheck) { NokcamUI.confirmArm(); return; }
+      state.armScheduled = false;
+      try { state.preFlight = JSON.parse(bridge.runPreFlightCheck()); } catch (e) { state.preFlight = { checks: [] }; }
+      renderPreFlight();
+    },
     enableNotif: function () { if (bridge && bridge.requestNotificationPermission) bridge.requestNotificationPermission(); else { state.notificationsGranted = true; persist(); render(); } },
     enableBattery: function () { if (bridge && bridge.requestBatteryExemption) bridge.requestBatteryExemption(); else { state.batteryExempt = true; persist(); render(); } },
     pickDest: function (d) { state.dest = d; persist(); go(d === "telegram" ? "telegram" : "nowhere"); },
@@ -796,7 +865,10 @@
       if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ place_name: state.place, place_outside: state.placeKind === "outside" }));
       go("test");
     },
-    arm: function () {
+    confirmArm: function () {
+      closeSheet();
+      state.preFlight = null;
+      state.armScheduled = false;
       var pin = document.getElementById("pinInput");
       if (pin && pin.value) {
         if (!/^\d{4}$/.test(pin.value)) { toast(lang === "ru" ? "PIN должен быть из 4 цифр" : "PIN must be 4 digits"); return; }
@@ -810,7 +882,7 @@
     },
     skipPin: function () {
       if (!confirm(lang === "ru" ? "Без PIN снять охрану сможет любой человек рядом с устройством. Продолжить?" : "Without a PIN anyone near the device can disarm it. Continue?")) return;
-      NokcamUI.arm();
+      NokcamUI.confirmArm();
     },
     armNow: function () { if (bridge && bridge.armNow) bridge.armNow(); render(); },
     setExitDelay: function (secs) { if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ exit_delay_secs: secs })); render(); },
@@ -839,8 +911,7 @@
       var res = bridge && bridge.markFalseAlarm ? JSON.parse(bridge.markFalseAlarm(id)) : { ok: true, old_ratio: 0.04, new_ratio: 0.045, hour: 12 };
       if (!res.ok) { toast(res.error || "Error"); return; }
       render();
-      var msg = (lang === "ru" ? "Закрыто · Порог для часа " : "Closed · Hourly threshold ") + res.hour + ":00: " +
-        (res.old_ratio * 100).toFixed(1) + "% → " + (res.new_ratio * 100).toFixed(1) + "%";
+      var msg = (lang === "ru" ? "Событие закрыто. В этот час учтём ложную помеху" : "Event closed. Sensitivity adjusted for this hour");
       toast(msg, lang === "ru" ? "Отменить" : "Undo", function () { NokcamUI.undoFalse(id); });
     },
     markAllFalse: function () {

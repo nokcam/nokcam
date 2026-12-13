@@ -266,6 +266,13 @@ fn http_transport_works_against_local_server() {
 }
 
 #[test]
+fn ping_verifies_token_via_local_server() {
+    let root = spawn_local_bot_api(200);
+    let transport = HttpTransport::with_api_root(root, "test-token");
+    assert_eq!(transport.ping().unwrap(), "bot");
+}
+
+#[test]
 fn http_transport_maps_403_to_fatal() {
     let root = spawn_local_bot_api(403);
     let transport = HttpTransport::with_api_root(root, "test-token");

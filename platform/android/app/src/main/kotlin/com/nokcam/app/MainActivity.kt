@@ -553,10 +553,12 @@ class MainActivity : FragmentActivity() {
         fun runHealthCheck(): String {
             val links = org.json.JSONArray()
             val camOk = GuardEngine.hasCameraPermission()
-            val frames = try { org.json.JSONObject(NativeBridge.statusJson()).optLong("frames_processed", 0) } catch (e: Exception) { 0L }
-            links.put(org.json.JSONObject().put("kind", "Камера").put("ok", camOk && frames > 0)
-                .put("code", if (!camOk) "PERM-01" else if (frames == 0L) "CAM-02" else "")
-                .put("detail", if (camOk && frames > 0) "Кадры идут ($frames)" else "Камера не даёт кадры"))
+            val stJson = try { org.json.JSONObject(NativeBridge.statusJson()) } catch (e: Exception) { org.json.JSONObject() }
+            val frames = stJson.optLong("frames_processed", 0)
+            val freshFrame = stJson.optLong("last_frame_at_ms", 0L) > System.currentTimeMillis() - 3_000L
+            links.put(org.json.JSONObject().put("kind", "Камера").put("ok", camOk && frames > 0 && freshFrame)
+                .put("code", if (!camOk) "PERM-01" else if (frames == 0L || !freshFrame) "CAM-02" else "")
+                .put("detail", if (camOk && frames > 0 && freshFrame) "Кадры идут ($frames)" else "Камера не даёт свежие кадры"))
             val stat = android.os.StatFs(filesDir.absolutePath)
             val freeMb = stat.availableBlocksLong * stat.blockSizeLong / (1024 * 1024)
             links.put(org.json.JSONObject().put("kind", "Память").put("ok", freeMb > 64)
@@ -573,6 +575,70 @@ class MainActivity : FragmentActivity() {
             links.put(org.json.JSONObject().put("kind", "Удалённый доступ").put("ok", true).put("idle", true)
                 .put("code", "").put("detail", "Готов — поднимается по запросу «Вживую»"))
             return org.json.JSONObject().put("ok", true).put("links", links).toString()
+        }
+
+        /** Предполётная диагностика: локальные проверки сразу, живой ping Telegram — асинхронно. */
+        @JavascriptInterface
+        fun runPreFlightCheck(): String {
+            val settings = try { org.json.JSONObject(NativeBridge.homeStateJson()).optJSONObject("settings") } catch (e: Exception) { null }
+            val checks = org.json.JSONArray()
+            val camPerm = GuardEngine.hasCameraPermission()
+            val stJson = try { org.json.JSONObject(NativeBridge.statusJson()) } catch (e: Exception) { org.json.JSONObject() }
+            val lastFrame = stJson.optLong("last_frame_at_ms", 0L)
+            val camFresh = lastFrame > System.currentTimeMillis() - 3_000L
+            checks.put(org.json.JSONObject().put("id", "camera").put("title", "Камера").put("required", true)
+                .put("ok", camPerm && camFresh).put("code", if (!camPerm) "PERM-01" else if (!camFresh) "CAM-02" else "")
+                .put("detail", when {
+                    !camPerm -> "Нет разрешения на камеру — нажмите «Разрешить»"
+                    !camFresh -> "Камера не даёт кадры — перезапустите камеру"
+                    else -> "Кадры идут стабильно"
+                }))
+
+            val stat = android.os.StatFs(filesDir.absolutePath)
+            val freeMb = stat.availableBlocksLong * stat.blockSizeLong / (1024 * 1024)
+            checks.put(org.json.JSONObject().put("id", "storage").put("title", "Память").put("required", true)
+                .put("ok", freeMb > 64).put("code", if (freeMb > 64) "" else "MEM-01")
+                .put("detail", if (freeMb > 64) "Свободно $freeMb МБ" else "Мало места ($freeMb МБ) — освободите память"))
+
+            val pwr = GuardEngine.readPowerStatus()
+            val hot = pwr.tempC >= 45f
+            val pwrWarn = pwr.insufficient || hot
+            checks.put(org.json.JSONObject().put("id", "power").put("title", "Питание").put("required", false)
+                .put("ok", !pwrWarn).put("code", if (hot) "PWR-02" else if (pwr.insufficient) "PWR-03" else "")
+                .put("detail", when {
+                    hot -> "Устройство перегревается (${pwr.tempC.toInt()} °C) — уберите с солнца"
+                    pwr.insufficient -> "Кабель даёт мало энергии: заряд падает даже на зарядке (${pwr.levelPct} %). Подключите к розетке"
+                    pwr.plugged -> "На зарядке · ${pwr.levelPct} %"
+                    else -> "От батареи · ${pwr.levelPct} %"
+                }))
+
+            val needMic = settings?.optBoolean("night_hearing", false) == true || settings?.optBoolean("record_audio", false) == true
+            if (needMic) {
+                val micOk = hasMicrophonePermission()
+                checks.put(org.json.JSONObject().put("id", "mic").put("title", "Микрофон").put("required", false)
+                    .put("ok", micOk).put("code", if (micOk) "" else "PERM-02")
+                    .put("detail", if (micOk) "Микрофон доступен" else "Нет разрешения на микрофон для ночного слуха/записи"))
+            }
+
+            val token = secretStore.getToken()
+            if (token == null) {
+                checks.put(org.json.JSONObject().put("id", "telegram").put("title", "Telegram").put("required", false)
+                    .put("ok", true).put("idle", true).put("code", "")
+                    .put("detail", "Локальный режим — тревоги сохраняются на устройстве"))
+            } else {
+                checks.put(org.json.JSONObject().put("id", "telegram").put("title", "Telegram").put("required", false)
+                    .put("pending", true).put("ok", false).put("code", "").put("detail", "Проверяем связь с ботом…"))
+                Thread {
+                    try { GuardEngine.ensureTelegramIpPublic() } catch (_: Exception) {}
+                    val res = try { NativeBridge.pingTelegram(token) } catch (e: Exception) { "{\"ok\":false,\"code\":\"NET-02\"}" }
+                    runOnUiThread {
+                        if (::webView.isInitialized) {
+                            webView.evaluateJavascript("window.onPreFlightNetworkResult && window.onPreFlightNetworkResult($res)", null)
+                        }
+                    }
+                }.start()
+            }
+            return org.json.JSONObject().put("checks", checks).toString()
         }
 
         @JavascriptInterface
