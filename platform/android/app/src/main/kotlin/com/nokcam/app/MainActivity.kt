@@ -148,6 +148,26 @@ class MainActivity : FragmentActivity() {
         GuardEngine.attachUi(this, root, webView)
         root.addView(webView, FrameLayout.LayoutParams(-1, -1))
         webView.loadUrl("file:///android_asset/index.html")
+        webView.postDelayed({ handleOAuthIntent(intent) }, 600)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOAuthIntent(intent)
+    }
+
+    private fun handleOAuthIntent(intent: Intent?) {
+        if (intent?.data?.scheme != "nokcam") return
+        Thread {
+            val res = CloudOAuthManager.handleRedirect(intent) ?: return@Thread
+            Log.i("nokcam", "Результат OAuth-входа: ${org.json.JSONObject(res).optBoolean("ok")}")
+            runOnUiThread {
+                if (::webView.isInitialized) {
+                    webView.evaluateJavascript("window.onCloudOAuthResult && window.onCloudOAuthResult($res)", null)
+                }
+            }
+        }.start()
     }
 
     override fun onResume() {
@@ -836,6 +856,11 @@ class MainActivity : FragmentActivity() {
 
         @JavascriptInterface
         fun processBackupNow(): String = NativeBridge.processBackupQueue(true, 5)
+
+        @JavascriptInterface
+        fun startCloudOAuth(provider: String, clientId: String, clientSecret: String, name: String, encrypt: Boolean): String {
+            return CloudOAuthManager.startLogin(applicationContext, provider, clientId, clientSecret, name, encrypt)
+        }
 
         @JavascriptInterface
         fun getExportFolderName(): String =

@@ -133,6 +133,12 @@ object NativeBridge {
     external fun restoreBackupKey(targetId: String, words: String): String
 
     @JvmStatic
+    external fun startOAuthFlow(provider: String, clientId: String, clientSecret: String, redirectUri: String): String
+
+    @JvmStatic
+    external fun completeOAuthFlow(name: String, code: String, state: String, encrypt: Boolean): String
+
+    @JvmStatic
     external fun listBackupTargets(): String
 
     @JvmStatic
