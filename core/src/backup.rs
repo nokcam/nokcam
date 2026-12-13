@@ -22,6 +22,7 @@ pub enum BackupKind {
     WebDav,
     Smb,
     S3,
+    OAuth2,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +72,7 @@ pub enum BackupTargetConfig {
     WebDav(WebDavConfig),
     Smb(SmbConfig),
     S3(S3Config),
+    OAuth2(crate::oauth::OAuth2Config),
 }
 
 impl BackupTargetConfig {
@@ -79,6 +81,7 @@ impl BackupTargetConfig {
             Self::WebDav(_) => BackupKind::WebDav,
             Self::Smb(_) => BackupKind::Smb,
             Self::S3(_) => BackupKind::S3,
+            Self::OAuth2(_) => BackupKind::OAuth2,
         }
     }
 }
@@ -654,6 +657,30 @@ fn execute_remote(
                 }
             }
         }
+        BackupTargetConfig::OAuth2(o) => {
+            let data: &[u8] = match &op {
+                RemoteOp::Upload { data, .. } => data,
+                RemoteOp::UploadFile { path, .. } => {
+                    return fs::read(path)
+                        .map_err(|e| BackupError::config(e.to_string()))
+                        .and_then(|bytes| {
+                            crate::oauth::upload_bytes(o, op.rel_name(), &bytes)
+                                .map(|_| Vec::new())
+                                .map_err(BackupError::network)
+                        });
+                }
+                RemoteOp::Read { .. } | RemoteOp::Delete { .. } => return Ok(Vec::new()),
+            };
+            crate::oauth::upload_bytes(o, op.rel_name(), data)
+                .map(|_| Vec::new())
+                .map_err(|msg| {
+                    if msg.contains("401") || msg.contains("403") {
+                        BackupError::auth(msg)
+                    } else {
+                        BackupError::network(msg)
+                    }
+                })
+        }
     }
 }
 
@@ -835,7 +862,7 @@ pub fn process_queue(
 
     for idx in due.into_iter().take(max_tasks) {
         let task = state.queue[idx].clone();
-        let Some(target) = state
+        let Some(mut target) = state
             .targets
             .iter()
             .find(|t| t.id == task.target_id)
@@ -846,6 +873,35 @@ pub fn process_queue(
         };
         if !target.enabled || (target.wifi_only && !on_wifi) {
             continue;
+        }
+        // Обновляем истёкший OAuth-токен облака заранее и сохраняем новый в состояние.
+        if let BackupTargetConfig::OAuth2(o) = &mut target.config {
+            if o.expires_at_ms > 0 && o.expires_at_ms <= now_ms + 60_000 {
+                match crate::oauth::refresh(
+                    o.provider,
+                    &o.client_id,
+                    &o.client_secret,
+                    &o.refresh_token,
+                ) {
+                    Ok(tokens) => {
+                        o.access_token = tokens.access_token;
+                        o.refresh_token = tokens.refresh_token;
+                        o.expires_at_ms = now_ms + tokens.expires_in * 1000;
+                        if let Some(stored) = state.targets.iter_mut().find(|t| t.id == target.id) {
+                            stored.config = target.config.clone();
+                        }
+                        let _ = store.save(state);
+                    }
+                    Err(e) => {
+                        state.last_error.insert(
+                            target.id.clone(),
+                            format!("BD-01: сессия облака истекла — войдите снова ({e})"),
+                        );
+                        report.failed += 1;
+                        continue;
+                    }
+                }
+            }
         }
         let path = PathBuf::from(&task.local_path);
         if !path.is_file() {

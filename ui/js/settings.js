@@ -37,13 +37,22 @@
     } catch (e) { return ""; }
   }
 
-  function backupSectionHtml(lang) {
-    if (!bridge || !bridge.listBackupTargets) return "";
+  window.onCloudOAuthResult = function (res) {
+    if (res && res.ok) {
+      NK.closeSheet();
+      NK.toast(state.lang === "ru" ? "Облако подключено: пробная копия записана" : "Cloud connected");
+      NK.render();
+    } else {
+      NK.toast((res && res.error) || (state.lang === "ru" ? "Вход в облако не удался" : "Cloud sign-in failed"));
+    }
+  };
+
+  function backupSectionHtml(lang) {    if (!bridge || !bridge.listBackupTargets) return "";
     try {
       var data = JSON.parse(bridge.listBackupTargets());
       var targets = data.targets || [];
       var rows = targets.map(function (t) {
-        var kindName = t.kind === "WebDav" ? "WebDAV" : t.kind === "Smb" ? "SMB" : "S3";
+        var kindName = t.kind === "WebDav" ? "WebDAV" : t.kind === "Smb" ? "SMB" : t.kind === "OAuth2" ? "OAuth" : "S3";
         var sub = t.last_error
           ? '<span class="warn-text">' + esc(t.last_error) + "</span>"
           : (t.queue_count > 0
@@ -517,10 +526,27 @@
       var lang = state.lang;
       var kind = proto || state.backupProto || "webdav";
       state.backupProto = kind;
-      var tabs = [["webdav", "WebDAV / Яндекс"], ["smb", "SMB / Папка"], ["s3", "S3"]].map(function (p) {
+      var tabs = [["webdav", "WebDAV / Яндекс"], ["smb", "SMB / Папка"], ["s3", "S3"], ["cloud", "Облако (OAuth)"]].map(function (p) {
         return '<button class="chip ' + (kind === p[0] ? "active" : "") + '" onclick="NokcamUI.openBackupSheet(\'' + p[0] + '\')">' + p[1] + "</button>";
       }).join("");
       var fields = "";
+      if (kind === "cloud") {
+        var prov = state.oauthProvider || "google_drive";
+        var provBtns = [["google_drive", "Google Диск"], ["dropbox", "Dropbox"], ["onedrive", "OneDrive"], ["yandex_disk", "Яндекс"]].map(function (p) {
+          return '<button class="chip ' + (prov === p[0] ? "active" : "") + '" onclick="NokcamUI.setOAuthProvider(\'' + p[0] + '\')">' + p[1] + "</button>";
+        }).join("");
+        fields = '<label class="field-label">' + (lang === "ru" ? "Сервис" : "Provider") + '</label><div class="chips">' + provBtns + '</div>' +
+          '<label class="field-label">OAuth Client ID</label><input id="bkClientId" type="text" placeholder="123456789-abcdef.apps.googleusercontent.com">' +
+          '<label class="field-label">Client Secret (' + (lang === "ru" ? "если есть" : "optional") + ')</label><input id="bkClientSecret" type="password">' +
+          '<label class="field-label">' + (lang === "ru" ? "Название" : "Name") + '</label><input id="bkName" type="text" placeholder="' + (lang === "ru" ? "Моё облако" : "My cloud") + '">' +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Шифровать копии" : "Encrypt copies") + '</span>' + toggleHtml(!!state.backupEncrypt, 'NokcamUI.toggleBackupEncrypt()') + '</div>' +
+          '<div id="bkTestOut" class="muted" style="margin:8px 0"></div>' +
+          '<button class="btn" onclick="NokcamUI.startCloudLogin(\'' + prov + '\')">' + (lang === "ru" ? "Войти через браузер" : "Sign in via browser") + "</button>" +
+          '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + "</button>";
+        NK.openSheet('<h2>' + (lang === "ru" ? "Облачная копия записей" : "Cloud recording copy") + '</h2>' +
+          '<div class="chips">' + tabs + "</div>" + fields);
+        return;
+      }
       if (kind === "webdav") {
         fields = '<label class="field-label">URL WebDAV</label><input id="bkUrl" type="text" placeholder="https://webdav.yandex.ru">' +
           '<label class="field-label">' + (lang === "ru" ? "Папка" : "Folder") + '</label><input id="bkRoot" type="text" placeholder="/nokcam">' +
@@ -550,6 +576,22 @@
         '<div class="chips">' + tabs + "</div>" + fields);
     },
     toggleBackupWifi: function () { state.backupWifiOnly = !state.backupWifiOnly; },
+    setOAuthProvider: function (p) { state.oauthProvider = p; NK.openBackupSheet("cloud"); },
+    startCloudLogin: function (provider) {
+      var lang = state.lang;
+      function val(id) { var el = document.getElementById(id); return el ? el.value.trim() : ""; }
+      var res = bridge && bridge.startCloudOAuth
+        ? JSON.parse(bridge.startCloudOAuth(provider, val("bkClientId"), val("bkClientSecret"), val("bkName"), !!state.backupEncrypt))
+        : { ok: false, error: "unavailable" };
+      if (!res.ok) {
+        var out = document.getElementById("bkTestOut");
+        if (out) out.textContent = res.error || "Error";
+        NK.toast(res.error || "Error");
+      } else {
+        NK.closeSheet();
+        NK.toast(lang === "ru" ? "Завершите вход в открывшемся окне браузера" : "Finish sign-in in the browser");
+      }
+    },
     toggleBackupEncrypt: function () { state.backupEncrypt = !state.backupEncrypt; },
     showRecoveryPhrase: function (id) {
       var lang = state.lang;

@@ -11,6 +11,7 @@ pub mod journal;
 pub mod live;
 pub mod motion;
 pub mod night;
+pub mod oauth;
 pub mod p2p;
 pub mod platform;
 pub mod power;

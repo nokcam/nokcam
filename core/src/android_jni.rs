@@ -1960,6 +1960,189 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_restoreBackupKey(
     }
 }
 
+struct PendingOAuth {
+    provider: crate::oauth::OAuthProvider,
+    client_id: String,
+    client_secret: String,
+    redirect_uri: String,
+    pkce: crate::oauth::PkcePair,
+}
+
+fn pending_oauth_cell() -> &'static Mutex<Option<PendingOAuth>> {
+    static PENDING: OnceLock<Mutex<Option<PendingOAuth>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(None))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_startOAuthFlow(
+    mut env: JNIEnv,
+    _class: JClass,
+    provider_name: JString,
+    client_id: JString,
+    client_secret: JString,
+    redirect_uri: JString,
+) -> jstring {
+    let (Ok(p), Ok(cid), Ok(cs), Ok(ru)) = (
+        env.get_string(&provider_name),
+        env.get_string(&client_id),
+        env.get_string(&client_secret),
+        env.get_string(&redirect_uri),
+    ) else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Пустые параметры"}"#.to_string(),
+        );
+    };
+    let p: String = p.into();
+    let cid: String = cid.into();
+    let cs: String = cs.into();
+    let ru: String = ru.into();
+    if cid.trim().is_empty() {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Введите Client ID приложения облака"}"#.to_string(),
+        );
+    }
+    let provider = match p.as_str() {
+        "google_drive" => crate::oauth::OAuthProvider::GoogleDrive,
+        "dropbox" => crate::oauth::OAuthProvider::Dropbox,
+        "onedrive" => crate::oauth::OAuthProvider::OneDrive,
+        "yandex_disk" => crate::oauth::OAuthProvider::YandexDisk,
+        _ => {
+            return to_jstring(
+                env,
+                r#"{"ok":false,"error":"Неизвестный сервис"}"#.to_string(),
+            );
+        }
+    };
+    let pkce = crate::oauth::generate_pkce();
+    let url = crate::oauth::authorize_url(provider, &cid, &ru, &pkce);
+    let state = pkce.state.clone();
+    if let Ok(mut slot) = pending_oauth_cell().lock() {
+        *slot = Some(PendingOAuth {
+            provider,
+            client_id: cid,
+            client_secret: cs,
+            redirect_uri: ru,
+            pkce,
+        });
+    }
+    to_jstring(
+        env,
+        serde_json::json!({"ok": true, "url": url, "state": state}).to_string(),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_completeOAuthFlow(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+    code: JString,
+    state: JString,
+    encrypt: jboolean,
+) -> jstring {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Ядро не инициализировано"}"#.to_string(),
+        );
+    };
+    let (Ok(n), Ok(c), Ok(s)) = (
+        env.get_string(&name),
+        env.get_string(&code),
+        env.get_string(&state),
+    ) else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Пустой ответ облака"}"#.to_string(),
+        );
+    };
+    let name: String = n.into();
+    let code: String = c.into();
+    let state: String = s.into();
+    let pending = pending_oauth_cell()
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    let Some(pending) = pending else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Сеанс входа истёк — повторите подключение"}"#.to_string(),
+        );
+    };
+    if pending.pkce.state != state {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Несовпадение state в ответе облака"}"#.to_string(),
+        );
+    }
+    let now = now_ms();
+    let tokens = match crate::oauth::exchange_code(
+        pending.provider,
+        &pending.client_id,
+        &pending.client_secret,
+        &code,
+        &pending.pkce.verifier,
+        &pending.redirect_uri,
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            return to_jstring(
+                env,
+                serde_json::json!({"ok": false, "error": e}).to_string(),
+            );
+        }
+    };
+    let mut target = crate::backup::BackupTarget {
+        id: format!("bt-{:x}", now as u64),
+        name: if name.trim().is_empty() {
+            pending.provider.label().to_string()
+        } else {
+            name.trim().to_string()
+        },
+        config: crate::backup::BackupTargetConfig::OAuth2(crate::oauth::OAuth2Config {
+            provider: pending.provider,
+            client_id: pending.client_id,
+            client_secret: pending.client_secret,
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            expires_at_ms: now + tokens.expires_in * 1000,
+            root_folder: "nokcam".to_string(),
+        }),
+        retention_days: 0,
+        copy_videos: true,
+        copy_snapshots: true,
+        wifi_only: false,
+        enabled: true,
+        encrypt: encrypt != 0,
+        encryption_key: if encrypt != 0 {
+            Some(crate::vault::key_to_hex(&crate::vault::generate_key()))
+        } else {
+            None
+        },
+    };
+    if let Err(err) = crate::backup::test_target(&target, now) {
+        return to_jstring(
+            env,
+            serde_json::json!({"ok": false, "code": err.code, "error": err.message}).to_string(),
+        );
+    }
+    let store = crate::backup::BackupStore::new(&root);
+    let mut state_data = store.load();
+    state_data.targets.push(target.clone());
+    match store.save(&state_data) {
+        Ok(()) => to_jstring(
+            env,
+            serde_json::json!({"ok": true, "id": target.id}).to_string(),
+        ),
+        Err(e) => to_jstring(
+            env,
+            serde_json::json!({"ok": false, "error": e}).to_string(),
+        ),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_removeBackupTarget(
     mut env: JNIEnv,
