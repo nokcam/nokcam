@@ -186,6 +186,10 @@ object GuardEngine {
         cameraController?.setEmergencyRecording(active)
     }
 
+    fun startEmergencyRecording(alertId: String) {
+        cameraController?.startEmergencyForAlert(alertId)
+    }
+
     fun playSiren(durationMs: Long, testQuiet: Boolean) {
         audioController?.playSiren(durationMs, testQuiet)
     }
@@ -216,6 +220,18 @@ object GuardEngine {
                 cameraController?.torchDurationMs = settings.optJSONObject("night_config")?.optLong("torch_duration_ms", 7_000L) ?: 7_000L
             }
             // Автовозобновление камеры после перезагрузки или перезапуска процесса без открытия окна.
+            cameraController?.setRingBufferEnabled(guardMode != "off")
+            // Если ядро включило аварийную запись по таймауту без реакции — запускаем её в прослойке.
+            val activeAlerts = state.optJSONArray("active_alerts")
+            if (activeAlerts != null) {
+                for (i in 0 until activeAlerts.length()) {
+                    val a = activeAlerts.optJSONObject(i) ?: continue
+                    if (a.optBoolean("emergency_recording")) {
+                        val id = a.optString("id")
+                        if (id.isNotEmpty()) mainHandler.post { startEmergencyRecording(id) }
+                    }
+                }
+            }
             if (guardMode != "off" && !cameraRunning && hasCameraPermission()) {
                 mainHandler.post { startCamera() }
             } else if (guardMode == "off" && cameraRunning && webView == null) {
@@ -280,7 +296,7 @@ object GuardEngine {
                         for (i in 0 until actions.length()) {
                             val id = actions.optJSONObject(i)?.optString("emergency")
                             if (!id.isNullOrEmpty()) {
-                                mainHandler.post { setEmergencyRecording(true) }
+                                mainHandler.post { startEmergencyRecording(id) }
                             }
                         }
                     }

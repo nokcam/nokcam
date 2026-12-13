@@ -54,6 +54,18 @@ class CameraController(
     private var lastPreviewAt = 0L
     private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
 
+    fun setRingBufferEnabled(enabled: Boolean) {
+        videoRecorder.setRingBufferEnabled(enabled)
+    }
+
+    fun startEmergencyForAlert(alertId: String) {
+        // Если тревога подтверждена во время обычного ролика — переводим текущую запись в аварийную.
+        videoRecorder.eventDurationSecs = eventClipSecs
+        videoRecorder.startEventRecording(alertId, recordAudioEnabled, emergency = true) { id, file, ok ->
+            if (ok) NativeBridge.markVideo(id, file.absolutePath)
+        }
+    }
+
     data class CameraOption(val id: String, val facing: Int, val hasFlash: Boolean)
 
     /** Список камер устройства (задняя / фронтальная / внешняя) для настроек. */
@@ -162,11 +174,7 @@ class CameraController(
 
     fun setEmergencyRecording(active: Boolean) {
         videoRecorder.eventDurationSecs = eventClipSecs
-        if (active) {
-            videoCapture?.let { capture ->
-                videoRecorder.startEventRecording(capture, withAudio = recordAudioEnabled, emergency = true) { _, _ -> }
-            }
-        } else {
+        if (!active) {
             videoRecorder.stopEventRecording(keepEmergency = false)
         }
     }
@@ -216,15 +224,17 @@ class CameraController(
                     setTorch(true, torchDurationMs)
                     mainHandler.postDelayed({
                         captureSnapshot(alertId)
-                        videoCapture?.let { capture ->
-                            videoRecorder.startEventRecording(capture, withAudio = recordAudioEnabled, emergency = false) { _, _ -> }
+                        videoRecorder.eventDurationSecs = eventClipSecs
+                        videoRecorder.startEventRecording(alertId, withAudio = recordAudioEnabled, emergency = false) { id, file, ok ->
+                            if (ok) NativeBridge.markVideo(id, file.absolutePath)
                         }
                         onNewAlert(alertId)
                     }, 400)
                 } else {
                     captureSnapshot(alertId)
-                    videoCapture?.let { capture ->
-                        videoRecorder.startEventRecording(capture, withAudio = recordAudioEnabled, emergency = false) { _, _ -> }
+                    videoRecorder.eventDurationSecs = eventClipSecs
+                    videoRecorder.startEventRecording(alertId, withAudio = recordAudioEnabled, emergency = false) { id, file, ok ->
+                        if (ok) NativeBridge.markVideo(id, file.absolutePath)
                     }
                     onNewAlert(alertId)
                 }
@@ -296,6 +306,11 @@ class CameraController(
         null
     }
 
+    private fun currentPlaceName(): String =
+        try {
+            org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name", "Камера")
+        } catch (e: Exception) { "Камера" }
+
     fun takeManualSnapshot(onSaved: (File) -> Unit) {
         val capture = imageCapture ?: return
         val dir = File(context.filesDir, "events/snapshots").apply { mkdirs() }
@@ -304,7 +319,10 @@ class CameraController(
             ImageCapture.OutputFileOptions.Builder(file).build(),
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(output: ImageCapture.OutputFileResults) { onSaved(file) }
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    Thread { MediaStamper.stampJpeg(file, currentPlaceName()) }.start()
+                    onSaved(file)
+                }
                 override fun onError(exception: ImageCaptureException) {
                     Log.e("nokcam", "Не удалось сохранить ручной снимок", exception)
                 }
@@ -322,6 +340,7 @@ class CameraController(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    MediaStamper.stampJpeg(file, currentPlaceName())
                     onMotionSnapshot(alertId, file)
                 }
 

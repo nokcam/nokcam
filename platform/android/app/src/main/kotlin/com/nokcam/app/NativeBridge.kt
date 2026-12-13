@@ -76,6 +76,9 @@ object NativeBridge {
     external fun markSnapshot(alertId: String, path: String): Boolean
 
     @JvmStatic
+    external fun markVideo(alertId: String, path: String): Boolean
+
+    @JvmStatic
     external fun updateSettingsJson(json: String): String
 
     @JvmStatic

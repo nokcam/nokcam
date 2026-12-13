@@ -1,0 +1,81 @@
+package com.nokcam.app
+
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.util.Log
+import java.io.File
+import java.nio.ByteBuffer
+
+/**
+ * Без потери качества склеивает H.264 MP4-сегменты (буфер до события + основной ролик)
+ * штатными MediaExtractor/MediaMuxer без перекодирования. При несовместимости форматов
+ * возвращает false — вызывающий код оставляет основной ролик нетронутым.
+ */
+object Mp4Merger {
+    private const val TAG = "nokcam"
+
+    fun concat(inputs: List<File>, output: File): Boolean {
+        if (inputs.isEmpty()) return false
+        if (inputs.size == 1) {
+            return inputs[0].renameTo(output)
+        }
+        var muxer: MediaMuxer? = null
+        return try {
+            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var trackIndex = -1
+            var formatSet = false
+            var offsetUs = 0L
+            val buffer = ByteBuffer.allocateDirect(2 * 1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+
+            for (file in inputs) {
+                val extractor = MediaExtractor()
+                try {
+                    extractor.setDataSource(file.absolutePath)
+                    val srcTrack = (0 until extractor.trackCount).firstOrNull {
+                        extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+                    } ?: continue
+                    extractor.selectTrack(srcTrack)
+                    val format = extractor.getTrackFormat(srcTrack)
+                    if (!formatSet) {
+                        trackIndex = muxer.addTrack(format)
+                        muxer.start()
+                        formatSet = true
+                    }
+                    var lastPts = 0L
+                    while (true) {
+                        buffer.clear()
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size < 0) break
+                        info.offset = 0
+                        info.size = size
+                        info.presentationTimeUs = offsetUs + extractor.sampleTime
+                        info.flags = extractor.sampleFlags
+                        muxer.writeSampleData(trackIndex, buffer, info)
+                        lastPts = info.presentationTimeUs
+                        if (!extractor.advance()) break
+                    }
+                    val duration = format.getLong(MediaFormat.KEY_DURATION)
+                    offsetUs = maxOf(offsetUs + duration, lastPts + 33_333L)
+                } finally {
+                    extractor.release()
+                }
+            }
+            if (formatSet) {
+                muxer.stop()
+                true
+            } else {
+                output.delete()
+                false
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Не удалось склеить сегменты MP4: ${e.message}")
+            false
+        } finally {
+            try { muxer?.release() } catch (_: Exception) {}
+            if (!output.exists() || output.length() == 0L) output.delete()
+        }
+    }
+}

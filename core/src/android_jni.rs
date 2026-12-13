@@ -1060,6 +1060,32 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_markSnapshot(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_markVideo(
+    mut env: JNIEnv,
+    _class: JClass,
+    alert_id: JString,
+    path: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let Ok(id) = env.get_string(&alert_id) else {
+        return 0;
+    };
+    let Ok(p) = env.get_string(&path) else {
+        return 0;
+    };
+    let id: String = id.into();
+    let p: String = p.into();
+    if rt.attach_video(&id, p).is_ok() {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_statusJson(
     env: JNIEnv,
     _class: JClass,

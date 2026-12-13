@@ -48,6 +48,9 @@ pub struct DeviceSettings {
     /// Длительность видеоролика обычного события движения (секунды).
     #[serde(default = "default_event_clip")]
     pub event_clip_secs: u32,
+    /// Через сколько секунд без реакции включать непрерывную запись (0 — выкл.).
+    #[serde(default = "default_auto_emergency")]
+    pub auto_emergency_secs: u32,
 }
 
 fn default_exit_delay() -> u32 {
@@ -56,6 +59,10 @@ fn default_exit_delay() -> u32 {
 
 fn default_event_clip() -> u32 {
     15
+}
+
+fn default_auto_emergency() -> u32 {
+    180
 }
 
 impl Default for DeviceSettings {
@@ -87,6 +94,7 @@ impl Default for DeviceSettings {
             heartbeat_enabled: true,
             exit_delay_secs: 60,
             event_clip_secs: 15,
+            auto_emergency_secs: 180,
         }
     }
 }

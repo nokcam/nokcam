@@ -207,8 +207,10 @@ impl CoreRuntime {
         self.grid.set_config(cfg);
     }
 
-    /// Тик фоновой службы: завершает отсчёт по абсолютному времени, даже если процесс перезапускался.
+    /// Тик фоновой службы: завершает отсчёт по абсолютному времени и включает аварийную запись,
+    /// если на тревогу никто не отреагировал за заданное время.
     pub fn tick(&mut self, now_ms: i64) -> Vec<RuntimeEvent> {
+        let mut events = Vec::new();
         if let GuardMode::Arming { until_ms } = self.guard {
             if now_ms >= until_ms {
                 self.guard = GuardMode::Armed { since_ms: until_ms };
@@ -220,11 +222,33 @@ impl CoreRuntime {
                     snapshot: None,
                     video: None,
                 });
-                let _ = self.persist();
-                return vec![RuntimeEvent::GuardArmed];
+                events.push(RuntimeEvent::GuardArmed);
             }
         }
-        Vec::new()
+        let auto_ms = i64::from(self.settings.auto_emergency_secs) * 1_000;
+        if auto_ms > 0 {
+            for alert in self.alerts.iter_mut() {
+                if alert.status == AlertStatus::Active
+                    && !alert.emergency_recording
+                    && now_ms - alert.started_at_ms >= auto_ms
+                {
+                    alert.emergency_recording = true;
+                    let _ = self.journal.append(&JournalEntry {
+                        event_id: format!("sys-autoemerg-{}", alert.id),
+                        timestamp_ms: now_ms,
+                        place: self.settings.place_name.clone(),
+                        kind: "system".to_string(),
+                        snapshot: alert.snapshot.clone(),
+                        video: None,
+                    });
+                    events.push(RuntimeEvent::AlertUpdated(alert.id.clone()));
+                }
+            }
+        }
+        if !events.is_empty() {
+            let _ = self.persist();
+        }
+        events
     }
 
     pub fn request_arm(&mut self, now_ms: i64, exit_delay_secs: u32) -> io::Result<()> {
@@ -684,6 +708,28 @@ mod tests {
         }
         let rt = CoreRuntime::open(tmp.path()).unwrap();
         assert_eq!(rt.guard, GuardMode::Off);
+    }
+
+    #[test]
+    fn unanswered_alert_switches_to_emergency_recording_after_timeout() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(0).unwrap();
+        rt.process_frame(&gray_frame(100, None), 160, 90, 14, 1_000);
+        let alert = rt
+            .process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, 2_000)
+            .unwrap();
+        assert_eq!(rt.tick(181_999), vec![]);
+        assert!(!rt.alerts[0].emergency_recording);
+        assert_eq!(
+            rt.tick(182_000),
+            vec![RuntimeEvent::AlertUpdated(alert.id.clone())]
+        );
+        assert!(rt.alerts[0].emergency_recording);
+        // Повторный тик не дублирует событие, а «Всё в порядке» останавливает запись.
+        assert_eq!(rt.tick(190_000), vec![]);
+        rt.mark_false_alarm(&alert.id, 195_000).unwrap();
+        assert!(!rt.alerts[0].emergency_recording);
     }
 
     #[test]

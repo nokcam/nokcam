@@ -399,7 +399,7 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun confirmAlert(alertId: String): Boolean {
             val ok = NativeBridge.confirmAlert(alertId)
-            if (ok) GuardEngine.setEmergencyRecording(true)
+            if (ok) GuardEngine.startEmergencyRecording(alertId)
             return ok
         }
 
