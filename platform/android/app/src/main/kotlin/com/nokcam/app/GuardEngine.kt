@@ -50,6 +50,10 @@ object GuardEngine {
     @Volatile private var latestLiveAtMs = 0L
     @Volatile private var liveSessionActive = false
     @Volatile private var localPreviewWanted = false
+    @Volatile private var homePreviewActive = false
+    @Volatile private var smoothLoopRunning = false
+    private val previewExecutor = Executors.newSingleThreadExecutor()
+    @Volatile private var lowPowerTier = false
 
     fun latestLiveFrame(): Pair<ByteArray, Long>? {
         val bytes = latestLiveJpeg ?: return null
@@ -58,8 +62,60 @@ object GuardEngine {
 
     fun onLiveSessionChanged(active: Boolean) {
         liveSessionActive = active
-        if (!active) latestLiveJpeg = null
+        if (!active && !homePreviewActive) latestLiveJpeg = null
         cameraController?.previewEnabled = active || localPreviewWanted
+        updateSmoothLoop()
+    }
+
+    /** Плавное цветное превью главного экрана через MJPEG: 20 к/с на нормальном железе, 6 к/с на слабом. */
+    fun isHomePreviewActive(): Boolean = homePreviewActive
+
+    fun setHomePreviewActive(active: Boolean) {
+        homePreviewActive = active
+        if (active) startCamera()
+        updateSmoothLoop()
+    }
+
+    private fun updateSmoothLoop() {
+        val shouldRun = (homePreviewActive || liveSessionActive) && hasCameraPermission()
+        if (!shouldRun || smoothLoopRunning) return
+        smoothLoopRunning = true
+        previewExecutor.execute {
+            try {
+                while (homePreviewActive || liveSessionActive) {
+                    val start = System.currentTimeMillis()
+                    try {
+                        val task = java.util.concurrent.FutureTask<android.graphics.Bitmap?> { previewView?.bitmap }
+                        mainHandler.post(task)
+                        val bmp = task.get(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                            val maxW = if (lowPowerTier) 320 else 640
+                            val scaled = if (bmp.width > maxW) {
+                                val h = (bmp.height * maxW.toFloat() / bmp.width).toInt()
+                                android.graphics.Bitmap.createScaledBitmap(bmp, maxW, h, true)
+                            } else bmp
+                            val out = java.io.ByteArrayOutputStream()
+                            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, if (lowPowerTier) 62 else 74, out)
+                            latestLiveJpeg = out.toByteArray()
+                            latestLiveAtMs = System.currentTimeMillis()
+                            if (scaled !== bmp) scaled.recycle()
+                        }
+                    } catch (e: java.util.concurrent.TimeoutException) {
+                        // Камера ещё не успела отдать первый кадр после старта — повторим на следующем тике.
+                    } catch (e: Exception) {
+                        Log.w("nokcam", "Не удалось снять кадр превью", e)
+                    }
+                    val budget = if (lowPowerTier) 160L else 50L
+                    val elapsed = System.currentTimeMillis() - start
+                    if (elapsed < budget) Thread.sleep(budget - elapsed)
+                }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } finally {
+                smoothLoopRunning = false
+                if (!liveSessionActive && !homePreviewActive) latestLiveJpeg = null
+            }
+        }
     }
 
     fun ensureTelegramIpPublic() = ensureTelegramIp()
@@ -100,6 +156,9 @@ object GuardEngine {
         if (started) return
         val app = context.applicationContext
         appContext = app
+        val am = app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val memInfo = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        lowPowerTier = am.isLowRamDevice || memInfo.totalMem < 3_000_000_000L
         val hasCamPerm = androidx.core.content.ContextCompat.checkSelfPermission(
             app, android.Manifest.permission.CAMERA,
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED

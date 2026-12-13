@@ -130,6 +130,21 @@ object LanHubServer {
                         NativeBridge.ingestPeerEvent(deviceId, kind, thumbPath)
                         respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
                     }
+                    method == "GET" && path == "/preview" -> {
+                        val html = """
+                            <!doctype html><html><head><meta charset="utf-8">
+                            <style>html,body{margin:0;height:100%;background:#0b0f12;overflow:hidden}
+                            img{width:100%;height:100%;object-fit:cover;display:block}</style></head>
+                            <body><img src="/preview/stream" alt=""></body></html>
+                        """.trimIndent()
+                        respondHtml(s.getOutputStream(), 200, html)
+                    }
+                    method == "GET" && path == "/preview/stream" -> {
+                        GuardEngine.setHomePreviewActive(true)
+                        streamMjpeg(s, onFinish = { GuardEngine.setHomePreviewActive(false) }) {
+                            GuardEngine.isHomePreviewActive()
+                        }
+                    }
                     method == "GET" && path.startsWith("/live/") -> {
                         val segments = path.removePrefix("/live/").split("/")
                         val liveToken = segments.firstOrNull().orEmpty()
@@ -194,8 +209,21 @@ object LanHubServer {
         return out.toByteArray()
     }
 
-    /** MJPEG-поток 4 кадра/с на время жизни одноразового токена (ТЗ, п. 5.5). */
+    /** MJPEG-поток на время жизни одноразового токена (ТЗ, п. 5.5). */
     private fun streamLive(socket: Socket, token: String) {
+        val deadline = System.currentTimeMillis() + 60_000L
+        streamMjpeg(
+            socket,
+            onFinish = {
+                NativeBridge.stopLiveSession(token)
+                GuardEngine.onLiveSessionChanged(false)
+            },
+        ) {
+            System.currentTimeMillis() < deadline && NativeBridge.validateLiveToken(token)
+        }
+    }
+
+    private fun streamMjpeg(socket: Socket, onFinish: () -> Unit, shouldContinue: () -> Boolean) {
         val out = socket.getOutputStream()
         try {
             out.write(
@@ -204,9 +232,8 @@ object LanHubServer {
                     "Access-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
             )
             out.flush()
-            val deadline = System.currentTimeMillis() + 60_000L
             var lastSentAt = 0L
-            while (System.currentTimeMillis() < deadline && NativeBridge.validateLiveToken(token)) {
+            while (shouldContinue()) {
                 val frame = GuardEngine.latestLiveFrame()
                 if (frame != null && frame.second > lastSentAt) {
                     lastSentAt = frame.second
@@ -218,15 +245,16 @@ object LanHubServer {
                     out.write("\r\n".toByteArray(Charsets.UTF_8))
                     out.flush()
                 } else {
-                    Thread.sleep(150)
+                    Thread.sleep(40)
                 }
             }
         } catch (e: java.io.IOException) {
-            // Зритель закрыл страницу или оборвалось соединение — штатное завершение сеанса.
-            Log.i("nokcam", "Поток «Вживую» завершён: ${e.javaClass.simpleName}")
+            Log.i("nokcam", "MJPEG-поток завершён: ${e.javaClass.simpleName}")
         } finally {
-            NativeBridge.stopLiveSession(token)
-            GuardEngine.onLiveSessionChanged(false)
+            onFinish()
+            if (socket.isClosed.not()) {
+                try { socket.close() } catch (_: java.io.IOException) {}
+            }
         }
     }
 

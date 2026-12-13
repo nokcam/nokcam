@@ -196,7 +196,10 @@
     for (var i = 0; i < 144; i++) cells += "<div></div>";
     var src = lastCamFrame ? ' src="data:image/jpeg;base64,' + lastCamFrame + '"' : "";
     var phStyle = lastCamFrame ? ' style="display:none"' : "";
-    return '<div class="preview-wrap"><div class="rec-badge" id="recBadge" style="display:none">● REC <span id="recTime">00:00</span></div><img id="camFrame"' + src + ' alt=""><div class="preview-placeholder" id="previewPh"' + phStyle + '>' + (state.lang === "ru" ? "Камера подключается…" : "Connecting to camera…") + '</div><div class="grid" id="motionGrid" data-hits="' + (showHits ? "1" : "0") + '">' + cells + "</div></div>";
+    var frame = showHits
+      ? '<img id="camFrame"' + src + ' alt=""><div class="preview-placeholder" id="previewPh"' + phStyle + '>' + (state.lang === "ru" ? "Камера подключается…" : "Connecting to camera…") + '</div>'
+      : '<iframe id="homePreviewFrame" class="preview-mjpeg" src="http://127.0.0.1:47833/preview" title="preview"></iframe>';
+    return '<div class="preview-wrap"><div class="rec-badge" id="recBadge" style="display:none">● REC <span id="recTime">00:00</span></div>' + frame + '<div class="grid" id="motionGrid" data-hits="' + (showHits ? "1" : "0") + '">' + cells + "</div></div>";
   }
 
   window.NK = {
