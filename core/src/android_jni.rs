@@ -926,7 +926,11 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pClient(
             }
         }
     }
-    let allow: crate::p2p::PeerAllowlist = std::sync::Arc::new(|_| true);
+    let hub_id = serde_json::from_str::<iroh::EndpointAddr>(&addr_str)
+        .map(|a| a.id.to_string())
+        .unwrap_or_default();
+    let allow: crate::p2p::PeerAllowlist =
+        std::sync::Arc::new(move |peer_id| !hub_id.is_empty() && peer_id == hub_id);
     // Если в этом же процессе поднят локальный хаб (живой тест на одном устройстве),
     // даём клиенту временный ключ: iroh запрещает соединение с самим собой.
     let local_hub_running = p2p_hub_cell().lock().map(|g| g.is_some()).unwrap_or(false);
@@ -935,8 +939,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pClient(
     } else {
         crate::p2p::P2pNode::load_key(&root)
     };
-    let started =
-        key_res.and_then(|key| crate::p2p::P2pNode::start_with_key(key, Some(&addr_str), 0, allow));
+    let started = key_res
+        .and_then(|key| crate::p2p::P2pNode::start_with_key(key, Some(&addr_str), 47833, allow));
     match started {
         Ok(node) => {
             let id = node.endpoint_id();
@@ -961,6 +965,101 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pClient(
             env,
             serde_json::json!({"ok": false, "error": err}).to_string(),
         ),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pAddr(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    for cell in [p2p_client_cell(), p2p_hub_cell()] {
+        if let Ok(guard) = cell.lock() {
+            if let Some(node) = guard.as_ref() {
+                return match node.endpoint_addr_json() {
+                    Ok(addr) => to_jstring(env, addr),
+                    Err(e) => to_jstring(env, format!("{{\"error\":\"{e}\"}}")),
+                };
+            }
+        }
+    }
+    to_jstring(env, String::new())
+}
+
+fn peer_tunnels_cell() -> &'static Mutex<std::collections::HashMap<String, crate::p2p::P2pNode>> {
+    static TUNNELS: OnceLock<Mutex<std::collections::HashMap<String, crate::p2p::P2pNode>>> =
+        OnceLock::new();
+    TUNNELS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_startPeerTunnel(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+    peer_addr_json: JString,
+) -> jstring {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Ядро не инициализировано"}"#.to_string(),
+        );
+    };
+    let (Ok(id), Ok(addr)) = (env.get_string(&device_id), env.get_string(&peer_addr_json)) else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Пустые параметры"}"#.to_string(),
+        );
+    };
+    let id: String = id.into();
+    let addr: String = addr.into();
+    if let Ok(mut tunnels) = peer_tunnels_cell().lock() {
+        if let Some(existing) = tunnels.get(&id) {
+            return to_jstring(
+                env,
+                serde_json::json!({"ok": true, "port": existing.local_port()}).to_string(),
+            );
+        }
+        // На хабе могут быть десятки камер — каждая получает свой QUIC-туннель.
+        let key_res = crate::p2p::P2pNode::load_key(&root);
+        let started = key_res.and_then(|key| {
+            crate::p2p::P2pNode::start_with_key(key, Some(&addr), 0, std::sync::Arc::new(|_| true))
+        });
+        match started {
+            Ok(node) => {
+                let port = node.local_port();
+                tunnels.insert(id, node);
+                to_jstring(
+                    env,
+                    serde_json::json!({"ok": true, "port": port}).to_string(),
+                )
+            }
+            Err(e) => to_jstring(
+                env,
+                serde_json::json!({"ok": false, "error": e}).to_string(),
+            ),
+        }
+    } else {
+        to_jstring(
+            env,
+            r#"{"ok":false,"error":"Ошибка блокировки"}"#.to_string(),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopPeerTunnel(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+) {
+    if let Ok(id) = env.get_string(&device_id) {
+        let id: String = id.into();
+        if let Ok(mut tunnels) = peer_tunnels_cell().lock() {
+            if let Some(node) = tunnels.remove(&id) {
+                node.shutdown();
+            }
+        }
     }
 }
 
@@ -1002,6 +1101,11 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopP2p(_env: JNIEnv, _c
     if let Ok(mut target) = p2p_client_target().write() {
         target.clear();
     }
+    if let Ok(mut tunnels) = peer_tunnels_cell().lock() {
+        for (_, node) in tunnels.drain() {
+            node.shutdown();
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1012,6 +1116,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_acceptPairing(
     name: JString,
     public_key: JString,
     address: JString,
+    p2p_addr: JString,
 ) -> jstring {
     let Some(cell) = runtime().get() else {
         return std::ptr::null_mut();
@@ -1019,15 +1124,17 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_acceptPairing(
     let Ok(mut rt) = cell.lock() else {
         return std::ptr::null_mut();
     };
-    let (Ok(c), Ok(n), Ok(k), Ok(a)) = (
+    let (Ok(c), Ok(n), Ok(k), Ok(a), Ok(pa)) = (
         env.get_string(&code),
         env.get_string(&name),
         env.get_string(&public_key),
         env.get_string(&address),
+        env.get_string(&p2p_addr),
     ) else {
         return std::ptr::null_mut();
     };
     let addr: String = a.into();
+    let p2p: String = pa.into();
     let code_str: String = c.into();
     let name_str: String = n.into();
     let key_str: String = k.into();
@@ -1036,6 +1143,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_acceptPairing(
         &name_str,
         &key_str,
         if addr.is_empty() { None } else { Some(addr) },
+        if p2p.is_empty() { None } else { Some(p2p) },
         now_ms(),
     );
     match res {
@@ -1051,6 +1159,40 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_acceptPairing(
             serde_json::json!({"ok": false, "error": err}).to_string(),
         ),
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_removeDevice(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let Ok(id) = env.get_string(&device_id) else {
+        return 0;
+    };
+    let id: String = id.into();
+    if rt.devices.remove_device(&id) {
+        let _ = rt.persist();
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_disarm(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    if rt.disarm(now_ms()).is_ok() { 1 } else { 0 }
 }
 
 #[unsafe(no_mangle)]

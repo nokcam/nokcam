@@ -73,6 +73,24 @@ object P2pTransport {
         return if (res.optBoolean("ok")) res.optInt("port", 0) else 0
     }
 
+    fun peerAddrJson(): String? =
+        NativeBridge.getP2pAddr().takeIf { it.isNotBlank() && !it.startsWith("{") }
+
+    /** Открыть отдельный P2P-туннель с головного устройства к конкретной камере. */
+    fun ensurePeerTunnel(deviceId: String, peerAddrJson: String): Int {
+        val res = try {
+            JSONObject(NativeBridge.startPeerTunnel(deviceId, peerAddrJson))
+        } catch (e: Exception) {
+            Log.w(TAG, "Не удалось открыть туннель к камере $deviceId", e)
+            JSONObject().put("ok", false)
+        }
+        return if (res.optBoolean("ok")) res.optInt("port", 0) else 0
+    }
+
+    fun stopPeerTunnel(deviceId: String) {
+        try { NativeBridge.stopPeerTunnel(deviceId) } catch (_: Exception) {}
+    }
+
     fun stop() {
         synchronized(this) {
             clientHubJson = null

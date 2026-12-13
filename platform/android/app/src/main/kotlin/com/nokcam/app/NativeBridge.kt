@@ -91,7 +91,7 @@ object NativeBridge {
     external fun stopP2p()
 
     @JvmStatic
-    external fun acceptPairing(code: String, name: String, publicKey: String, address: String): String
+    external fun acceptPairing(code: String, name: String, publicKey: String, address: String, p2pAddr: String): String
 
     @JvmStatic
     external fun ingestPeerEvent(deviceId: String, kind: String, thumbPath: String): Boolean
@@ -146,6 +146,21 @@ object NativeBridge {
 
     @JvmStatic
     external fun stopLiveSession(token: String)
+
+    @JvmStatic
+    external fun removeDevice(deviceId: String): Boolean
+
+    @JvmStatic
+    external fun disarm(): Boolean
+
+    @JvmStatic
+    external fun getP2pAddr(): String
+
+    @JvmStatic
+    external fun startPeerTunnel(deviceId: String, peerAddrJson: String): String
+
+    @JvmStatic
+    external fun stopPeerTunnel(deviceId: String)
 
     @JvmStatic
     external fun listBackupTargets(): String
