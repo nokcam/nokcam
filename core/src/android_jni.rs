@@ -792,6 +792,26 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_createPairingOffer(
     to_jstring(env, json.to_string())
 }
 
+/// Эпоха и очередь преемников для синхронизации камер при каждом ping/событии.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_getHubSyncJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(rt) = cell.lock() else {
+        return std::ptr::null_mut();
+    };
+    let json = serde_json::json!({
+        "system_id": rt.devices.system_id,
+        "epoch": rt.devices.current_epoch,
+        "successor_order": rt.devices.successor_order,
+    });
+    to_jstring(env, json.to_string())
+}
+
 fn replace_p2p_node(
     cell: &'static Mutex<Option<crate::p2p::P2pNode>>,
     node: crate::p2p::P2pNode,

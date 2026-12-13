@@ -77,6 +77,9 @@ object NativeBridge {
     external fun createPairingOffer(): String
 
     @JvmStatic
+    external fun getHubSyncJson(): String
+
+    @JvmStatic
     external fun initP2pContext(appContext: android.content.Context)
 
     @JvmStatic

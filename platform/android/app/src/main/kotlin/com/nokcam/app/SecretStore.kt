@@ -35,23 +35,28 @@ class SecretStore(context: Context) {
         return generator.generateKey()
     }
 
-    fun putToken(token: String) {
-        try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            val encrypted = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
-            val payload = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
-                Base64.encodeToString(encrypted, Base64.NO_WRAP)
-            prefs.edit().putString("bot_token", payload).apply()
-        } catch (e: Exception) {
-            Log.e("nokcam", "Не удалось сохранить ключ бота в Keystore", e)
-        }
-    }
+    fun putToken(token: String) = putSecret("bot_token", token)
 
     fun hasToken(): Boolean = prefs.contains("bot_token")
 
-    fun getToken(): String? {
-        val payload = prefs.getString("bot_token", null) ?: return null
+    fun getToken(): String? = getSecret("bot_token")
+
+    /** Шифрует произвольный секрет (ключ системы камеры, токен) через Android Keystore AES/GCM. */
+    fun putSecret(key: String, value: String) {
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+            val payload = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
+                Base64.encodeToString(encrypted, Base64.NO_WRAP)
+            prefs.edit().putString(key, payload).apply()
+        } catch (e: Exception) {
+            Log.e("nokcam", "Не удалось сохранить секрет $key в Keystore", e)
+        }
+    }
+
+    fun getSecret(key: String): String? {
+        val payload = prefs.getString(key, null) ?: return null
         return try {
             val parts = payload.split(":", limit = 2)
             if (parts.size != 2) return null
@@ -61,7 +66,7 @@ class SecretStore(context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
             String(cipher.doFinal(encrypted), Charsets.UTF_8)
         } catch (e: Exception) {
-            Log.e("nokcam", "Не удалось прочитать ключ бота из Keystore", e)
+            Log.e("nokcam", "Не удалось прочитать секрет $key из Keystore", e)
             null
         }
     }

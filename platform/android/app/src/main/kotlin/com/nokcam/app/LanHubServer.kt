@@ -28,6 +28,47 @@ object LanHubServer {
     @Volatile var localIp: String = ""
         private set
 
+    private data class PairAttempt(var failures: Int, var lockedUntilMs: Long)
+    private val pairAttempts = java.util.concurrent.ConcurrentHashMap<String, PairAttempt>()
+    private val seenPeerEvents = object : LinkedHashMap<String, Boolean>(512, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>): Boolean =
+            size > 500
+    }
+
+    @Synchronized
+    private fun isPairLocked(ip: String): Boolean {
+        val attempt = pairAttempts[ip] ?: return false
+        if (attempt.lockedUntilMs > System.currentTimeMillis()) return true
+        if (attempt.lockedUntilMs > 0) pairAttempts.remove(ip)
+        return false
+    }
+
+    @Synchronized
+    private fun notePairFailure(ip: String) {
+        val now = System.currentTimeMillis()
+        val attempt = pairAttempts.getOrPut(ip) { PairAttempt(0, 0L) }
+        attempt.failures += 1
+        if (attempt.failures >= 10) {
+            attempt.lockedUntilMs = now + 5 * 60_000L
+            attempt.failures = 0
+            Log.w("nokcam", "SEC-01: IP $ip заблокирован на 5 минут после 10 неверных кодов сопряжения")
+        }
+    }
+
+    @Synchronized
+    private fun notePairSuccess(ip: String) {
+        pairAttempts.remove(ip)
+    }
+
+    @Synchronized
+    private fun isDuplicatePeerEvent(deviceId: String, seq: Long): Boolean {
+        if (seq <= 0L) return false
+        val key = "$deviceId:$seq"
+        if (seenPeerEvents.containsKey(key)) return true
+        seenPeerEvents[key] = true
+        return false
+    }
+
     fun start(context: Context) {
         if (serverSocket != null) return
         val app = context.applicationContext
@@ -90,26 +131,45 @@ object LanHubServer {
                 when {
                     method == "GET" && path == "/ping" -> {
                         val state = JSONObject(NativeBridge.homeStateJson())
-                        respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("guard", state.optString("guard")))
+                        val sync = JSONObject(NativeBridge.getHubSyncJson())
+                        respond(
+                            s.getOutputStream(),
+                            200,
+                            JSONObject()
+                                .put("ok", true)
+                                .put("guard", state.optString("guard"))
+                                .put("epoch", sync.optLong("epoch", 1L))
+                                .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
+                        )
                     }
                     method == "POST" && path == "/pair" -> {
-                        val json = JSONObject(body)
                         val remoteAddr = s.inetAddress?.hostAddress ?: ""
-                        val result = JSONObject(
-                            NativeBridge.acceptPairing(
-                                json.optString("code"),
-                                json.optString("name"),
-                                json.optString("public_key"),
-                                remoteAddr,
-                                json.optString("p2p_addr", ""),
+                        if (isPairLocked(remoteAddr)) {
+                            respond(
+                                s.getOutputStream(),
+                                429,
+                                JSONObject().put("ok", false).put("error", "SEC-01: Слишком много попыток, повторите через 5 минут"),
                             )
-                        )
-                        if (result.optBoolean("ok")) {
-                            val ticket = result.optJSONObject("ticket")
-                            setSecret(ticket?.optString("shared_secret") ?: "")
-                            respond(s.getOutputStream(), 200, result)
                         } else {
-                            respond(s.getOutputStream(), 403, result)
+                            val json = JSONObject(body)
+                            val result = JSONObject(
+                                NativeBridge.acceptPairing(
+                                    json.optString("code"),
+                                    json.optString("name"),
+                                    json.optString("public_key"),
+                                    remoteAddr,
+                                    json.optString("p2p_addr", ""),
+                                )
+                            )
+                            if (result.optBoolean("ok")) {
+                                notePairSuccess(remoteAddr)
+                                val ticket = result.optJSONObject("ticket")
+                                setSecret(ticket?.optString("shared_secret") ?: "")
+                                respond(s.getOutputStream(), 200, result)
+                            } else {
+                                notePairFailure(remoteAddr)
+                                respond(s.getOutputStream(), 403, result)
+                            }
                         }
                     }
                     method == "POST" && path == "/event" -> {
@@ -119,6 +179,11 @@ object LanHubServer {
                         }
                         val json = JSONObject(body)
                         val deviceId = json.optString("device_id")
+                        val eventSeq = json.optLong("event_seq", 0L)
+                        if (isDuplicatePeerEvent(deviceId, eventSeq)) {
+                            respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("duplicate", true))
+                            return
+                        }
                         val kind = json.optString("kind", "motion")
                         val b64 = json.optString("thumb_b64")
                         var thumbPath = ""
@@ -129,7 +194,15 @@ object LanHubServer {
                             thumbPath = file.absolutePath
                         }
                         NativeBridge.ingestPeerEvent(deviceId, kind, thumbPath)
-                        respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                        val sync = JSONObject(NativeBridge.getHubSyncJson())
+                        respond(
+                            s.getOutputStream(),
+                            200,
+                            JSONObject()
+                                .put("ok", true)
+                                .put("epoch", sync.optLong("epoch", 1L))
+                                .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
+                        )
                     }
                     method == "POST" && path.startsWith("/remote/") -> {
                         if (sharedSecret.isEmpty() || token != sharedSecret) {
@@ -362,7 +435,9 @@ object LanHubServer {
         val bytes = html.toByteArray(Charsets.UTF_8)
         val reason = if (code == 200) "OK" else "Error"
         out.write(
-            ("HTTP/1.1 $code $reason\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+            ("HTTP/1.1 $code $reason\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\n" +
+                "Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'self'\r\n" +
+                "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
         )
         out.write(bytes)
         out.flush()
