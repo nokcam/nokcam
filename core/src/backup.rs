@@ -669,7 +669,26 @@ fn execute_remote(
                                 .map_err(BackupError::network)
                         });
                 }
-                RemoteOp::Read { .. } | RemoteOp::Delete { .. } => return Ok(Vec::new()),
+                RemoteOp::Read { rel } => {
+                    return crate::oauth::download_bytes(o, rel).map_err(|msg| {
+                        if msg.contains("401") || msg.contains("403") {
+                            BackupError::auth(msg)
+                        } else {
+                            BackupError::network(msg)
+                        }
+                    });
+                }
+                RemoteOp::Delete { rel } => {
+                    return crate::oauth::delete_file(o, rel)
+                        .map(|_| Vec::new())
+                        .map_err(|msg| {
+                            if msg.contains("401") || msg.contains("403") {
+                                BackupError::auth(msg)
+                            } else {
+                                BackupError::network(msg)
+                            }
+                        });
+                }
             };
             crate::oauth::upload_bytes(o, op.rel_name(), data)
                 .map(|_| Vec::new())

@@ -223,33 +223,77 @@ fn bearer_header(token: &str) -> String {
     format!("Bearer {token}")
 }
 
-/// Загрузить файл через REST API облака.
-pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Result<(), String> {
+fn make_agent(timeout_secs: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
+        .http_status_as_error(false)
+        .build()
+        .into()
+}
+
+fn remote_path(cfg: &OAuth2Config, remote_name: &str) -> String {
     let folder = cfg.root_folder.trim_matches('/');
-    let path = if folder.is_empty() {
+    if folder.is_empty() {
         remote_name.to_string()
     } else {
         format!("{folder}/{remote_name}")
-    };
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(60)))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    }
+}
+
+fn check_response(resp: ureq::http::Response<ureq::Body>, what: &str) -> Result<Vec<u8>, String> {
+    let status = resp.status();
+    let mut resp = resp;
+    let bytes = resp
+        .body_mut()
+        .read_to_vec()
+        .map_err(|e| format!("{what}: ошибка чтения ответа: {e}"))?;
+    if !status.is_success() {
+        let snippet: String = String::from_utf8_lossy(&bytes).chars().take(300).collect();
+        return Err(format!("{what}: http {status}: {snippet}"));
+    }
+    Ok(bytes)
+}
+
+fn extract_href(bytes: &[u8], what: &str) -> Result<String, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("{what}: неверный UTF-8: {e}"))?;
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|v| v.get("href").and_then(|h| h.as_str()).map(str::to_string))
+        .ok_or_else(|| format!("{what}: сервер не вернул ссылку"))
+}
+
+fn google_file_id(agent: &ureq::Agent, auth: &str, name: &str) -> Result<String, String> {
+    let query = format!(
+        "name = '{}' and trashed = false",
+        name.replace('\\', "\\\\").replace('\'', "\\'")
+    );
+    let resp = agent
+        .get(&format!(
+            "https://www.googleapis.com/drive/v3/files?q={}&spaces=drive&fields=files(id)",
+            url_encode(&query)
+        ))
+        .header("Authorization", auth)
+        .call()
+        .map_err(|e| format!("Google Диск: поиск файла не удался: {e}"))?;
+    let bytes = check_response(resp, "Google Диск: поиск файла")?;
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|v| {
+            v.get("files")?
+                .as_array()?
+                .first()?
+                .get("id")?
+                .as_str()
+                .map(str::to_string)
+        })
+        .ok_or_else(|| "Google Диск: файл не найден".to_string())
+}
+
+/// Загрузить файл через REST API облака.
+pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Result<(), String> {
+    let path = remote_path(cfg, remote_name);
+    let agent = make_agent(60);
     let auth = bearer_header(&cfg.access_token);
-    let check = |resp: ureq::http::Response<ureq::Body>, what: &str| -> Result<String, String> {
-        let status = resp.status();
-        let mut resp = resp;
-        let text = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("{what}: ошибка чтения ответа: {e}"))?;
-        if !status.is_success() {
-            let snippet: String = text.chars().take(300).collect();
-            return Err(format!("{what}: http {status}: {snippet}"));
-        }
-        Ok(text)
-    };
 
     match cfg.provider {
         OAuthProvider::GoogleDrive => {
@@ -269,13 +313,13 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
                 .and_then(|v| v.to_str().ok())
                 .ok_or_else(|| "Google Диск: сервер не вернул адрес сессии".to_string())?
                 .to_string();
-            check(init, "Google Диск: инициализация")?;
+            check_response(init, "Google Диск: инициализация")?;
             let resp = agent
                 .put(&location)
                 .header("Content-Type", "application/octet-stream")
                 .send(data)
                 .map_err(|e| format!("Google Диск: ошибка передачи файла: {e}"))?;
-            check(resp, "Google Диск: передача файла")?;
+            check_response(resp, "Google Диск: передача файла")?;
             Ok(())
         }
         OAuthProvider::Dropbox => {
@@ -292,7 +336,7 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
                 .header("Content-Type", "application/octet-stream")
                 .send(data)
                 .map_err(|e| format!("Dropbox: ошибка загрузки: {e}"))?;
-            check(resp, "Dropbox: загрузка")?;
+            check_response(resp, "Dropbox: загрузка")?;
             Ok(())
         }
         OAuthProvider::OneDrive => {
@@ -307,7 +351,7 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
                 .header("Content-Type", "application/octet-stream")
                 .send(data)
                 .map_err(|e| format!("OneDrive: ошибка загрузки: {e}"))?;
-            check(resp, "OneDrive: загрузка")?;
+            check_response(resp, "OneDrive: загрузка")?;
             Ok(())
         }
         OAuthProvider::YandexDisk => {
@@ -321,17 +365,137 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
                 .header("Authorization", &auth)
                 .call()
                 .map_err(|e| format!("Яндекс Диск: не удалось получить адрес загрузки: {e}"))?;
-            let text = check(resp, "Яндекс Диск: получение адреса загрузки")?;
-            let href = serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|v| v.get("href").and_then(|h| h.as_str()).map(str::to_string))
-                .ok_or_else(|| "Яндекс Диск: сервер не вернул ссылку для загрузки".to_string())?;
+            let bytes = check_response(resp, "Яндекс Диск: получение адреса загрузки")?;
+            let href = extract_href(&bytes, "Яндекс Диск")?;
             let resp = agent
                 .put(&href)
                 .header("Content-Type", "application/octet-stream")
                 .send(data)
                 .map_err(|e| format!("Яндекс Диск: ошибка передачи файла: {e}"))?;
-            check(resp, "Яндекс Диск: передача файла")?;
+            check_response(resp, "Яндекс Диск: передача файла")?;
+            Ok(())
+        }
+    }
+}
+
+/// Скачать файл из облака (для проверки записи и восстановления).
+pub fn download_bytes(cfg: &OAuth2Config, remote_name: &str) -> Result<Vec<u8>, String> {
+    let path = remote_path(cfg, remote_name);
+    let agent = make_agent(120);
+    let auth = bearer_header(&cfg.access_token);
+
+    match cfg.provider {
+        OAuthProvider::GoogleDrive => {
+            let id = google_file_id(&agent, &auth, remote_name)?;
+            let resp = agent
+                .get(&format!(
+                    "https://www.googleapis.com/drive/v3/files/{id}?alt=media"
+                ))
+                .header("Authorization", &auth)
+                .call()
+                .map_err(|e| format!("Google Диск: скачивание не удалось: {e}"))?;
+            check_response(resp, "Google Диск: скачивание")
+        }
+        OAuthProvider::Dropbox => {
+            let arg = serde_json::json!({"path": format!("/{path}")}).to_string();
+            let resp = agent
+                .post("https://content.dropboxapi.com/2/files/download")
+                .header("Authorization", &auth)
+                .header("Dropbox-API-Arg", &arg)
+                .send_empty()
+                .map_err(|e| format!("Dropbox: скачивание не удалось: {e}"))?;
+            check_response(resp, "Dropbox: скачивание")
+        }
+        OAuthProvider::OneDrive => {
+            let encoded: Vec<String> = path.split('/').map(url_encode).collect();
+            let url = format!(
+                "https://graph.microsoft.com/v1.0/me/drive/root:/{}:/content",
+                encoded.join("/")
+            );
+            let resp = agent
+                .get(&url)
+                .header("Authorization", &auth)
+                .call()
+                .map_err(|e| format!("OneDrive: скачивание не удалось: {e}"))?;
+            check_response(resp, "OneDrive: скачивание")
+        }
+        OAuthProvider::YandexDisk => {
+            let disk_path = format!("app:/{path}");
+            let resp = agent
+                .get(&format!(
+                    "https://cloud-api.yandex.net/v1/disk/resources/download?path={}",
+                    url_encode(&disk_path)
+                ))
+                .header("Authorization", &auth)
+                .call()
+                .map_err(|e| format!("Яндекс Диск: не удалось получить адрес скачивания: {e}"))?;
+            let bytes = check_response(resp, "Яндекс Диск: получение адреса скачивания")?;
+            let href = extract_href(&bytes, "Яндекс Диск")?;
+            let resp = agent
+                .get(&href)
+                .call()
+                .map_err(|e| format!("Яндекс Диск: скачивание не удалось: {e}"))?;
+            check_response(resp, "Яндекс Диск: скачивание")
+        }
+    }
+}
+
+/// Удалить файл из облака (срок хранения копий и служебная проба).
+pub fn delete_file(cfg: &OAuth2Config, remote_name: &str) -> Result<(), String> {
+    let path = remote_path(cfg, remote_name);
+    let agent = make_agent(30);
+    let auth = bearer_header(&cfg.access_token);
+
+    match cfg.provider {
+        OAuthProvider::GoogleDrive => {
+            let id = google_file_id(&agent, &auth, remote_name)?;
+            let resp = agent
+                .delete(&format!("https://www.googleapis.com/drive/v3/files/{id}"))
+                .header("Authorization", &auth)
+                .call()
+                .map_err(|e| format!("Google Диск: удаление не удалось: {e}"))?;
+            check_response(resp, "Google Диск: удаление")?;
+            Ok(())
+        }
+        OAuthProvider::Dropbox => {
+            let resp = agent
+                .post("https://api.dropboxapi.com/2/files/delete_v2")
+                .header("Authorization", &auth)
+                .header("Content-Type", "application/json")
+                .send(
+                    serde_json::json!({"path": format!("/{path}")})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .map_err(|e| format!("Dropbox: удаление не удалось: {e}"))?;
+            check_response(resp, "Dropbox: удаление")?;
+            Ok(())
+        }
+        OAuthProvider::OneDrive => {
+            let encoded: Vec<String> = path.split('/').map(url_encode).collect();
+            let url = format!(
+                "https://graph.microsoft.com/v1.0/me/drive/root:/{}",
+                encoded.join("/")
+            );
+            let resp = agent
+                .delete(&url)
+                .header("Authorization", &auth)
+                .call()
+                .map_err(|e| format!("OneDrive: удаление не удалось: {e}"))?;
+            check_response(resp, "OneDrive: удаление")?;
+            Ok(())
+        }
+        OAuthProvider::YandexDisk => {
+            let disk_path = format!("app:/{path}");
+            let resp = agent
+                .delete(&format!(
+                    "https://cloud-api.yandex.net/v1/disk/resources?path={}&permanently=true",
+                    url_encode(&disk_path)
+                ))
+                .header("Authorization", &auth)
+                .call()
+                .map_err(|e| format!("Яндекс Диск: удаление не удалось: {e}"))?;
+            check_response(resp, "Яндекс Диск: удаление")?;
             Ok(())
         }
     }
