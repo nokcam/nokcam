@@ -336,6 +336,7 @@ object GuardEngine {
                         notifyOutageRecovered(ctx, token, newOwner)
                         maybeSendReports(ctx, token, newOwner)
                     }
+                    maybeCheckAppUpdate(ctx)
                     val actions = response.optJSONArray("actions")
                     if (actions != null) {
                         for (i in 0 until actions.length()) {
@@ -418,6 +419,33 @@ object GuardEngine {
         val arr = org.json.JSONArray()
         list.forEach { arr.put(org.json.JSONObject().put("id", it.id).put("path", it.path).put("thumb", it.thumb)) }
         ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).edit().putString("unsent_alerts", arr.toString()).apply()
+    }
+
+    /** Раз в сутки проверяет свежий выпуск на GitHub (ТЗ, п. 5.13); установку подтверждает человек. */
+    private fun maybeCheckAppUpdate(ctx: Context) {
+        val prefs = ctx.getSharedPreferences("nokcam_update", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("last_check_ms", 0L) < 24 * 60 * 60_000L) return
+        Thread {
+            try {
+                val conn = java.net.URL("https://api.github.com/repos/nokcam/nokcam/releases/latest").openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 6_000
+                conn.readTimeout = 6_000
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val res = org.json.JSONObject(NativeBridge.checkUpdateJson(body))
+                    if (res.optBoolean("available")) {
+                        prefs.edit().putString("available_json", res.toString()).apply()
+                        Log.i("nokcam", "Доступно обновление nokcam ${res.optString("version")}")
+                    }
+                    prefs.edit().putLong("last_check_ms", now).apply()
+                }
+                conn.disconnect()
+            } catch (e: Exception) {
+                Log.w("nokcam", "Проверка обновлений GitHub не удалась: ${e.message}")
+            }
+        }.start()
     }
 
     /** Ежесуточная «отметка жизни» и недельная сводка простыми словами (ТЗ, п. 5.4 и 5.5). */
