@@ -158,6 +158,13 @@ class VideoRecorder(
             return
         }
         ringWanted = false
+        if (segmentStartPending) {
+            activeAlertId = alertId
+            onSegmentReady = listener
+            return
+        }
+        segmentStartPending = true
+        segmentRetries = 0
         mainHandler.post {
             if (recordingIsRing) {
                 recording?.stop()
@@ -172,10 +179,21 @@ class VideoRecorder(
         }
     }
 
+    @Volatile private var segmentStartPending = false
+    @Volatile private var segmentRetries = 0
+
     private fun startSegment(capture: VideoCapture<Recorder>) {
-        val alertId = activeAlertId ?: return
+        val alertId = activeAlertId ?: run {
+            segmentStartPending = false
+            return
+        }
         if (recording != null) {
-            // Предыдущий сегмент ещё останавливается — ждём Finalize, иначе CameraX бросит IllegalStateException.
+            if (++segmentRetries > 16) {
+                Log.e("nokcam", "CAM-02: Recorder не освободился за 4 с — сброс события $alertId")
+                segmentStartPending = false
+                activeAlertId = null
+                return
+            }
             mainHandler.postDelayed({ startSegment(capture) }, 250)
             return
         }
@@ -193,6 +211,8 @@ class VideoRecorder(
             when (event) {
                 is VideoRecordEvent.Start -> {
                     Log.i("nokcam", "Начата запись сегмента ${file.name} (событие $alertId)")
+                    segmentStartPending = false
+                    segmentRetries = 0
                     recordingStartedAtMs = System.currentTimeMillis()
                     mainHandler.removeCallbacks(rotateSegment)
                     val limitSecs = if (emergencyMode) SEGMENT_DURATION_SECS else eventDurationSecs
@@ -219,8 +239,14 @@ class VideoRecorder(
             }
         }
         } catch (e: IllegalStateException) {
-            Log.w("nokcam", "Recorder ещё занят предыдущим сегментом, повтор через 500 мс: ${e.message}")
-            mainHandler.postDelayed({ startSegment(capture) }, 500)
+            if (++segmentRetries > 8) {
+                Log.e("nokcam", "CAM-02: Не удалось запустить запись сегмента $alertId после 8 попыток: ${e.message}")
+                segmentStartPending = false
+                activeAlertId = null
+            } else {
+                Log.w("nokcam", "Recorder ещё занят предыдущим сегментом, повтор через 500 мс: ${e.message}")
+                mainHandler.postDelayed({ startSegment(capture) }, 500)
+            }
         }
     }
 
