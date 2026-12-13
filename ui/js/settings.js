@@ -37,6 +37,26 @@
     } catch (e) { return ""; }
   }
 
+  function backupSectionHtml(lang) {
+    if (!bridge || !bridge.listBackupTargets) return "";
+    try {
+      var data = JSON.parse(bridge.listBackupTargets());
+      var targets = data.targets || [];
+      var rows = targets.map(function (t) {
+        var kindName = t.kind === "WebDav" ? "WebDAV" : t.kind === "Smb" ? "SMB" : "S3";
+        var sub = t.last_error
+          ? '<span class="warn-text">' + esc(t.last_error) + "</span>"
+          : (t.queue_count > 0
+            ? (lang === "ru" ? "Очередь: " : "Queue: ") + t.queue_count + " (" + Math.round(t.queue_bytes / 1048576) + " " + (lang === "ru" ? "МБ" : "MB") + ")"
+            : (lang === "ru" ? "Копий: " : "Copies: ") + t.copies_count + (t.last_success_ms ? " · " + fmtTime(t.last_success_ms) : ""));
+        return '<div class="row"><span class="label">' + esc(t.name) + '<span class="sub">' + kindName + " · " + sub + '</span></span>' +
+          '<button class="btn sm ghost" onclick="NokcamUI.removeBackupTarget(\'' + esc(t.id) + '\')">' + (lang === "ru" ? "Убрать" : "Remove") + "</button></div>";
+      }).join("");
+      return rows + '<button class="btn secondary" style="margin-top:8px" onclick="NokcamUI.openBackupSheet()">' +
+        (lang === "ru" ? "➕ Куда ещё сохранять копии" : "➕ Add copy destination") + "</button>";
+    } catch (e) { return ""; }
+  }
+
   NK.renderSettings = function (core) {
     var lang = state.lang;
     var st = core.settings || {};
@@ -87,6 +107,7 @@
       '<input type="range" min="128" max="4096" step="64" value="' + quota + '" onchange="NokcamUI.setQuota(this.value)">' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Копия записей в папку" : "Copy recordings to folder") + '<span class="sub">' + esc((bridge && bridge.getExportFolderName && bridge.getExportFolderName()) || (lang === "ru" ? "По умолчанию — только в приложении" : "Default — inside the app")) + '</span></span>' +
         '<button class="btn sm secondary" onclick="NokcamUI.chooseExportFolder()">' + (lang === "ru" ? "Выбрать" : "Choose") + '</button></div>' +
+      backupSectionHtml(lang) +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Обновления программы" : "App updates") + '</span><button class="btn sm secondary" onclick="NokcamUI.checkUpdates()">' + (lang === "ru" ? "Проверить" : "Check") + '</button></div>' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Экономить батарею без розетки" : "Save battery on battery power") + '</span>' + toggleHtml(st.power_saving !== false, "NokcamUI.toggleSetting(\'power_saving\')") + "</div></div>" +
 
@@ -491,6 +512,82 @@
     },
     exportSettings: function () { if (bridge && bridge.exportSettings) bridge.exportSettings(); },
     chooseExportFolder: function () { if (bridge && bridge.chooseExportFolder) bridge.chooseExportFolder(); },
+    openBackupSheet: function (proto) {
+      var lang = state.lang;
+      var kind = proto || state.backupProto || "webdav";
+      state.backupProto = kind;
+      var tabs = [["webdav", "WebDAV / Яндекс"], ["smb", "SMB / Папка"], ["s3", "S3"]].map(function (p) {
+        return '<button class="chip ' + (kind === p[0] ? "active" : "") + '" onclick="NokcamUI.openBackupSheet(\'' + p[0] + '\')">' + p[1] + "</button>";
+      }).join("");
+      var fields = "";
+      if (kind === "webdav") {
+        fields = '<label class="field-label">URL WebDAV</label><input id="bkUrl" type="text" placeholder="https://webdav.yandex.ru">' +
+          '<label class="field-label">' + (lang === "ru" ? "Папка" : "Folder") + '</label><input id="bkRoot" type="text" placeholder="/nokcam">' +
+          '<label class="field-label">' + (lang === "ru" ? "Логин" : "Login") + '</label><input id="bkUser" type="text">' +
+          '<label class="field-label">' + (lang === "ru" ? "Пароль (или пароль приложения)" : "Password / app password") + '</label><input id="bkPass" type="password">';
+      } else if (kind === "smb") {
+        fields = '<label class="field-label">' + (lang === "ru" ? "Адрес ПК или NAS" : "Host") + '</label><input id="bkHost" type="text" placeholder="192.168.31.50">' +
+          '<label class="field-label">' + (lang === "ru" ? "Общая папка (share)" : "Share name") + '</label><input id="bkShare" type="text" placeholder="camera">' +
+          '<label class="field-label">' + (lang === "ru" ? "Папка внутри" : "Subfolder") + '</label><input id="bkRoot" type="text" placeholder="nokcam">' +
+          '<label class="field-label">' + (lang === "ru" ? "Логин" : "Login") + '</label><input id="bkUser" type="text">' +
+          '<label class="field-label">' + (lang === "ru" ? "Пароль" : "Password") + '</label><input id="bkPass" type="password">';
+      } else {
+        fields = '<label class="field-label">Endpoint</label><input id="bkEndpoint" type="text" placeholder="https://s3.example.com">' +
+          '<label class="field-label">Bucket</label><input id="bkBucket" type="text">' +
+          '<label class="field-label">Region</label><input id="bkRegion" type="text" value="us-east-1">' +
+          '<label class="field-label">Access key</label><input id="bkKey" type="text">' +
+          '<label class="field-label">Secret key</label><input id="bkSecret" type="password">';
+      }
+      fields += '<label class="field-label">' + (lang === "ru" ? "Название (для себя)" : "Display name") + '</label><input id="bkName" type="text" placeholder="' + (lang === "ru" ? "Домашнее хранилище" : "Home storage") + '">' +
+        '<label class="field-label">' + (lang === "ru" ? "Хранить копии, дней (0 — без срока)" : "Keep copies, days (0 — forever)") + '</label><input id="bkDays" type="number" value="0" min="0" max="3650">' +
+        '<div class="row"><span class="label">' + (lang === "ru" ? "Только по Wi-Fi" : "Wi-Fi only") + '</span>' + toggleHtml(!!state.backupWifiOnly, 'NokcamUI.toggleBackupWifi()') + '</div>' +
+        '<div id="bkTestOut" class="muted" style="margin:8px 0"></div>' +
+        '<button class="btn" onclick="NokcamUI.saveBackupTarget(\'' + kind + '\')">' + (lang === "ru" ? "Проверить и подключить" : "Test & connect") + "</button>" +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + "</button>";
+      NK.openSheet('<h2>' + (lang === "ru" ? "Внешняя копия записей" : "External recording copy") + '</h2>' +
+        '<div class="chips">' + tabs + "</div>" + fields);
+    },
+    toggleBackupWifi: function () { state.backupWifiOnly = !state.backupWifiOnly; },
+    saveBackupTarget: function (kind) {
+      var lang = state.lang;
+      function val(id) { var el = document.getElementById(id); return el ? el.value.trim() : ""; }
+      var cfg;
+      if (kind === "webdav") {
+        if (!val("bkUrl")) { NK.toast("URL?"); return; }
+        cfg = { type: "web_dav", config: { url: val("bkUrl"), username: val("bkUser"), password: val("bkPass"), root_path: val("bkRoot") } };
+      } else if (kind === "smb") {
+        if (!val("bkHost") || !val("bkShare")) { NK.toast(lang === "ru" ? "Укажите адрес и папку" : "Enter host and share"); return; }
+        cfg = { type: "smb", config: { host: val("bkHost"), port: 445, share: val("bkShare"), username: val("bkUser"), password: val("bkPass"), root_path: val("bkRoot") } };
+      } else {
+        cfg = { type: "s3", config: { endpoint: val("bkEndpoint"), region: val("bkRegion") || "us-east-1", bucket: val("bkBucket"), access_key: val("bkKey"), secret_key: val("bkSecret"), prefix: "nokcam" } };
+      }
+      var target = {
+        id: "",
+        name: val("bkName") || (kind === "webdav" ? "WebDAV" : kind === "smb" ? "SMB" : "S3"),
+        config: cfg,
+        retention_days: Math.max(0, parseInt(val("bkDays"), 10) || 0),
+        copy_videos: true,
+        copy_snapshots: true,
+        wifi_only: !!state.backupWifiOnly,
+        enabled: true
+      };
+      var out = document.getElementById("bkTestOut");
+      if (out) out.textContent = lang === "ru" ? "Проверяем запись и чтение…" : "Testing write & read…";
+      var res = bridge && bridge.addBackupTarget ? JSON.parse(bridge.addBackupTarget(JSON.stringify(target), true)) : { ok: false, error: "unavailable" };
+      if (res.ok) {
+        NK.closeSheet();
+        NK.toast(lang === "ru" ? "Хранилище подключено: копии пойдут автоматически" : "Storage connected");
+        NK.render();
+      } else {
+        if (out) out.textContent = (res.code ? res.code + ": " : "") + (res.error || "Error");
+        NK.toast((res.code ? res.code + " · " : "") + (res.error || "Error"));
+      }
+    },
+    removeBackupTarget: function (id) {
+      if (!confirm(state.lang === "ru" ? "Отключить копирование сюда? Уже загруженные копии останутся на диске." : "Stop copying here? Existing copies stay on the drive.")) return;
+      if (bridge && bridge.removeBackupTarget) bridge.removeBackupTarget(id);
+      NK.render();
+    },
     checkUpdates: function () {
       var res = bridge && bridge.checkUpdatesNow ? JSON.parse(bridge.checkUpdatesNow()) : { available: false };
       if (res.available) {

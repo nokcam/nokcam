@@ -1738,7 +1738,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_markSnapshot(
     };
     let id: String = id.into();
     let p: String = p.into();
-    if rt.attach_snapshot(&id, p).is_ok() {
+    if rt.attach_snapshot(&id, p.clone()).is_ok() {
+        enqueue_backup_for_file(&p, "events", false);
         1
     } else {
         0
@@ -1764,11 +1765,193 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_markVideo(
     };
     let id: String = id.into();
     let p: String = p.into();
-    if rt.attach_video(&id, p).is_ok() {
+    if rt.attach_video(&id, p.clone()).is_ok() {
+        enqueue_backup_for_file(&p, "videos", true);
         1
     } else {
         0
     }
+}
+
+fn enqueue_backup_for_file(path: &str, category: &str, is_video: bool) {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return;
+    };
+    let store = crate::backup::BackupStore::new(&root);
+    let mut state = store.load();
+    if state.targets.is_empty() {
+        return;
+    }
+    let added = crate::backup::enqueue_copies(
+        &mut state,
+        std::path::Path::new(path),
+        category,
+        is_video,
+        !is_video,
+        now_ms(),
+    );
+    if added > 0 {
+        let _ = store.save(&state);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_testBackupTarget(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_json: JString,
+) -> jstring {
+    let Ok(raw) = env.get_string(&target_json) else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Пустая конфигурация"}"#.to_string(),
+        );
+    };
+    let raw: String = raw.into();
+    let target: crate::backup::BackupTarget = match serde_json::from_str(&raw) {
+        Ok(t) => t,
+        Err(e) => {
+            return to_jstring(
+                env,
+                serde_json::json!({"ok": false, "error": format!("Ошибка конфигурации: {e}")})
+                    .to_string(),
+            );
+        }
+    };
+    match crate::backup::test_target(&target, now_ms()) {
+        Ok(msg) => to_jstring(
+            env,
+            serde_json::json!({"ok": true, "message": msg}).to_string(),
+        ),
+        Err(err) => to_jstring(
+            env,
+            serde_json::json!({"ok": false, "code": err.code, "error": err.message}).to_string(),
+        ),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_addBackupTarget(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_json: JString,
+    test_first: jboolean,
+) -> jstring {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Ядро не инициализировано"}"#.to_string(),
+        );
+    };
+    let Ok(raw) = env.get_string(&target_json) else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Пустая конфигурация"}"#.to_string(),
+        );
+    };
+    let raw: String = raw.into();
+    let mut target: crate::backup::BackupTarget = match serde_json::from_str(&raw) {
+        Ok(t) => t,
+        Err(e) => {
+            return to_jstring(
+                env,
+                serde_json::json!({"ok": false, "error": format!("Ошибка конфигурации: {e}")})
+                    .to_string(),
+            );
+        }
+    };
+    if target.id.trim().is_empty() {
+        target.id = format!("bt-{:x}", now_ms() as u64);
+    }
+    if test_first != 0 {
+        if let Err(err) = crate::backup::test_target(&target, now_ms()) {
+            return to_jstring(
+                env,
+                serde_json::json!({"ok": false, "code": err.code, "error": err.message})
+                    .to_string(),
+            );
+        }
+    }
+    let store = crate::backup::BackupStore::new(&root);
+    let mut state = store.load();
+    state.targets.retain(|t| t.id != target.id);
+    state.targets.push(target);
+    match store.save(&state) {
+        Ok(()) => to_jstring(env, r#"{"ok":true}"#.to_string()),
+        Err(err) => to_jstring(
+            env,
+            serde_json::json!({"ok": false, "error": err}).to_string(),
+        ),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_removeBackupTarget(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_id: JString,
+) -> jboolean {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return 0;
+    };
+    let Ok(id) = env.get_string(&target_id) else {
+        return 0;
+    };
+    let id: String = id.into();
+    let store = crate::backup::BackupStore::new(&root);
+    let mut state = store.load();
+    state.targets.retain(|t| t.id != id);
+    state.queue.retain(|q| q.target_id != id);
+    match store.save(&state) {
+        Ok(()) => 1,
+        Err(_) => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_listBackupTargets(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return to_jstring(env, r#"{"targets":[],"pending_bytes":0}"#.to_string());
+    };
+    let store = crate::backup::BackupStore::new(&root);
+    let state = store.load();
+    let statuses = store.status(&state);
+    let pending = crate::backup::pending_bytes(&state);
+    to_jstring(
+        env,
+        serde_json::json!({"targets": statuses, "pending_bytes": pending}).to_string(),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_processBackupQueue(
+    env: JNIEnv,
+    _class: JClass,
+    on_wifi: jboolean,
+    max_tasks: jint,
+) -> jstring {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return to_jstring(
+            env,
+            r#"{"uploaded":0,"failed":0,"remaining":0}"#.to_string(),
+        );
+    };
+    let store = crate::backup::BackupStore::new(&root);
+    let mut state = store.load();
+    let report = crate::backup::process_queue(
+        &store,
+        &mut state,
+        on_wifi != 0,
+        max_tasks.clamp(1, 10) as usize,
+        now_ms(),
+    );
+    to_jstring(
+        env,
+        serde_json::to_string(&report).unwrap_or_else(|_| r#"{"uploaded":0}"#.into()),
+    )
 }
 
 #[unsafe(no_mangle)]
