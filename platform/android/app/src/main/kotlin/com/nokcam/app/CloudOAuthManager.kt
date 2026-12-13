@@ -21,7 +21,8 @@ object CloudOAuthManager {
     fun startLogin(ctx: Context, provider: String, clientId: String, clientSecret: String, name: String, encrypt: Boolean): String {
         // Для нативных Android-клиентов Google redirect_uri строится из ID клиента.
         val redirect = if (provider == "google_drive" && clientId.trim().isNotEmpty()) {
-            "com.googleusercontent.apps.${clientId.trim()}:/oauth2redirect"
+            val shortId = clientId.trim().removeSuffix(".apps.googleusercontent.com")
+            "com.googleusercontent.apps.$shortId:/oauth2redirect"
         } else {
             REDIRECT_URI
         }
