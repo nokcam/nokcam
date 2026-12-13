@@ -308,6 +308,19 @@
         '<button class="btn ghost" onclick="NokcamUI.tab(\'home\')">' + t("not_now") + "</button></div>";
     }
     document.getElementById("app").innerHTML = '<div class="screen">' + h + "</div>";
+    if (state.step === "telegram" && bridge && bridge.readClipboardToken) {
+      try {
+        var clipToken = bridge.readClipboardToken();
+        if (clipToken) {
+          var tgInput = document.getElementById("tgToken");
+          if (tgInput) {
+            tgInput.value = clipToken;
+            var errEl = document.getElementById("tokenError");
+            if (errEl) { errEl.style.display = "block"; errEl.className = "ok-text"; errEl.style.fontSize = "13px"; errEl.textContent = lang === "ru" ? "✓ Ключ найден в буфере обмена — нажмите «Сохранить»" : "✓ Token found in clipboard — tap Save"; }
+          }
+        }
+      } catch (e) {}
+    }
     if (state.step === "place") { refreshWifi(); startPreview(); }
     else if (state.step === "test") startPreview();
     else if (bridge && bridge.setPreviewEnabled) bridge.setPreviewEnabled(false);

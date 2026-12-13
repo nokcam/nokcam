@@ -77,6 +77,7 @@ fn start_message(user_id: i64, chat_kind: &str, text: &str) -> Update {
                 first_name: Some("Анна".to_string()),
             },
             text: text.to_string(),
+            voice: None,
         }),
         callback_query: None,
     }
@@ -214,6 +215,28 @@ fn fatal_error_from_blocked_recipient_is_surfaced() {
         .send_alert("a1", "Движение", vec![], 10_000)
         .unwrap_err();
     assert!(matches!(err, TelegramError::Fatal { status: 403, .. }));
+}
+
+#[test]
+fn bot_state_survives_restart_and_remote_commands_work() {
+    let (mut bot, _) = engine_with_family();
+    bot.send_alert("a1", "Движение", vec![1], 10_000).unwrap();
+    let snap = bot.snapshot();
+    let (transport, _) = MockTransport::new();
+    let mut restored = BotEngine::from_snapshot(transport, BotConfig::default(), snap);
+    assert_eq!(restored.people().len(), 3);
+    assert_eq!(restored.alerts()[0].message_ids.len(), 3);
+
+    let actions = restored.handle_updates(&[start_message(1, "private", "📸 Снимок")], 11_000);
+    assert!(matches!(
+        &actions[0],
+        BotAction::TakeSnapshot { chat_id: 1, .. }
+    ));
+    // Роль «просмотр» не может ставить на охрану.
+    let denied = restored.handle_updates(&[start_message(2, "private", "/arm")], 11_500);
+    assert!(denied.is_empty());
+    let armed = restored.handle_updates(&[start_message(1, "private", "🛡 Охрана")], 12_000);
+    assert!(matches!(&armed[0], BotAction::ToggleGuard { chat_id: 1 }));
 }
 
 /// Минимальный локальный HTTP-сервер Bot API на 127.0.0.1 для проверки реального HTTP-обмена.

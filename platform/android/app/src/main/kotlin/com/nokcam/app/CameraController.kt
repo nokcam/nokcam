@@ -32,7 +32,7 @@ class CameraController(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
     private val previewView: PreviewView,
-    private val onMotionSnapshot: (String, File) -> Unit,
+    private val onMotionSnapshot: (String, File, File) -> Unit,
     private val onPreviewFrame: (String, Int) -> Unit,
     private val onNewAlert: (String) -> Unit,
 ) {
@@ -306,6 +306,25 @@ class CameraController(
         null
     }
 
+    /** Лёгкий превью-кадр 480×360 (~25 КБ) для мгновенной отправки в Telegram на слабой сети. */
+    private fun makeLightThumb(full: File): File {
+        return try {
+            val src = android.graphics.BitmapFactory.decodeFile(full.absolutePath) ?: return full
+            val scale = 480f / src.width
+            val thumbBmp = android.graphics.Bitmap.createScaledBitmap(
+                src, 480, (src.height * scale).toInt().coerceAtLeast(1), true,
+            )
+            val outFile = File(full.parentFile, "thumb_${full.name}")
+            outFile.outputStream().use { thumbBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, it) }
+            thumbBmp.recycle()
+            src.recycle()
+            outFile
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось создать лёгкий превью-кадр", e)
+            full
+        }
+    }
+
     private fun currentPlaceName(): String =
         try {
             org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name", "Камера")
@@ -341,7 +360,8 @@ class CameraController(
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     MediaStamper.stampJpeg(file, currentPlaceName())
-                    onMotionSnapshot(alertId, file)
+                    val thumb = makeLightThumb(file)
+                    onMotionSnapshot(alertId, file, thumb)
                 }
 
                 override fun onError(exception: ImageCaptureException) {

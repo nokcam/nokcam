@@ -29,7 +29,8 @@ object GuardEngine {
     private var previewView: PreviewView? = null
     private var webView: WebView? = null
     private var started = false
-    private var pendingTelegramAlert: Pair<String, File>? = null
+    private data class UnsentAlert(val id: String, val path: String, val thumb: String)
+    @Volatile private var fatalTgUntil = 0L
     private val soundMonitor = SoundLevelMonitor { db, hour ->
         val spike = NativeBridge.processSoundLevel(db, hour)
         if (spike) {
@@ -103,9 +104,9 @@ object GuardEngine {
             app,
             owner,
             pv,
-            onMotionSnapshot = { alertId, file ->
+            onMotionSnapshot = { alertId, file, thumb ->
                 NativeBridge.markSnapshot(alertId, file.absolutePath)
-                queueUnsentAlert(app, alertId, file.absolutePath)
+                queueUnsentAlert(app, alertId, file.absolutePath, thumb.absolutePath)
             },
             onPreviewFrame = { base64, motion ->
                 mainHandler.post {
@@ -221,6 +222,20 @@ object GuardEngine {
             }
             // Автовозобновление камеры после перезагрузки или перезапуска процесса без открытия окна.
             cameraController?.setRingBufferEnabled(guardMode != "off")
+            val pwr = readPowerStatus()
+            val pwrText = when {
+                pwr.insufficient -> "⚠️ Кабель не справляется: ${pwr.levelPct} %"
+                pwr.plugged -> "На зарядке · ${pwr.levelPct} %"
+                else -> "От батареи · ${pwr.levelPct} %"
+            }
+            NativeBridge.setPowerState(
+                org.json.JSONObject()
+                    .put("text", pwrText)
+                    .put("level", pwr.levelPct)
+                    .put("plugged", pwr.plugged)
+                    .put("insufficient", pwr.insufficient)
+                    .toString(),
+            )
             // Если ядро включило аварийную запись по таймауту без реакции — запускаем её в прослойке.
             val activeAlerts = state.optJSONArray("active_alerts")
             if (activeAlerts != null) {
@@ -258,6 +273,10 @@ object GuardEngine {
             return
         }
         val offset = prefs.getLong("update_offset", 0L)
+        if (System.currentTimeMillis() < fatalTgUntil) {
+            NativeBridge.setConnectionState(false, readUnsentAlerts(ctx).size)
+            return
+        }
 
         ioExecutor.execute {
             try {
@@ -268,14 +287,19 @@ object GuardEngine {
                         val state = org.json.JSONObject(NativeBridge.homeStateJson())
                         val place = state.optString("place_name", "Камера")
                         val caption = "🚨 Движение · $place"
-                        val sent = NativeBridge.sendTelegramAlert(token, ownerId, pending.first, caption, pending.second)
-                        if (sent) removeUnsentAlert(ctx, pending.first) else noteOutageStart(ctx)
+                        val sent = NativeBridge.sendTelegramAlert(token, ownerId, pending.id, caption, pending.thumb, pending.path)
+                        if (sent) removeUnsentAlert(ctx, pending.id) else noteOutageStart(ctx)
                     }
                 }
 
                 val response = org.json.JSONObject(NativeBridge.pollTelegram(token, ownerId, offset))
                 if (!response.optBoolean("ok")) {
                     noteOutageStart(ctx)
+                    if (response.optBoolean("fatal")) {
+                        // Отозванный ключ или заблокированный бот: не долбимся каждые 2 с, повтор через минуту.
+                        fatalTgUntil = System.currentTimeMillis() + 60_000L
+                        Log.w("nokcam", "Фатальная ошибка Telegram — повтор опроса через 60 с")
+                    }
                     lastTgError = response.optString("error", "неизвестная ошибка")
                     Log.w("nokcam", "Опрос Telegram не удался: $lastTgError")
                 } else {
@@ -290,13 +314,48 @@ object GuardEngine {
                         .putLong("owner_chat_id", newOwner)
                         .putLong("update_offset", nextOffset)
                         .apply()
-                    if (newOwner != 0L) notifyOutageRecovered(ctx, token, newOwner)
+                    if (newOwner != 0L) {
+                        notifyOutageRecovered(ctx, token, newOwner)
+                        maybeSendReports(ctx, token, newOwner)
+                    }
                     val actions = response.optJSONArray("actions")
                     if (actions != null) {
                         for (i in 0 until actions.length()) {
-                            val id = actions.optJSONObject(i)?.optString("emergency")
-                            if (!id.isNullOrEmpty()) {
-                                mainHandler.post { startEmergencyRecording(id) }
+                            val action = actions.optJSONObject(i) ?: continue
+                            val emergencyId = action.optString("emergency")
+                            if (emergencyId.isNotEmpty()) {
+                                mainHandler.post { startEmergencyRecording(emergencyId) }
+                            }
+                            if (action.optBoolean("guard_sync")) {
+                                val st = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off")
+                                ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
+                                    .edit().putBoolean("guard_armed", st != "off").apply()
+                                if (st != "off") GuardService.start(ctx)
+                            }
+                            when (action.optString("siren")) {
+                                "start" -> mainHandler.post { playSiren(30_000L, testQuiet = false) }
+                                "stop" -> mainHandler.post { stopSiren() }
+                            }
+                            val snapshotChat = action.optLong("snapshot", 0L)
+                            if (snapshotChat != 0L) {
+                                mainHandler.post {
+                                    takeManualSnapshot { file ->
+                                        ioExecutor.execute {
+                                            val place = try { org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name") } catch (_: Exception) { "Камера" }
+                                            Thread.sleep(300)
+                                            NativeBridge.sendTelegramPhoto(token, snapshotChat, "📸 Снимок · $place", file.absolutePath)
+                                        }
+                                    }
+                                }
+                            }
+                            val voiceId = action.optString("voice")
+                            if (voiceId.isNotEmpty()) {
+                                val path = NativeBridge.downloadTelegramVoice(token, voiceId, ctx.cacheDir.absolutePath)
+                                if (path != null) {
+                                    mainHandler.post { audioController?.playVoiceFile(java.io.File(path)) }
+                                } else {
+                                    Log.w("nokcam", "Не удалось скачать голосовое сообщение из Telegram")
+                                }
                             }
                         }
                     }
@@ -309,37 +368,88 @@ object GuardEngine {
 
     /** Неотправленные при обрыве тревоги хранятся на диске: свежие первыми, до 20 штук. */
     @Synchronized
-    private fun queueUnsentAlert(ctx: Context, alertId: String, path: String) {
+    private fun queueUnsentAlert(ctx: Context, alertId: String, path: String, thumb: String) {
         val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
         val arr = org.json.JSONArray(prefs.getString("unsent_alerts", "[]"))
         for (i in arr.length() - 1 downTo 0) {
             if (arr.optJSONObject(i)?.optString("id") == alertId) arr.remove(i)
         }
-        arr.put(0, org.json.JSONObject().put("id", alertId).put("path", path))
+        arr.put(0, org.json.JSONObject().put("id", alertId).put("path", path).put("thumb", thumb))
         while (arr.length() > 20) arr.remove(arr.length() - 1)
         prefs.edit().putString("unsent_alerts", arr.toString()).apply()
     }
 
-    private fun readUnsentAlerts(ctx: Context): MutableList<Pair<String, String>> {
+    private fun readUnsentAlerts(ctx: Context): MutableList<UnsentAlert> {
         val raw = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getString("unsent_alerts", "[]")
         val arr = org.json.JSONArray(raw)
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val id = o.optString("id")
             val path = o.optString("path")
-            if (id.isNotEmpty() && path.isNotEmpty() && java.io.File(path).exists()) id to path else null
+            val thumb = o.optString("thumb").ifEmpty { path }
+            if (id.isNotEmpty() && path.isNotEmpty() && java.io.File(path).exists()) UnsentAlert(id, path, thumb) else null
         }.toMutableList()
     }
 
     @Synchronized
-    private fun peekUnsentAlert(ctx: Context): Pair<String, String>? = readUnsentAlerts(ctx).firstOrNull()
+    private fun peekUnsentAlert(ctx: Context): UnsentAlert? = readUnsentAlerts(ctx).firstOrNull()
 
     @Synchronized
     private fun removeUnsentAlert(ctx: Context, alertId: String) {
-        val list = readUnsentAlerts(ctx).filterNot { it.first == alertId }
+        val list = readUnsentAlerts(ctx).filterNot { it.id == alertId }
         val arr = org.json.JSONArray()
-        list.forEach { (id, path) -> arr.put(org.json.JSONObject().put("id", id).put("path", path)) }
+        list.forEach { arr.put(org.json.JSONObject().put("id", it.id).put("path", it.path).put("thumb", it.thumb)) }
         ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).edit().putString("unsent_alerts", arr.toString()).apply()
+    }
+
+    /** Ежесуточная «отметка жизни» и недельная сводка простыми словами (ТЗ, п. 5.4 и 5.5). */
+    private fun maybeSendReports(ctx: Context, token: String, ownerId: Long) {
+        val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val state = try { org.json.JSONObject(NativeBridge.homeStateJson()) } catch (_: Exception) { return }
+        val settings = state.optJSONObject("settings") ?: return
+        val events = state.optJSONArray("recent_events") ?: return
+
+        if (settings.optBoolean("heartbeat_enabled", true)) {
+            val lastHb = prefs.getLong("last_heartbeat_ms", 0L)
+            if (now - lastHb >= 24 * 60 * 60_000L) {
+                val dayAgo = now - 24 * 60 * 60_000L
+                var count = 0
+                for (i in 0 until events.length()) {
+                    if ((events.optJSONObject(i)?.optLong("started_at_ms") ?: 0L) >= dayAgo) count++
+                }
+                if (NativeBridge.sendTelegramMessage(token, ownerId, "✅ Система работает, событий за сутки: $count")) {
+                    prefs.edit().putLong("last_heartbeat_ms", now).apply()
+                }
+            }
+        }
+
+        val lastWeekly = prefs.getLong("last_weekly_ms", 0L)
+        if (now - lastWeekly >= 7 * 24 * 60 * 60_000L && lastWeekly > 0L) {
+            val weekAgo = now - 7 * 24 * 60 * 60_000L
+            var total = 0
+            var falseN = 0
+            var confirmed = 0
+            for (i in 0 until events.length()) {
+                val e = events.optJSONObject(i) ?: continue
+                if (e.optLong("started_at_ms") < weekAgo) continue
+                total++
+                when (e.optString("status")) {
+                    "false_alarm" -> falseN++
+                    "confirmed" -> confirmed++
+                }
+            }
+            val text = if (total == 0) {
+                "📅 За неделю на «${settings.optString("place_name", "Камера")}» всё спокойно — тревог не было, система работала без сбоев."
+            } else {
+                "📅 Что произошло за неделю: тревог $total, из них ложных $falseN, подтверждённых $confirmed. Записи хранятся на устройстве."
+            }
+            if (NativeBridge.sendTelegramMessage(token, ownerId, text)) {
+                prefs.edit().putLong("last_weekly_ms", now).apply()
+            }
+        } else if (lastWeekly == 0L) {
+            prefs.edit().putLong("last_weekly_ms", now).apply()
+        }
     }
 
     private fun noteOutageStart(ctx: Context) {

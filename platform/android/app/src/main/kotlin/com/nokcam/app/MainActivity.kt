@@ -335,6 +335,21 @@ class MainActivity : FragmentActivity() {
             }
         }
 
+        /** Автоподхват ключа из ответа @BotFather в буфере обмена (только при открытом окне). */
+        @JavascriptInterface
+        fun readClipboardToken(): String {
+            return try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val clip = cm.primaryClip ?: return ""
+                if (clip.itemCount == 0) return ""
+                val text = clip.getItemAt(0).coerceToText(this@MainActivity)?.toString() ?: return ""
+                Regex("\\d{6,12}:[A-Za-z0-9_-]{30,}").find(text)?.value ?: ""
+            } catch (e: Exception) {
+                Log.w("nokcam", "Не удалось прочитать буфер обмена", e)
+                ""
+            }
+        }
+
         @JavascriptInterface
         fun wifiDbm(): Int {
             val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager

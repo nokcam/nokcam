@@ -7,6 +7,7 @@ mod types;
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use types::{AlertEvent, EventStatus, Invite, Person, Role};
@@ -17,6 +18,24 @@ const CALLBACK_OK: &str = "ok";
 const CALLBACK_CONFIRM: &str = "confirm";
 const CALLBACK_CLIP: &str = "clip";
 const CALLBACK_LIVE: &str = "live";
+
+/// Постоянная клавиатура управления под полем ввода (ТЗ, п. 5.5).
+pub fn control_keyboard(role: Role) -> Value {
+    let mut rows = vec![json!(["📸 Снимок", "📊 Статус"])];
+    if role == Role::Full {
+        rows.push(json!(["🛡 Охрана", "🚨 Сирена", "👥 Пригласить"]));
+    }
+    json!({"keyboard": rows, "resize_keyboard": true})
+}
+
+/// Сохраняемое состояние бота: переживает опросы и перезапуск процесса.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BotSnapshot {
+    pub owner_chat_id: i64,
+    pub people: Vec<Person>,
+    pub invites: Vec<Invite>,
+    pub alerts: Vec<AlertEvent>,
+}
 
 /// Ошибки взаимодействия с Bot API (ТЗ, п. 5.5 и 5.10).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +94,7 @@ struct UploadFile<'a> {
 }
 
 /// Боевой HTTP-транспорт поверх `ureq` + `rustls` (без OpenSSL, подходит для Android 7).
+#[derive(Clone)]
 pub struct HttpTransport {
     agent: ureq::Agent,
     api_root: String,
@@ -216,6 +236,66 @@ impl HttpTransport {
         )
     }
 
+    /// Заменить превью-кадр на полноценный снимок в том же сообщении (`editMessageMedia`).
+    pub fn edit_photo_media(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        jpeg: &[u8],
+    ) -> Result<Value, TelegramError> {
+        let boundary = format!("nokcam-edit-{:x}", message_id);
+        let media = json!({"type": "photo", "media": "attach://full"}).to_string();
+        let mut body = Vec::with_capacity(jpeg.len() + 1024);
+        let mut add_field = |name: &str, value: &str| {
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+                )
+                .as_bytes(),
+            );
+        };
+        add_field("chat_id", &chat_id.to_string());
+        add_field("message_id", &message_id.to_string());
+        add_field("media", &media);
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"full\"; filename=\"full.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(jpeg);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let url = format!("{}/bot{}/editMessageMedia", self.api_root, self.token);
+        let mut response = self
+            .agent
+            .post(&url)
+            .header(
+                "Content-Type",
+                &format!("multipart/form-data; boundary={boundary}"),
+            )
+            .send(body.as_slice())
+            .map_err(map_http_error)?;
+        parse_api_response(&mut response)
+    }
+
+    /// Скачать голосовое сообщение через `getFile` + файловый endpoint Bot API.
+    pub fn download_voice(&self, file_id: &str) -> Result<Vec<u8>, TelegramError> {
+        let info = self.call("getFile", &json!({"file_id": file_id}))?;
+        let path = info
+            .get("file_path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| TelegramError::Protocol("no file_path".into()))?;
+        let url = format!("{}/file/bot{}/{}", self.api_root, self.token, path);
+        let mut response = self.agent.get(&url).call().map_err(map_http_error)?;
+        response
+            .body_mut()
+            .read_to_vec()
+            .map_err(|e| TelegramError::Retryable {
+                description: e.to_string(),
+            })
+    }
+
     /// Быстрая проверка ключа и связи через `getMe` (для предполётной диагностики).
     pub fn ping(&self) -> Result<String, TelegramError> {
         let value = self.call("getMe", &json!({}))?;
@@ -341,6 +421,33 @@ pub enum BotAction {
         chat_id: i64,
         alert_id: String,
     },
+    SendStatus {
+        chat_id: i64,
+        role: Role,
+    },
+    TakeSnapshot {
+        chat_id: i64,
+        role: Role,
+    },
+    SetGuard {
+        chat_id: i64,
+        arm: bool,
+    },
+    ToggleGuard {
+        chat_id: i64,
+    },
+    ControlSiren {
+        chat_id: i64,
+        start: bool,
+    },
+    SendInvite {
+        chat_id: i64,
+        code: String,
+    },
+    PlayVoice {
+        chat_id: i64,
+        file_id: String,
+    },
 }
 
 /// Настройки движка Telegram.
@@ -395,8 +502,33 @@ impl<T: Transport> BotEngine<T> {
         &self.people
     }
 
+    pub fn snapshot(&self) -> BotSnapshot {
+        BotSnapshot {
+            owner_chat_id: self.owner_chat_id,
+            people: self.people.clone(),
+            invites: self.invites.clone(),
+            alerts: self.alerts.clone(),
+        }
+    }
+
+    pub fn from_snapshot(transport: T, config: BotConfig, snap: BotSnapshot) -> Self {
+        Self {
+            transport,
+            config,
+            owner_chat_id: snap.owner_chat_id,
+            people: snap.people,
+            invites: snap.invites,
+            alerts: snap.alerts,
+        }
+    }
+
     pub fn transport(&self) -> &T {
         &self.transport
+    }
+
+    /// Обновить транспорт (свежий ключ бота и адреса после смены сети).
+    pub fn set_transport(&mut self, transport: T) {
+        self.transport = transport;
     }
 
     pub fn alerts(&self) -> &[AlertEvent] {
@@ -532,12 +664,109 @@ impl<T: Transport> BotEngine<T> {
                     {
                         person.display_name = name.trim().to_string();
                     }
+                } else {
+                    self.handle_command(
+                        msg.chat.id,
+                        msg.from.id,
+                        text,
+                        msg.voice.as_ref(),
+                        now_ms,
+                        &mut actions,
+                    );
                 }
             } else if let Some(cb) = &update.callback_query {
                 self.handle_callback(cb, now_ms, &mut actions);
             }
         }
         actions
+    }
+
+    fn handle_command(
+        &mut self,
+        chat_id: i64,
+        user_id: i64,
+        text: &str,
+        voice: Option<&types::Voice>,
+        now_ms: i64,
+        actions: &mut Vec<BotAction>,
+    ) {
+        let person = self
+            .active_people(now_ms)
+            .find(|p| p.chat_id == chat_id && p.user_id == user_id)
+            .cloned();
+        let is_owner = chat_id == self.owner_chat_id;
+        let Some(person) = person else {
+            if is_owner {
+                actions.push(BotAction::SendMessage {
+                    chat_id,
+                    text: "Откройте пульт: /menu".to_string(),
+                    alert_id: None,
+                    role: Role::Full,
+                });
+            }
+            return;
+        };
+        let role = person.role;
+        if let Some(v) = voice {
+            if role == Role::Full {
+                actions.push(BotAction::PlayVoice {
+                    chat_id,
+                    file_id: v.file_id.clone(),
+                });
+            }
+            return;
+        }
+        let lower = text.to_lowercase();
+        let cmd = lower.split_whitespace().next().unwrap_or("");
+        match lower.as_str() {
+            "📸 снимок" => actions.push(BotAction::TakeSnapshot { chat_id, role }),
+            "📊 статус" => actions.push(BotAction::SendStatus { chat_id, role }),
+            "🛡 охрана" if role == Role::Full => {
+                actions.push(BotAction::ToggleGuard { chat_id })
+            }
+            "🚨 сирена" if role == Role::Full => actions.push(BotAction::ControlSiren {
+                chat_id,
+                start: true,
+            }),
+            "👥 пригласить" if role == Role::Full => {
+                let code = format!("{:x}{:x}", now_ms as u64, user_id.unsigned_abs() % 65536);
+                let _ = self.create_invite(&code, Role::Viewer, now_ms);
+                actions.push(BotAction::SendInvite { chat_id, code });
+            }
+            _ => match cmd {
+                "/start" | "/menu" | "/help" => {
+                    actions.push(BotAction::SendMessage {
+                        chat_id,
+                        text: "Пульт nokcam: снимок, статус и управление охраной.".to_string(),
+                        alert_id: None,
+                        role,
+                    });
+                }
+                "/snapshot" => actions.push(BotAction::TakeSnapshot { chat_id, role }),
+                "/status" => actions.push(BotAction::SendStatus { chat_id, role }),
+                "/arm" if role == Role::Full => {
+                    actions.push(BotAction::SetGuard { chat_id, arm: true })
+                }
+                "/disarm" if role == Role::Full => actions.push(BotAction::SetGuard {
+                    chat_id,
+                    arm: false,
+                }),
+                "/siren" if role == Role::Full => actions.push(BotAction::ControlSiren {
+                    chat_id,
+                    start: true,
+                }),
+                "/stopsiren" if role == Role::Full => actions.push(BotAction::ControlSiren {
+                    chat_id,
+                    start: false,
+                }),
+                "/invite" if role == Role::Full => {
+                    let code = format!("{:x}{:x}", now_ms as u64, user_id.unsigned_abs() % 65536);
+                    let _ = self.create_invite(&code, Role::Viewer, now_ms);
+                    actions.push(BotAction::SendInvite { chat_id, code });
+                }
+                _ => {}
+            },
+        }
     }
 
     fn handle_callback(&mut self, cb: &CallbackQuery, now_ms: i64, actions: &mut Vec<BotAction>) {
