@@ -127,6 +127,12 @@ object NativeBridge {
     external fun removeBackupTarget(targetId: String): Boolean
 
     @JvmStatic
+    external fun getBackupRecoveryPhrase(targetId: String): String?
+
+    @JvmStatic
+    external fun restoreBackupKey(targetId: String, words: String): String
+
+    @JvmStatic
     external fun listBackupTargets(): String
 
     @JvmStatic

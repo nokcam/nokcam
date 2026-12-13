@@ -99,6 +99,12 @@ pub struct BackupTarget {
     pub wifi_only: bool,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Шифровать копии снаружи (XChaCha20-Poly1305, контейнер NKENC01).
+    #[serde(default)]
+    pub encrypt: bool,
+    /// 32-байтный ключ в hex; в статус UI не выводится.
+    #[serde(default)]
+    pub encryption_key: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -149,6 +155,7 @@ pub struct BackupTargetStatus {
     pub name: String,
     pub kind: BackupKind,
     pub enabled: bool,
+    pub encrypted: bool,
     pub queue_count: usize,
     pub queue_bytes: u64,
     pub copies_count: usize,
@@ -236,6 +243,7 @@ impl BackupStore {
                     name: t.name.clone(),
                     kind: t.config.kind(),
                     enabled: t.enabled,
+                    encrypted: t.encrypt,
                     queue_count: tasks.len(),
                     queue_bytes: tasks.iter().map(|q| q.size_bytes).sum(),
                     copies_count: copies.len(),
@@ -437,6 +445,23 @@ fn unix_amz_date(now_ms: i64) -> (String, String) {
     )
 }
 
+fn sha256_file(path: &Path) -> Result<String, BackupError> {
+    use std::io::Read;
+    let mut file = fs::File::open(path).map_err(|e| BackupError::config(e.to_string()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| BackupError::network(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex_lower(&hasher.finalize()))
+}
+
 /// Выполнить операцию записи/чтения/удаления для цели.
 fn execute_remote(
     cfg: &BackupTargetConfig,
@@ -485,6 +510,39 @@ fn execute_remote(
                         Err(e) => Err(map_http_err(e)),
                     }
                 }
+                RemoteOp::UploadFile { path, .. } => {
+                    let put = |agent: &ureq::Agent| {
+                        let file =
+                            fs::File::open(path).map_err(|e| BackupError::config(e.to_string()))?;
+                        agent
+                            .put(&url)
+                            .header("Authorization", &auth)
+                            .header("Content-Type", "application/octet-stream")
+                            .send(file)
+                            .map_err(map_http_err)
+                    };
+                    match put(&agent) {
+                        Ok(_) => Ok(Vec::new()),
+                        Err(err) if err.message.contains("409") => {
+                            let mut prefix = base.to_string();
+                            let dirs: Vec<&str> = rel.split('/').collect();
+                            for dir in dirs.iter().take(dirs.len().saturating_sub(1)) {
+                                prefix.push('/');
+                                prefix.push_str(dir);
+                                if let Ok(mkcol) = ureq::http::Request::builder()
+                                    .method("MKCOL")
+                                    .uri(&prefix)
+                                    .header("Authorization", &auth)
+                                    .body(&[][..])
+                                {
+                                    let _ = agent.run(mkcol);
+                                }
+                            }
+                            put(&agent).map(|_| Vec::new())
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
                 RemoteOp::Read { .. } => agent
                     .get(&url)
                     .header("Authorization", &auth)
@@ -515,6 +573,15 @@ fn execute_remote(
                         .map_err(map_smb_err)?;
                     Ok(Vec::new())
                 }
+                RemoteOp::UploadFile { path, .. } => {
+                    smb_ensure_dirs(&mut client, &tree, &rel).await?;
+                    let data = fs::read(path).map_err(|e| BackupError::config(e.to_string()))?;
+                    client
+                        .write_file(&tree, &rel, &data)
+                        .await
+                        .map_err(map_smb_err)?;
+                    Ok(Vec::new())
+                }
                 RemoteOp::Read { .. } => client
                     .read_file(&mut { tree }, &rel)
                     .await
@@ -536,10 +603,25 @@ fn execute_remote(
                 RemoteOp::Upload { data, .. } => *data,
                 _ => &[],
             };
-            let payload_hash = hex_lower(&Sha256::digest(payload));
+            let payload_hash = match &op {
+                RemoteOp::UploadFile { path, .. } => sha256_file(path)?,
+                _ => hex_lower(&Sha256::digest(payload)),
+            };
             let auth = s3_authorization(s, op.method(), &path, &payload_hash, &amz_date, &date);
             let agent = http_agent();
             match op {
+                RemoteOp::UploadFile { path, .. } => {
+                    let file =
+                        fs::File::open(path).map_err(|e| BackupError::config(e.to_string()))?;
+                    agent
+                        .put(&url)
+                        .header("Authorization", &auth)
+                        .header("x-amz-date", &amz_date)
+                        .header("x-amz-content-sha256", &payload_hash)
+                        .send(file)
+                        .map_err(map_http_err)?;
+                    Ok(Vec::new())
+                }
                 RemoteOp::Upload { .. } => {
                     agent
                         .put(&url)
@@ -577,6 +659,7 @@ fn execute_remote(
 
 enum RemoteOp<'a> {
     Upload { rel: &'a str, data: &'a [u8] },
+    UploadFile { rel: &'a str, path: &'a Path },
     Read { rel: &'a str },
     Delete { rel: &'a str },
 }
@@ -584,13 +667,16 @@ enum RemoteOp<'a> {
 impl RemoteOp<'_> {
     fn rel_name(&self) -> &str {
         match self {
-            Self::Upload { rel, .. } | Self::Read { rel } | Self::Delete { rel } => rel,
+            Self::Upload { rel, .. }
+            | Self::UploadFile { rel, .. }
+            | Self::Read { rel }
+            | Self::Delete { rel } => rel,
         }
     }
 
     fn method(&self) -> &'static str {
         match self {
-            Self::Upload { .. } => "PUT",
+            Self::Upload { .. } | Self::UploadFile { .. } => "PUT",
             Self::Read { .. } => "GET",
             Self::Delete { .. } => "DELETE",
         }
@@ -601,6 +687,35 @@ impl RemoteOp<'_> {
 pub fn test_target(target: &BackupTarget, now_ms: i64) -> Result<String, BackupError> {
     let rel = format!(".nokcam_probe_{now_ms}.txt");
     let payload = b"nokcam storage probe";
+    if target.encrypt {
+        let key = target
+            .encryption_key
+            .as_deref()
+            .ok_or_else(|| BackupError::config("не задан ключ шифрования"))
+            .and_then(|hex| crate::vault::key_from_hex(hex).map_err(BackupError::config))?;
+        let mut enc = Vec::new();
+        crate::vault::encrypt_stream(&mut &payload[..], &mut enc, &key)
+            .map_err(|e| BackupError::config(e.to_string()))?;
+        let enc_rel = format!("{rel}.nke");
+        execute_remote(
+            &target.config,
+            RemoteOp::Upload {
+                rel: &enc_rel,
+                data: &enc,
+            },
+            now_ms,
+        )?;
+        let read_back = execute_remote(&target.config, RemoteOp::Read { rel: &enc_rel }, now_ms)?;
+        let _ = execute_remote(&target.config, RemoteOp::Delete { rel: &enc_rel }, now_ms);
+        let mut plain = Vec::new();
+        crate::vault::decrypt_stream(&mut &read_back[..], &mut plain, &key)
+            .map_err(|e| BackupError::config(e.to_string()))?;
+        if plain != payload {
+            return Err(BackupError::config("зашифрованная проба не совпала"));
+        }
+        return Ok("Зашифровано, записано и прочитано".to_string());
+    }
+
     execute_remote(
         &target.config,
         RemoteOp::Upload {
@@ -670,6 +785,14 @@ pub fn enqueue_copies(
     added
 }
 
+fn remote_name_for_task(task: &BackupTask, target: &BackupTarget) -> String {
+    if target.encrypt {
+        format!("{}.nke", task.remote_name)
+    } else {
+        task.remote_name.clone()
+    }
+}
+
 fn backoff_ms(attempts: u32) -> i64 {
     match attempts {
         0 | 1 => 5_000,
@@ -725,27 +848,73 @@ pub fn process_queue(
             continue;
         }
         let path = PathBuf::from(&task.local_path);
-        let Ok(data) = fs::read(&path) else {
+        if !path.is_file() {
             // Файл уже удалён круговой очисткой устройства — задачу снимаем.
             state.queue.retain(|q| q.id != task.id);
             continue;
+        }
+
+        let upload_result = if target.encrypt {
+            let key_hex = target.encryption_key.clone().unwrap_or_default();
+            match crate::vault::key_from_hex(&key_hex) {
+                Err(e) => Err(BackupError::config(e)),
+                Ok(key) => {
+                    let tmp_dir = store.path.parent().unwrap_or_else(|| Path::new("."));
+                    let tmp_path = tmp_dir.join(format!(".upload-{}.nke", task.id));
+                    let enc_res = crate::vault::encrypt_file(&path, &tmp_path, &key);
+                    let res = match enc_res {
+                        Ok(_) => {
+                            let remote_name = format!("{}.nke", task.remote_name);
+                            execute_remote(
+                                &target.config,
+                                RemoteOp::UploadFile {
+                                    rel: &remote_name,
+                                    path: &tmp_path,
+                                },
+                                now_ms,
+                            )
+                        }
+                        Err(e) => Err(BackupError::network(e.to_string())),
+                    };
+                    let _ = fs::remove_file(&tmp_path);
+                    res.map(|_| remote_name_for_task(&task, &target))
+                }
+            }
+        } else if task.is_video {
+            execute_remote(
+                &target.config,
+                RemoteOp::UploadFile {
+                    rel: &task.remote_name,
+                    path: &path,
+                },
+                now_ms,
+            )
+            .map(|_| task.remote_name.clone())
+        } else {
+            fs::read(&path)
+                .map_err(|e| BackupError::config(e.to_string()))
+                .and_then(|data| {
+                    execute_remote(
+                        &target.config,
+                        RemoteOp::Upload {
+                            rel: &task.remote_name,
+                            data: &data,
+                        },
+                        now_ms,
+                    )
+                })
+                .map(|_| task.remote_name.clone())
         };
-        match execute_remote(
-            &target.config,
-            RemoteOp::Upload {
-                rel: &task.remote_name,
-                data: &data,
-            },
-            now_ms,
-        ) {
-            Ok(_) => {
+
+        match upload_result {
+            Ok(final_remote_name) => {
                 state.queue.retain(|q| q.id != task.id);
                 state.last_success_ms.insert(target.id.clone(), now_ms);
                 state.last_error.remove(&target.id);
                 state.copies.push(UploadedCopy {
                     target_id: target.id.clone(),
-                    remote_name: task.remote_name.clone(),
-                    size_bytes: data.len() as u64,
+                    remote_name: final_remote_name,
+                    size_bytes: task.size_bytes,
                     uploaded_at_ms: now_ms,
                 });
                 report.uploaded += 1;
@@ -939,6 +1108,8 @@ mod tests {
             copy_snapshots: true,
             wifi_only: false,
             enabled: true,
+            encrypt: false,
+            encryption_key: None,
         }
     }
 
@@ -1016,5 +1187,40 @@ mod tests {
         let report2 = process_queue(&store, &mut reloaded, true, 5, due_ms);
         assert_eq!(report2.failed, 1);
         assert_eq!(reloaded.queue[0].attempts, 2);
+    }
+
+    #[test]
+    fn encrypted_copy_uploads_nke_and_restores_via_mnemonic() {
+        let (url, remote) = spawn_webdav_server("secret");
+        let tmp = TempDir::new().unwrap();
+        let store = BackupStore::new(tmp.path());
+        let mut target = webdav_target(&url, "secret");
+        let key = crate::vault::generate_key();
+        let words = crate::vault::key_to_mnemonic(&key);
+        target.encrypt = true;
+        target.encryption_key = Some(crate::vault::key_to_hex(&key));
+
+        assert!(test_target(&target, 1_000).is_ok());
+        let clip = tmp.path().join("secret_clip.mp4");
+        fs::write(&clip, b"private-video-content").unwrap();
+        let mut state = store.load();
+        state.targets.push(target);
+        enqueue_copies(&mut state, &clip, "videos", true, false, 2_000);
+
+        let report = process_queue(&store, &mut state, true, 5, 2_100);
+        assert_eq!(report.uploaded, 1);
+        let files = remote.lock().unwrap();
+        let stored = files
+            .get("/nokcam/videos/secret_clip.mp4.nke")
+            .cloned()
+            .expect("зашифрованная копия .nke");
+        assert!(!stored.windows(6).any(|w| w == b"private"));
+        drop(files);
+
+        // Восстановление доступа по 24 словам после «потери» телефона.
+        let restored_key = crate::vault::mnemonic_to_key(&words).unwrap();
+        let mut plain = Vec::new();
+        crate::vault::decrypt_stream(&mut &stored[..], &mut plain, &restored_key).unwrap();
+        assert_eq!(plain, b"private-video-content");
     }
 }
