@@ -11,7 +11,7 @@
     tiles.push('<div class="cam-tile' + (state.expandedCam === "local" ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'local\')">' +
       NK.gridHtml() +
       '<div class="cam-tile-meta"><b>' + esc(core.place_name || state.place) + '</b>' +
-      '<span class="standby-conn ' + (core.connection_online !== false ? "ok" : "warn") + '"><i></i>' + (lang === "ru" ? "Это устройство" : "This device") + "</span></div></div>");
+      '<span class="standby-conn local"><i></i>' + (lang === "ru" ? "Это устройство" : "This device") + "</span></div></div>");
     for (var i = 0; i < devices.length; i++) {
       var d = devices[i];
       var thumb = bridge && bridge.getPeerThumb ? bridge.getPeerThumb(d.id) : "";
