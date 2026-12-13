@@ -596,7 +596,7 @@
       var lang = state.lang;
       var kind = proto || state.backupProto || "webdav";
       state.backupProto = kind;
-      var tabs = [["webdav", "WebDAV / Яндекс"], ["smb", "SMB / Папка"], ["s3", "S3"], ["cloud", "Облако (OAuth)"]].map(function (p) {
+      var tabs = [["webdav", "WebDAV / Яндекс"], ["smb", "SMB / Папка"], ["s3", "S3"], ["tgchannel", "Telegram-канал"], ["cloud", "Облако (OAuth)"]].map(function (p) {
         return '<button class="chip ' + (kind === p[0] ? "active" : "") + '" onclick="NokcamUI.openBackupSheet(\'' + p[0] + '\')">' + p[1] + "</button>";
       }).join("");
       var fields = "";
@@ -628,8 +628,11 @@
           '<label class="field-label">' + (lang === "ru" ? "Папка внутри" : "Subfolder") + '</label><input id="bkRoot" type="text" placeholder="nokcam">' +
           '<label class="field-label">' + (lang === "ru" ? "Логин" : "Login") + '</label><input id="bkUser" type="text">' +
           '<label class="field-label">' + (lang === "ru" ? "Пароль" : "Password") + '</label><input id="bkPass" type="password">';
+      } else if (kind === "tgchannel") {
+        fields = '<p class="muted">' + (lang === "ru" ? "Снимки и ролики до 50 МБ будут копироваться в ваш Telegram-канал. Бот должен быть администратором канала." : "Copies snapshots and clips up to 50 MB to your Telegram channel.") + '</p>' +
+          '<label class="field-label">ID ' + (lang === "ru" ? "канала" : "channel ID") + '</label><input id="bkChatId" type="number" placeholder="-1001234567890">' +
+          '<label class="field-label">' + (lang === "ru" ? "Токен бота (пусто — использовать основного)" : "Bot token (empty — use main bot)") + '</label><input id="bkBotToken" type="password">';
       } else {
-        fields = '<label class="field-label">Endpoint</label><input id="bkEndpoint" type="text" placeholder="https://s3.example.com">' +
           '<label class="field-label">Bucket</label><input id="bkBucket" type="text">' +
           '<label class="field-label">Region</label><input id="bkRegion" type="text" value="us-east-1">' +
           '<label class="field-label">Access key</label><input id="bkKey" type="text">' +
@@ -681,12 +684,14 @@
       } else if (kind === "smb") {
         if (!val("bkHost") || !val("bkShare")) { NK.toast(lang === "ru" ? "Укажите адрес и папку" : "Enter host and share"); return; }
         cfg = { type: "smb", config: { host: val("bkHost"), port: 445, share: val("bkShare"), username: val("bkUser"), password: val("bkPass"), root_path: val("bkRoot") } };
+      } else if (kind === "tgchannel") {
+        if (!val("bkChatId")) { NK.toast("ID канала?"); return; }
+        cfg = { type: "telegram_channel", config: { bot_token: val("bkBotToken"), chat_id: parseInt(val("bkChatId"), 10) } };
       } else {
-        cfg = { type: "s3", config: { endpoint: val("bkEndpoint"), region: val("bkRegion") || "us-east-1", bucket: val("bkBucket"), access_key: val("bkKey"), secret_key: val("bkSecret"), prefix: "nokcam" } };
       }
       var target = {
         id: "",
-        name: val("bkName") || (kind === "webdav" ? "WebDAV" : kind === "smb" ? "SMB" : "S3"),
+        name: val("bkName") || (kind === "webdav" ? "WebDAV" : kind === "smb" ? "SMB" : kind === "tgchannel" ? "Telegram-канал" : "S3"),
         config: cfg,
         retention_days: Math.max(0, parseInt(val("bkDays"), 10) || 0),
         copy_videos: true,
