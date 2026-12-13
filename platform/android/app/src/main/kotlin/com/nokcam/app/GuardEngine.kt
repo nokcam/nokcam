@@ -39,6 +39,7 @@ object GuardEngine {
         }
     }
     private var cameraRunning = false
+    private var motionMonitor: MotionSensorMonitor? = null
     @Volatile private var cachedTgIp: String? = null
     @Volatile private var cachedTgIpAt = 0L
     @Volatile private var lastTgOkAt = 0L
@@ -121,6 +122,17 @@ object GuardEngine {
             },
         )
         started = true
+        motionMonitor = MotionSensorMonitor(app) { alertId ->
+            // Камеру тронули или ударили: подсвечиваем сцену, делаем снимок и запускаем запись.
+            cameraController?.let { controller ->
+                controller.setTorch(true, 5_000L)
+                controller.takeManualSnapshot { file ->
+                    NativeBridge.markSnapshot(alertId, file.absolutePath)
+                    queueUnsentAlert(app, alertId, file.absolutePath, file.absolutePath)
+                }
+                controller.startEmergencyForAlert(alertId)
+            }
+        }
         mainHandler.post(loop)
     }
 
@@ -261,6 +273,7 @@ object GuardEngine {
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
             val needHearing = guardMode == "armed" && micGranted && settings?.optBoolean("night_hearing", false) == true
             if (needHearing) soundMonitor.start() else soundMonitor.stop()
+            if (guardMode == "armed") motionMonitor?.start() else motionMonitor?.stop()
         } catch (e: Exception) {
             Log.w("nokcam", "Ошибка синхронизации состояния ядра", e)
         }

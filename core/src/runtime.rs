@@ -114,6 +114,7 @@ pub struct CoreRuntime {
     pub grid: MotionGrid,
     pub pin_limiter: RateLimiter,
     pub hearing: crate::night::NightHearing,
+    pub tamper: crate::tamper::TamperDetector,
     pub pending_telegram_edits: Vec<String>,
     /// Момент начала текущей записи видео (только в памяти, сообщается Android-прослойкой).
     pub recording_started_at_ms: Option<i64>,
@@ -161,6 +162,7 @@ impl CoreRuntime {
             grid,
             pin_limiter: RateLimiter::new(3, 1_000, 60_000),
             hearing,
+            tamper: crate::tamper::TamperDetector::default(),
             pending_telegram_edits: persisted.pending_telegram_edits,
             recording_started_at_ms: None,
             connection_online: true,
@@ -390,6 +392,33 @@ impl CoreRuntime {
         } else {
             false
         }
+    }
+
+    /// Замер акселерометра: при охране резкий удар или наклон создаёт тревогу вскрытия.
+    pub fn process_motion_sample(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        now_ms: i64,
+    ) -> Option<ActiveAlert> {
+        if !matches!(self.guard, GuardMode::Armed { .. }) {
+            self.tamper.reset();
+            return None;
+        }
+        let kind = self.tamper.process_sample(x, y, z, now_ms)?;
+        let hour = ((now_ms / 3_600_000) % 24).max(0) as u8;
+        let alert = self.record_event("tamper", hour, now_ms, [0; 3], 0.0)?;
+        if let Some(a) = self.alerts.last_mut() {
+            a.kind = match kind {
+                crate::tamper::TamperKind::Moved => "tamper_moved".to_string(),
+                crate::tamper::TamperKind::Impact => "tamper_impact".to_string(),
+            };
+            let updated = a.clone();
+            let _ = self.persist();
+            return Some(updated);
+        }
+        Some(alert)
     }
 
     /// Создать тревогу другого типа (например, «свет в темноте») или объединить с активной.
