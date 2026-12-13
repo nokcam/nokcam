@@ -100,6 +100,29 @@ object GuardEngine {
         previewView = pv
         val audio = AudioController(app)
         audioController = audio
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            val am = app.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            am.registerAudioDeviceCallback(object : android.media.AudioDeviceCallback() {
+                override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>?) {
+                    val lostBt = removedDevices?.any {
+                        it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                            it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    } == true
+                    if (lostBt) {
+                        audio.rerouteActiveTracks()
+                        if (sirenActive) {
+                            val token = SecretStore(app).getToken()
+                            val ownerId = app.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+                            if (token != null && ownerId != 0L) {
+                                ioExecutor.execute {
+                                    NativeBridge.sendTelegramMessage(token, ownerId, "🔊 Колонка отключилась — сирена прозвучит через динамик телефона.")
+                                }
+                            }
+                        }
+                    }
+                }
+            }, mainHandler)
+        }
 
         cameraController = CameraController(
             app,
@@ -204,11 +227,18 @@ object GuardEngine {
         cameraController?.startEmergencyForAlert(alertId)
     }
 
+    @Volatile private var sirenActive = false
+
     fun playSiren(durationMs: Long, testQuiet: Boolean) {
+        sirenActive = true
         audioController?.playSiren(durationMs, testQuiet)
+        if (durationMs > 0 && !testQuiet) {
+            mainHandler.postDelayed({ sirenActive = false }, durationMs)
+        }
     }
 
     fun stopSiren() {
+        sirenActive = false
         audioController?.stopSiren()
     }
 
