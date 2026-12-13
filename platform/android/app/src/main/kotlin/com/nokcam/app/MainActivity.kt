@@ -869,8 +869,18 @@ class MainActivity : FragmentActivity() {
         fun testBackupTarget(json: String): String = NativeBridge.testBackupTarget(json)
 
         @JavascriptInterface
-        fun addBackupTarget(json: String, testFirst: Boolean): String =
-            NativeBridge.addBackupTarget(json, testFirst)
+        fun addBackupTarget(json: String, testFirst: Boolean): String {
+            val patched = try {
+                val obj = org.json.JSONObject(json)
+                val inner = obj.optJSONObject("config")
+                if (inner != null && inner.has("bot_token") && inner.optString("bot_token").isBlank()) {
+                    val mainToken = secretStore.getToken()
+                    if (!mainToken.isNullOrBlank()) inner.put("bot_token", mainToken)
+                }
+                obj.toString()
+            } catch (e: Exception) { json }
+            return NativeBridge.addBackupTarget(patched, testFirst)
+        }
 
         @JavascriptInterface
         fun removeBackupTarget(id: String): Boolean = NativeBridge.removeBackupTarget(id)
