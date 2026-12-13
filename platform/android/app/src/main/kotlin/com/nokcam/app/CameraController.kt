@@ -103,6 +103,8 @@ class CameraController(
 
     fun start() {
         if (!hasPermission()) return
+        // Повторный вызов из перерисовки WebView не должен пересоздавать конвейер камеры.
+        if (cameraProvider != null && activeCamera != null) return
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
@@ -164,18 +166,25 @@ class CameraController(
             Log.w("nokcam", "Ошибка остановки камеры", e)
         }
         motionLatched = false
+        activeCamera = null
+        imageCapture = null
+        videoCapture = null
     }
 
     private fun analyzeFrame(proxy: ImageProxy) {
         try {
-            val gray = extractLuma(proxy) ?: return
+            val rawGray = extractLuma(proxy) ?: return
+            val rotation = proxy.imageInfo.rotationDegrees
+            val gray = rotateLuma(rawGray, proxy.width, proxy.height, rotation)
+            val width = if (rotation == 90 || rotation == 270) proxy.height else proxy.width
+            val height = if (rotation == 90 || rotation == 270) proxy.width else proxy.height
             val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-            val motion = NativeBridge.processGrayFrame(gray, proxy.width, proxy.height, hour)
+            val motion = NativeBridge.processGrayFrame(gray, width, height, hour)
             if (previewEnabled) {
                 val now = System.currentTimeMillis()
                 if (now - lastPreviewAt >= 200) {
                     lastPreviewAt = now
-                    val jpeg = lumaToJpegBase64(gray, proxy.width, proxy.height)
+                    val jpeg = lumaToJpegBase64(gray, width, height)
                     if (jpeg != null) onPreviewFrame(jpeg, motion)
                 }
             }
@@ -236,6 +245,19 @@ class CameraController(
                     out[pos++] = row[x * pixelStride]
                 }
             }
+        }
+        return out
+    }
+
+    /** Поворачивает плоский буфер яркости под ориентацию экрана (в портрете сенсор отдаёт кадр боком). */
+    private fun rotateLuma(src: ByteArray, width: Int, height: Int, degrees: Int): ByteArray {
+        if (degrees == 0 || width * height != src.size) return src
+        val out = ByteArray(src.size)
+        when (degrees) {
+            90 -> for (y in 0 until height) for (x in 0 until width) out[x * height + (height - 1 - y)] = src[y * width + x]
+            180 -> for (i in src.indices) out[src.size - 1 - i] = src[i]
+            270 -> for (y in 0 until height) for (x in 0 until width) out[(width - 1 - x) * height + y] = src[y * width + x]
+            else -> return src
         }
         return out
     }

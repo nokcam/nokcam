@@ -177,14 +177,17 @@ input[type="range"] { width: 100%; accent-color: var(--primary); margin: 10px 0 
 
 .preview-wrap {
   position: relative; border-radius: var(--shape-md); overflow: hidden; background: #0b0f12;
-  margin: 10px 0; aspect-ratio: 16 / 9; width: 100%;
+  margin: 10px auto; aspect-ratio: 3 / 4; max-height: 300px; width: 100%;
+}
+@media (min-width: 700px) {
+  .preview-wrap { aspect-ratio: 16 / 9; max-height: none; }
 }
 .preview-wrap img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .grid { position: absolute; inset: 0; width: 100%; height: 100%; display: grid; grid-template-columns: repeat(16, 1fr); grid-template-rows: repeat(9, 1fr); pointer-events: none; }
 .grid.interactive { pointer-events: auto; touch-action: none; }
 .grid.interactive > div { border: 0.5px solid rgba(255,255,255,0.18); }
-.grid .cell-mask { border: 0.5px solid rgba(255,255,255,0.25); background: rgba(79, 131, 255, 0.6); }
-.grid div.hit { background: rgba(255, 190, 60, 0.55); }
+.grid .cell-mask { border: 0.5px solid rgba(255,255,255,0.25); background: rgba(79, 131, 255, 0.55); }
+.grid div.hit { background: rgba(255, 190, 60, 0.16); box-shadow: inset 0 0 0 1px rgba(255, 190, 60, 0.45); }
 .preview-placeholder {
   position: absolute; inset: 0; display: grid; place-items: center;
   color: #9aa7b5; font-size: var(--fs-label); pointer-events: none;
