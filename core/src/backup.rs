@@ -1359,49 +1359,58 @@ mod tests {
         let log = Arc::clone(&calls);
         std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-            while std::time::Instant::now() < deadline && log.lock().unwrap().len() < 3 {
+            while std::time::Instant::now() < deadline {
                 let Ok((mut s, _)) = listener.accept() else {
                     break;
                 };
-                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(1)));
-                let mut reader = BufReader::new(s.try_clone().unwrap());
-                let mut req = String::new();
-                let mut content_len = 0usize;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                        break;
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || {
+                    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+                    fn read_line_raw(stream: &mut std::net::TcpStream) -> String {
+                        let mut out = Vec::new();
+                        let mut b = [0u8; 1];
+                        while stream.read(&mut b).unwrap_or(0) == 1 {
+                            if b[0] == b'\n' {
+                                break;
+                            }
+                            if b[0] != b'\r' {
+                                out.push(b[0]);
+                            }
+                        }
+                        String::from_utf8_lossy(&out).into_owned()
                     }
-                    if line.starts_with("Content-Length:") {
-                        content_len = line
-                            .split(':')
-                            .nth(1)
-                            .and_then(|v| v.trim().parse().ok())
-                            .unwrap_or(0);
+                    let req_line = read_line_raw(&mut s);
+                    let mut req = String::new();
+                    let mut content_len = 0usize;
+                    loop {
+                        let line = read_line_raw(&mut s);
+                        if line.is_empty() {
+                            break;
+                        }
+                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            content_len = v.trim().parse().ok().unwrap_or(0);
+                        }
                     }
-                    if line == "\r\n" || line == "\n" {
-                        break;
-                    }
-                }
-                let mut body = vec![0u8; content_len];
-                let _ = reader.read_exact(&mut body);
-                req.push_str(&String::from_utf8_lossy(&body));
-                let is_delete = req.contains("deleteMessage");
-                log.lock()
-                    .unwrap()
-                    .push(if is_delete { "delete" } else { "upload" }.to_string());
-                let resp = if is_delete {
-                    r#"{"ok":true,"result":true}"#
-                } else {
-                    r#"{"ok":true,"result":{"message_id":777}}"#
-                };
-                let _ = write!(
-                    s,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    resp.len(),
-                    resp
-                );
-                let _ = s.flush();
+                    let mut body = vec![0u8; content_len];
+                    let _ = s.read_exact(&mut body);
+                    req.push_str(&String::from_utf8_lossy(&body));
+                    let is_delete = req_line.contains("deleteMessage");
+                    log.lock()
+                        .unwrap()
+                        .push(if is_delete { "delete" } else { "upload" }.to_string());
+                    let resp = if is_delete {
+                        r#"{"ok":true,"result":true}"#
+                    } else {
+                        r#"{"ok":true,"result":{"message_id":777}}"#
+                    };
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp.len(),
+                        resp
+                    );
+                    let _ = s.flush();
+                });
             }
         });
 
@@ -1422,7 +1431,12 @@ mod tests {
             encrypt: false,
             encryption_key: None,
         };
-        assert!(test_target(&target, 1_000).is_ok());
+        let probe_res = test_target(&target, 1_000);
+        assert!(
+            probe_res.is_ok(),
+            "probe err={probe_res:?} calls={:?}",
+            calls.lock().unwrap()
+        );
         let clip = tmp.path().join("clip.mp4");
         fs::write(&clip, b"mp4-data").unwrap();
         let store = BackupStore::new(tmp.path());
@@ -1431,9 +1445,11 @@ mod tests {
         enqueue_copies(&mut state, &clip, "videos", true, false, 2_000);
         let report = process_queue(&store, &mut state, true, 5, 2_100);
         assert_eq!(
-            report.uploaded, 1,
-            "report={report:?} err={:?} queue={:?}",
-            state.last_error, state.queue
+            report.uploaded,
+            1,
+            "report={report:?} err={:?} calls={:?}",
+            state.last_error,
+            calls.lock().unwrap()
         );
     }
 }
