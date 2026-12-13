@@ -309,9 +309,22 @@
     var hasAlert = alerts.length > 0;
     if (hasAlert) {
       var a = alerts[0];
+      var nowCore = core.now_ms || Date.now();
+      var lastSeen = a.last_seen_ms || a.started_at_ms;
+      var isFresh = (nowCore - lastSeen) < 90_000;
+      var title = isFresh
+        ? (lang === "ru" ? "Движение" : "Motion") + " · " + esc(place)
+        : (lang === "ru" ? "Движение было" : "Motion earlier") + " · " + esc(place);
+      var sub = a.emergency_recording
+        ? (lang === "ru" ? "Идёт непрерывная запись" : "Continuous recording")
+        : isFresh
+          ? fmtTime(a.started_at_ms) + " · " + (lang === "ru" ? "Ожидает реакции" : "Awaiting response")
+          : fmtTime(a.started_at_ms) + " · " + (lang === "ru" ? "Уже не длится — проверьте и закройте" : "No longer active — review and close");
       hero = '<div class="hero alert"><div class="hero-top"><div class="hero-icon">' + ic("alert") + '</div><div>' +
-        '<div class="hero-title">' + (lang === "ru" ? "Движение" : "Motion") + " · " + esc(place) + '</div>' +
-        '<div class="hero-sub">' + fmtTime(a.started_at_ms) + " · " + (a.emergency_recording ? (lang === "ru" ? "Идёт непрерывная запись" : "Continuous recording") : (lang === "ru" ? "Ожидает реакции" : "Awaiting response")) + "</div></div></div></div>";
+        '<div class="hero-title">' + title + '</div>' +
+        '<div class="hero-sub">' + sub + "</div></div></div>" +
+        '<button class="btn" onclick="NokcamUI.markFalse(\'' + a.id + '\')">' + ic("check", true) + (lang === "ru" ? "Всё в порядке" : "All clear") + "</button>" +
+        '<button class="btn secondary" onclick="NokcamUI.openSirenSheet()">' + ic("alert", true) + t("siren") + "</button></div>";
     } else if (guard === "arming") {
       var rem = Math.max(0, Math.ceil((core.arming_remaining_ms || 0) / 1000));
       hero = '<div class="hero"><div class="hero-top"><div class="hero-icon">' + ic("shield") + '</div><div>' +
@@ -345,9 +358,8 @@
         : ((al.videos && al.videos.length) ? '<p class="muted">✓ ' + (lang === "ru" ? "Ролик события сохранён" : "Event clip saved") + '</p>' : "");
       alertActions = '<div class="card">' + recStatus +
         (al.after_false_alarm ? '<p class="muted">' + (lang === "ru" ? "Новое движение после отметки «ложное»" : "New motion after a false-alarm mark") + "</p>" : "") +
-        '<button class="btn" onclick="NokcamUI.markFalse(\'' + al.id + '\')">' + ic("check", true) + (lang === "ru" ? "Всё в порядке (ложная)" : "All clear (false alarm)") + "</button>" +
         (al.status !== "confirmed" ? '<button class="btn secondary" onclick="NokcamUI.confirmAlert(\'' + al.id + '\')">' + (lang === "ru" ? "Подтвердить угрозу — непрерывная запись" : "Confirm threat — continuous recording") + "</button>" : "") +
-        '<button class="btn secondary" onclick="NokcamUI.openSirenSheet()">' + ic("alert", true) + t("siren") + "</button></div>";
+        '<button class="btn secondary" onclick="NokcamUI.tab(\'events\')">' + (lang === "ru" ? "Открыть в событиях" : "Open in events") + "</button></div>";
     }
 
     var noTgWarn = (guard === "armed" && state.dest === "nowhere")
