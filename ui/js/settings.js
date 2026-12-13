@@ -213,7 +213,12 @@
     else if (state.tab === "settings") { NK.refreshStorage(); app.innerHTML = '<div class="screen">' + NK.renderSettings(state.core || {}) + "</div>"; }
     else if (state.tab === "help") app.innerHTML = '<div class="screen">' + NK.renderHelp() + "</div>";
     else {
+      // Сохраняем живой MJPEG-iframe между перерисовками, чтобы поток не перезапускался.
+      var liveFrame = document.getElementById("homePreviewFrame");
+      if (liveFrame && liveFrame.parentNode) liveFrame.parentNode.removeChild(liveFrame);
       app.innerHTML = '<div class="screen">' + NK.renderHome(state.core || {}) + "</div>";
+      var slot = document.querySelector(".preview-wrap");
+      if (slot && liveFrame && !slot.querySelector("#homePreviewFrame")) slot.insertBefore(liveFrame, slot.firstChild);
       NK.startPreview();
       NK.refreshWifi();
       NK.updateRecBadge();
@@ -493,10 +498,11 @@
       setTimeout(NK.render, 120);
     },
     switchCamera: function (id) {
-      if (!confirm(state.lang === "ru" ? "Камера перезапустится на 2–3 секунды, а разметка зон сбросится. Продолжить?" : "The camera will restart for 2–3 seconds and zone masks will reset. Continue?")) { NK.render(); return; }
-      if (bridge && bridge.switchCamera) bridge.switchCamera(id);
+      var wrap = document.querySelector(".preview-wrap");
+      if (wrap) wrap.classList.add("switching");
       state.torchOn = false;
-      setTimeout(NK.render, 300);
+      if (bridge && bridge.switchCamera) bridge.switchCamera(id);
+      setTimeout(function () { NK.render(); }, 700);
     },
     toggleTorch: function () {
       state.torchOn = !state.torchOn;
