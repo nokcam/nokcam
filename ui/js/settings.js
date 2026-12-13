@@ -369,7 +369,42 @@
       if (!confirm(state.lang === "ru" ? "Без PIN снять охрану сможет любой человек рядом с устройством. Продолжить?" : "Without a PIN anyone near the device can disarm it. Continue?")) return;
       NokcamUI.confirmArm();
     },
-    armNow: function () { if (bridge && bridge.armNow) bridge.armNow(); NK.render(); },
+    armNow: function () {
+      var devices = (state.core && state.core.devices) || [];
+      if (devices.length > 0 && bridge && bridge.hubCameraRequest) {
+        var delay = (state.core.settings && state.core.settings.exit_delay_secs) || 60;
+        var res = JSON.parse(bridge.hubCameraRequest("guard", "", true, delay));
+        NK.toast(res.ok
+          ? (state.lang === "ru" ? "Камеры ставятся на охрану · выход через " + delay + " с" : "Cameras arming · exit in " + delay + " s")
+          : (res.error || "Error"));
+      } else if (bridge && bridge.armNow) bridge.armNow();
+      NK.render();
+    },
+    remoteCamLive: function (id) {
+      var lang = state.lang;
+      var res = JSON.parse(bridge.hubCameraRequest("live", id, false, 0));
+      if (!res.ok) { NK.toast(res.error || "Error"); return; }
+      NK.openSheet('<h2>' + (lang === "ru" ? "Камера · прямой эфир" : "Camera · live") + '</h2>' +
+        '<iframe src="' + esc(res.proxy_url) + '" style="display:block;width:100%;aspect-ratio:16/9;border:0;border-radius:12px;background:#0b1220" title="live"></iframe>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + '</button>');
+    },
+    remoteCamSnapshot: function (id) {
+      var res = JSON.parse(bridge.hubCameraRequest("snapshot", id, false, 0));
+      NK.toast(res.ok ? (state.lang === "ru" ? "Снимок запрошен — появится на плитке" : "Snapshot requested") : (res.error || "Error"));
+    },
+    remoteCamRemove: function (id) {
+      var lang = state.lang;
+      NK.openSheet('<h2>' + (lang === "ru" ? "Удалить камеру из системы?" : "Remove camera?") + '</h2>' +
+        '<p class="muted">' + (lang === "ru" ? "Устройство перестанет присылать события на этот «мозг». На самой камере охрана останется локальной." : "The hub will stop receiving events from this camera.") + '</p>' +
+        '<button class="btn danger" onclick="NokcamUI.remoteCamRemoveConfirm(\'' + esc(id) + '\')">' + (lang === "ru" ? "Удалить" : "Remove") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Отмена" : "Cancel") + '</button>');
+    },
+    remoteCamRemoveConfirm: function (id) {
+      bridge.hubCameraRequest("remove", id, false, 0);
+      state.expandedCam = null;
+      NK.closeSheet();
+      NK.render();
+    },
     setExitDelay: function (secs) { if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ exit_delay_secs: secs })); NK.render(); },
     setEventClip: function (secs) { if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ event_clip_secs: secs })); NK.render(); },
     cancelArm: function () { if (bridge && bridge.cancelArm) bridge.cancelArm(); NK.render(); },

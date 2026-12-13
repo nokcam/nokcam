@@ -15,10 +15,17 @@
     for (var i = 0; i < devices.length; i++) {
       var d = devices[i];
       var thumb = bridge && bridge.getPeerThumb ? bridge.getPeerThumb(d.id) : "";
-      tiles.push('<div class="cam-tile' + (state.expandedCam === d.id ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'' + esc(d.id) + '\')">' +
+      var expanded = state.expandedCam === d.id;
+      var camActions = expanded
+        ? '<div class="cam-tile-actions">' +
+          '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamLive(\'' + esc(d.id) + '\')">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button>' +
+          '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamSnapshot(\'' + esc(d.id) + '\')">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + '</button>' +
+          '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.remoteCamRemove(\'' + esc(d.id) + '\')">' + (lang === "ru" ? "Удалить" : "Remove") + '</button></div>'
+        : "";
+      tiles.push('<div class="cam-tile' + (expanded ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'' + esc(d.id) + '\')">' +
         (thumb ? '<img src="' + thumb + '" alt="">' : '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Ждём снимок" : "Waiting for snapshot") + "</span></div>") +
         '<div class="cam-tile-meta"><b>' + esc(d.name) + '</b>' +
-        '<span class="standby-conn ' + (d.online ? "ok" : "warn") + '"><i></i>' + (d.online ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span></div></div>");
+        '<span class="standby-conn ' + (d.online ? "ok" : "warn") + '"><i></i>' + (d.online ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span></div>" + camActions + "</div>");
     }
     return '<div class="cam-grid">' + tiles.join("") + "</div>";
   }
