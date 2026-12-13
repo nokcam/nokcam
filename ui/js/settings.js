@@ -85,6 +85,9 @@
       '<div class="row"><span class="label">' + (lang === "ru" ? "Свободно на устройстве" : "Free on device") + '</span><span class="value">' + freeMb + " " + (lang === "ru" ? "МБ" : "MB") + '</span></div>' +
       '<label class="field-label" style="display:flex;justify-content:space-between">' + (lang === "ru" ? "Квота записей" : "Recording quota") + " <b>" + quota + " " + (lang === "ru" ? "МБ" : "MB") + '</b></label>' +
       '<input type="range" min="128" max="4096" step="64" value="' + quota + '" onchange="NokcamUI.setQuota(this.value)">' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Копия записей в папку" : "Copy recordings to folder") + '<span class="sub">' + esc((bridge && bridge.getExportFolderName && bridge.getExportFolderName()) || (lang === "ru" ? "По умолчанию — только в приложении" : "Default — inside the app")) + '</span></span>' +
+        '<button class="btn sm secondary" onclick="NokcamUI.chooseExportFolder()">' + (lang === "ru" ? "Выбрать" : "Choose") + '</button></div>' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Обновления программы" : "App updates") + '</span><button class="btn sm secondary" onclick="NokcamUI.checkUpdates()">' + (lang === "ru" ? "Проверить" : "Check") + '</button></div>' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Экономить батарею без розетки" : "Save battery on battery power") + '</span>' + toggleHtml(st.power_saving !== false, "NokcamUI.toggleSetting(\'power_saving\')") + "</div></div>" +
 
       '<div class="card"><h2>' + (lang === "ru" ? "Дополнительно" : "Advanced") + '</h2>' +
@@ -487,6 +490,16 @@
       NK.toast(t("save"));
     },
     exportSettings: function () { if (bridge && bridge.exportSettings) bridge.exportSettings(); },
+    chooseExportFolder: function () { if (bridge && bridge.chooseExportFolder) bridge.chooseExportFolder(); },
+    checkUpdates: function () {
+      var res = bridge && bridge.checkUpdatesNow ? JSON.parse(bridge.checkUpdatesNow()) : { available: false };
+      if (res.available) {
+        NK.openSheet('<h2>' + (state.lang === "ru" ? "Доступна версия " : "Version ") + esc(res.version) + '</h2><p class="muted">' + esc(res.notes || "") + '</p>' +
+          '<button class="btn" onclick="NokcamUI.openUrl(\'' + esc(res.url) + '\')">' + (state.lang === "ru" ? "Скачать APK" : "Download APK") + '</button><button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + "</button>");
+      } else {
+        NK.toast(state.lang === "ru" ? "У вас последняя версия или проверка ещё не завершена" : "You are up to date or check is still running");
+      }
+    },
     importSettings: function () { if (bridge && bridge.importSettings) bridge.importSettings(); },
     toggleRecordAudio: function () {
       var cur = !!(state.core && state.core.settings && state.core.settings.record_audio);

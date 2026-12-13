@@ -83,6 +83,12 @@ object NativeBridge {
     external fun ingestPeerEvent(deviceId: String, kind: String, thumbPath: String): Boolean
 
     @JvmStatic
+    external fun checkUpdateJson(githubJson: String): String
+
+    @JvmStatic
+    external fun getAvailableUpdate(): String
+
+    @JvmStatic
     external fun pollTelegram(token: String, ownerChatId: Long, offset: Long): String
 
     @JvmStatic

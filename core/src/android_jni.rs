@@ -178,6 +178,53 @@ fn power_json() -> &'static std::sync::RwLock<String> {
     PWR.get_or_init(|| std::sync::RwLock::new("{}".to_string()))
 }
 
+fn update_json() -> &'static std::sync::RwLock<String> {
+    static UPD: OnceLock<std::sync::RwLock<String>> = OnceLock::new();
+    UPD.get_or_init(|| std::sync::RwLock::new("{}".to_string()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkUpdateJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    github_json: JString,
+) -> jstring {
+    let Ok(raw) = env.get_string(&github_json) else {
+        return std::ptr::null_mut();
+    };
+    let raw: String = raw.into();
+    let result = match crate::update::parse_latest_release(&raw, crate::version()) {
+        Ok(crate::update::UpdateCheck::UpToDate) => r#"{"available":false}"#.to_string(),
+        Ok(crate::update::UpdateCheck::Available(info)) => {
+            let notes: String = info.notes.chars().take(300).collect();
+            serde_json::json!({
+                "available": true,
+                "version": info.version,
+                "url": info.apk_url,
+                "notes": notes,
+            })
+            .to_string()
+        }
+        Err(_) => r#"{"available":false}"#.to_string(),
+    };
+    if let Ok(mut slot) = update_json().write() {
+        *slot = result.clone();
+    }
+    to_jstring(env, result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_getAvailableUpdate(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let val = update_json()
+        .read()
+        .map(|s| s.clone())
+        .unwrap_or_else(|_| "{}".into());
+    to_jstring(env, val)
+}
+
 /// Единый экземпляр бота на процесс: люди, приглашения и ID сообщений переживают опросы и рестарт.
 fn with_bot<R>(
     transport: HttpTransport,

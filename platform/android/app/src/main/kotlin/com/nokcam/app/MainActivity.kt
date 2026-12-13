@@ -82,6 +82,22 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private val storageFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                prefs.edit().putString("export_tree_uri", uri.toString()).apply()
+                webView.evaluateJavascript("window.onExportFolderChanged && window.onExportFolderChanged(true)", null)
+            } catch (e: Exception) {
+                Log.e("nokcam", "Не удалось сохранить доступ к папке записей", e)
+            }
+        }
+    }
+
     private val qrScanLauncher = registerForActivityResult(
         com.journeyapps.barcodescanner.ScanContract()
     ) { result ->
@@ -782,6 +798,22 @@ class MainActivity : FragmentActivity() {
                 .put("device", "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
                 .put("items", items)
                 .toString()
+        }
+
+        @JavascriptInterface
+        fun chooseExportFolder() {
+            runOnUiThread { storageFolderLauncher.launch(null) }
+        }
+
+        @JavascriptInterface
+        fun getExportFolderName(): String =
+            prefs.getString("export_tree_uri", null)?.let { android.net.Uri.parse(it).lastPathSegment ?: "Выбранная папка" } ?: ""
+
+        @JavascriptInterface
+        fun checkUpdatesNow(): String {
+            val cached = prefs.getString("nokcam_update_cache", "") ?: ""
+            if (cached.isNotEmpty()) return cached
+            return NativeBridge.getAvailableUpdate()
         }
 
         @JavascriptInterface
