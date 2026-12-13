@@ -864,6 +864,26 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun startLiveView(): String {
+            if (!hasCameraPermission()) {
+                return org.json.JSONObject().put("ok", false).put("error", "Нет доступа к камере").toString()
+            }
+            val res = org.json.JSONObject(NativeBridge.startLiveSession("ui"))
+            if (res.optBoolean("ok")) {
+                GuardEngine.startCamera()
+                GuardEngine.onLiveSessionChanged(true)
+                res.put("port", LanHubServer.PORT)
+            }
+            return res.toString()
+        }
+
+        @JavascriptInterface
+        fun stopLiveView(token: String) {
+            NativeBridge.stopLiveSession(token)
+            GuardEngine.onLiveSessionChanged(false)
+        }
+
+        @JavascriptInterface
         fun getExportFolderName(): String =
             prefs.getString("export_tree_uri", null)?.let { android.net.Uri.parse(it).lastPathSegment ?: "Выбранная папка" } ?: ""
 

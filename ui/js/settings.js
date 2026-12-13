@@ -503,6 +503,22 @@
       if (bridge && bridge.setTorch) bridge.setTorch(state.torchOn);
       NK.render();
     },
+    startLiveView: function () {
+      var lang = state.lang;
+      if (!bridge || !bridge.startLiveView) return;
+      var res = JSON.parse(bridge.startLiveView());
+      if (!res.ok) { NK.toast(res.error || "Error"); return; }
+      state.liveToken = res.token;
+      state.onSheetClosed = function () { NokcamUI.stopLiveView(); };
+      NK.openSheet('<h2>' + (lang === "ru" ? "Прямой эфир" : "Live view") + '</h2>' +
+        '<iframe src="http://127.0.0.1:' + res.port + '/live/' + encodeURIComponent(res.token) + '" style="display:block;width:100%;aspect-ratio:16/9;border:0;border-radius:12px;background:#0b1220" title="live"></iframe>' +
+        '<p class="muted">' + (lang === "ru" ? "Сеанс на 60 секунд. При закрытии окна трансляция остановится." : "60-second session. Closing this sheet stops the stream.") + '</p>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + '</button>');
+    },
+    stopLiveView: function () {
+      if (state.liveToken && bridge && bridge.stopLiveView) bridge.stopLiveView(state.liveToken);
+      state.liveToken = null;
+    },
     takeSnapshot: function () {
       var path = bridge && bridge.takeManualSnapshot ? bridge.takeManualSnapshot() : "";
       if (path) {

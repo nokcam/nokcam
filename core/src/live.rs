@@ -71,6 +71,32 @@ impl LiveSessions {
             .count()
     }
 
+    /// Открыть сеанс просмотра на устройстве: только один активный зритель одновременно.
+    pub fn issue(&mut self, token: &str, viewer_chat_id: i64, now_ms: i64) -> u32 {
+        self.sessions.clear();
+        self.sessions.insert(
+            token.to_string(),
+            LiveSession {
+                viewer_chat_id,
+                expires_at_ms: now_ms + self.ttl_ms,
+                used: false,
+            },
+        );
+        (self.ttl_ms / 1000) as u32
+    }
+
+    /// Проверка токена при потоковой отдаче кадров (не сжигает сеанс на первом кадре).
+    pub fn is_valid(&self, token: &str, now_ms: i64) -> bool {
+        self.sessions
+            .get(token)
+            .map(|s| !s.used && s.expires_at_ms > now_ms)
+            .unwrap_or(false)
+    }
+
+    pub fn revoke(&mut self, token: &str) {
+        self.sessions.remove(token);
+    }
+
     /// Честный выбор пути: если туннельная служба не поднялась — не оставляем человека в тупике.
     pub fn tunnel_unavailable(reason: &str, own_server_configured: bool) -> LiveStartResult {
         let advice = if own_server_configured {
@@ -98,6 +124,20 @@ mod tests {
         assert_eq!(sessions.consume("abc", 3_000), None);
         sessions.open_session("def", 42, 1_000);
         assert_eq!(sessions.consume("def", 1_000 + 300_001), None);
+    }
+
+    #[test]
+    fn issued_session_allows_stream_until_revoked_or_expired() {
+        let mut sessions = LiveSessions::new(60);
+        sessions.issue("first", 7, 1_000);
+        assert!(sessions.is_valid("first", 2_000));
+        sessions.issue("second", 8, 3_000);
+        assert!(!sessions.is_valid("first", 3_000));
+        assert!(sessions.is_valid("second", 3_000));
+        sessions.revoke("second");
+        assert!(!sessions.is_valid("second", 3_000));
+        sessions.issue("third", 9, 3_000);
+        assert!(!sessions.is_valid("third", 3_000 + 60_001));
     }
 
     #[test]

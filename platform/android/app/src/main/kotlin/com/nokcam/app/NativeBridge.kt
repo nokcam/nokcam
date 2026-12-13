@@ -139,6 +139,15 @@ object NativeBridge {
     external fun completeOAuthFlow(name: String, code: String, state: String, encrypt: Boolean): String
 
     @JvmStatic
+    external fun startLiveSession(viewer: String): String
+
+    @JvmStatic
+    external fun validateLiveToken(token: String): Boolean
+
+    @JvmStatic
+    external fun stopLiveSession(token: String)
+
+    @JvmStatic
     external fun listBackupTargets(): String
 
     @JvmStatic

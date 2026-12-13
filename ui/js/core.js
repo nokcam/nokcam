@@ -137,6 +137,11 @@
   function closeSheet() {
     state.overlay = null;
     document.getElementById("overlay").innerHTML = "";
+    if (typeof state.onSheetClosed === "function") {
+      var fn = state.onSheetClosed;
+      state.onSheetClosed = null;
+      fn();
+    }
   }
 
   function refreshCore() {
