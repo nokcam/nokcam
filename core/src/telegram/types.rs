@@ -1,7 +1,7 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Роли участников системы (ТЗ, п. 5.5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     /// Полный доступ: охрана, сирена, «Всё в порядке», «Подтвердить тревогу».
     Full,
@@ -22,7 +22,7 @@ impl std::fmt::Display for Role {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Person {
     pub chat_id: i64,
     pub user_id: i64,
@@ -32,7 +32,7 @@ pub struct Person {
     pub expires_at_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invite {
     pub code: String,
     pub role: Role,
@@ -40,14 +40,14 @@ pub struct Invite {
     pub used: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventStatus {
     Active,
     FalseAlarm,
     Confirmed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlertEvent {
     pub id: String,
     pub place: String,
@@ -74,6 +74,13 @@ pub struct IncomingMessage {
     pub from: User,
     #[serde(default)]
     pub text: String,
+    #[serde(default)]
+    pub voice: Option<Voice>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Voice {
+    pub file_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

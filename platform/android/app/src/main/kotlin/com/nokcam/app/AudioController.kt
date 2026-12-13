@@ -15,6 +15,29 @@ class AudioController(context: Context) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val handler = Handler(Looper.getMainLooper())
+    private var voicePlayer: android.media.MediaPlayer? = null
+
+    /** Проигрывание голосового сообщения из Telegram на динамике или Bluetooth-колонке (ТЗ, п. 5.5). */
+    fun playVoiceFile(file: java.io.File) {
+        try {
+            voicePlayer?.release()
+            voicePlayer = android.media.MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                setDataSource(file.absolutePath)
+                setOnCompletionListener { it.release(); if (voicePlayer === it) voicePlayer = null }
+                prepare()
+                start()
+            }
+        } catch (e: Exception) {
+            Log.e("nokcam", "Не удалось проиграть голосовое сообщение", e)
+        }
+    }
+
     private var sirenTrack: AudioTrack? = null
     private var keepAliveTrack: AudioTrack? = null
     private var savedVolume: Int? = null

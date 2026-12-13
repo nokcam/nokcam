@@ -162,6 +162,72 @@ fn runtime() -> &'static OnceLock<Mutex<CoreRuntime>> {
     &RUNTIME
 }
 
+fn bot_cell() -> &'static Mutex<Option<BotEngine<HttpTransport>>> {
+    static BOT: OnceLock<Mutex<Option<BotEngine<HttpTransport>>>> = OnceLock::new();
+    BOT.get_or_init(|| Mutex::new(None))
+}
+
+fn bot_state_path() -> &'static Mutex<Option<std::path::PathBuf>> {
+    static PATH: OnceLock<Mutex<Option<std::path::PathBuf>>> = OnceLock::new();
+    PATH.get_or_init(|| Mutex::new(None))
+}
+
+fn power_json() -> &'static std::sync::RwLock<String> {
+    static PWR: OnceLock<std::sync::RwLock<String>> = OnceLock::new();
+    PWR.get_or_init(|| std::sync::RwLock::new("{}".to_string()))
+}
+
+/// Единый экземпляр бота на процесс: люди, приглашения и ID сообщений переживают опросы и рестарт.
+fn with_bot<R>(
+    transport: HttpTransport,
+    place: &str,
+    owner_chat_id: i64,
+    f: impl FnOnce(&mut BotEngine<HttpTransport>) -> R,
+) -> R {
+    let mut slot = bot_cell().lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        let restored = bot_state_path()
+            .lock()
+            .ok()
+            .and_then(|p| p.clone())
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|raw| serde_json::from_str::<crate::telegram::BotSnapshot>(&raw).ok())
+            .filter(|snap| snap.owner_chat_id == owner_chat_id);
+        *slot = Some(match restored {
+            Some(snap) => BotEngine::from_snapshot(
+                transport.clone(),
+                BotConfig {
+                    place: place.to_string(),
+                    ..BotConfig::default()
+                },
+                snap,
+            ),
+            None => BotEngine::new(
+                transport.clone(),
+                BotConfig {
+                    place: place.to_string(),
+                    ..BotConfig::default()
+                },
+                owner_chat_id,
+            ),
+        });
+    }
+    let bot = slot.as_mut().expect("бот инициализирован");
+    bot.set_transport(transport);
+    let result = f(bot);
+    if let Ok(path_guard) = bot_state_path().lock() {
+        if let Some(path) = path_guard.as_ref() {
+            if let Ok(json) = serde_json::to_string(&bot.snapshot()) {
+                let tmp = path.with_extension("json.tmp");
+                if std::fs::write(&tmp, json).is_ok() {
+                    let _ = std::fs::rename(&tmp, path);
+                }
+            }
+        }
+    }
+    result
+}
+
 fn has_flash() -> &'static std::sync::atomic::AtomicBool {
     static FLASH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     &FLASH
@@ -194,6 +260,9 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_initRuntime(
         return 0;
     };
     let path_str: String = path.into();
+    if let Ok(mut slot) = bot_state_path().lock() {
+        *slot = Some(std::path::PathBuf::from(&path_str).join("bot_state.json"));
+    }
     let Ok(rt) = CoreRuntime::open(&path_str) else {
         return 0;
     };
@@ -630,6 +699,20 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_takeLastAlertId(
 
 /// Отправка тревоги со снимком владельцу в Telegram (вызывается фоновой службой при новом событии).
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setPowerState(
+    mut env: JNIEnv,
+    _class: JClass,
+    json: JString,
+) {
+    if let Ok(raw) = env.get_string(&json) {
+        if let Ok(mut slot) = power_json().write() {
+            *slot = raw.into();
+        }
+    }
+}
+
+/// Отправка тревоги: сначала мгновенный лёгкий кадр, затем замена на чёткий снимок через `editMessageMedia`.
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramAlert(
     mut env: JNIEnv,
     _class: JClass,
@@ -637,7 +720,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramAlert(
     owner_chat_id: jlong,
     alert_id: JString,
     caption: JString,
-    jpeg_path: JString,
+    thumb_path: JString,
+    full_path: JString,
 ) -> jboolean {
     if owner_chat_id == 0 {
         return 0;
@@ -654,27 +738,48 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramAlert(
         Ok(s) => s.into(),
         Err(_) => return 0,
     };
-    let jpeg_path: String = match env.get_string(&jpeg_path) {
+    let thumb_path: String = match env.get_string(&thumb_path) {
         Ok(s) => s.into(),
         Err(_) => return 0,
     };
-    let Ok(jpeg) = std::fs::read(jpeg_path) else {
+    let full_path: String = match env.get_string(&full_path) {
+        Ok(s) => s.into(),
+        Err(_) => return 0,
+    };
+    let Ok(thumb) = std::fs::read(&thumb_path) else {
         return 0;
     };
     let transport = make_telegram_transport(token);
-    let mut bot = BotEngine::new(
-        transport,
-        BotConfig {
-            place: caption.clone(),
-            ..BotConfig::default()
-        },
-        owner_chat_id,
-    );
-    if bot.send_alert(&alert_id, &caption, jpeg, now_ms()).is_ok() {
-        1
-    } else {
-        0
+    let sent = with_bot(transport, &caption, owner_chat_id, |bot| {
+        bot.send_alert(&alert_id, &caption, thumb, now_ms()).is_ok()
+    });
+    if !sent {
+        return 0;
     }
+    // В фоне подменяем лёгкий кадр на полноценный 1280×960 без новых сообщений в чате.
+    if let Ok(full) = std::fs::read(&full_path) {
+        let targets = with_bot(
+            make_telegram_transport(String::new()),
+            &caption,
+            owner_chat_id,
+            |bot| {
+                bot.alerts()
+                    .iter()
+                    .find(|a| a.id == alert_id)
+                    .map(|a| a.message_ids.clone())
+                    .unwrap_or_default()
+            },
+        );
+        for (chat_id, message_id) in targets {
+            let _ = with_bot(
+                make_telegram_transport(String::new()),
+                &caption,
+                owner_chat_id,
+                |bot| bot.transport().edit_photo_media(chat_id, message_id, &full),
+            );
+        }
+    }
+    1
 }
 
 #[unsafe(no_mangle)]
@@ -698,6 +803,77 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramMessage(
         &serde_json::json!({"chat_id": chat_id, "text": text}),
     );
     if res.is_ok() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramPhoto(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+    chat_id: jlong,
+    caption: JString,
+    path: JString,
+) -> jboolean {
+    let (Ok(token), Ok(caption), Ok(path)) = (
+        env.get_string(&token),
+        env.get_string(&caption),
+        env.get_string(&path),
+    ) else {
+        return 0;
+    };
+    let (token, caption, path): (String, String, String) =
+        (token.into(), caption.into(), path.into());
+    let Ok(bytes) = std::fs::read(path) else {
+        return 0;
+    };
+    if make_telegram_transport(token)
+        .send_photo(
+            chat_id,
+            &caption,
+            &bytes,
+            &serde_json::json!({"inline_keyboard": []}),
+        )
+        .is_ok()
+    {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_downloadTelegramVoice(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+    file_id: JString,
+    out_dir: JString,
+) -> jstring {
+    let (Ok(token), Ok(file_id), Ok(out_dir)) = (
+        env.get_string(&token),
+        env.get_string(&file_id),
+        env.get_string(&out_dir),
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let (token, file_id, out_dir): (String, String, String) =
+        (token.into(), file_id.into(), out_dir.into());
+    match make_telegram_transport(token).download_voice(&file_id) {
+        Ok(bytes) => {
+            let safe_id: String = file_id
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .take(40)
+                .collect();
+            let path = std::path::PathBuf::from(out_dir).join(format!("voice_{safe_id}.ogg"));
+            if std::fs::write(&path, bytes).is_ok() {
+                to_jstring(env, path.to_string_lossy().to_string())
+            } else {
+                std::ptr::null_mut()
+            }
+        }
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 /// Предполётная проверка доступности Telegram: различает отозванный ключ, блокировку бота и обрыв сети.
@@ -747,8 +923,12 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
     let updates = match transport.get_updates(offset) {
         Ok(u) => u,
         Err(e) => {
+            let fatal = matches!(e, crate::telegram::TelegramError::Fatal { .. });
             let msg = format!("{e:?}").replace('"', "'");
-            return to_jstring(env, format!(r#"{{"ok":false,"error":"{msg}"}}"#));
+            return to_jstring(
+                env,
+                format!(r#"{{"ok":false,"fatal":{fatal},"error":"{msg}"}}"#),
+            );
         }
     };
     let mut next_offset = offset;
@@ -786,135 +966,232 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
             return to_jstring(env, r#"{"ok":true}"#.to_string());
         };
 
-        let mut bot = BotEngine::new(
-            transport,
-            BotConfig {
-                place: place.clone(),
-                ..BotConfig::default()
-            },
-            new_owner,
-        );
-        for (id, started) in &active_alerts {
-            let _ = bot.track_alert(id, &place, *started);
-        }
+        with_bot(transport, &place, new_owner, |bot| {
+            for (id, started) in &active_alerts {
+                bot.track_alert(id, &place, *started);
+            }
 
-        // Сеть и обработка команд — без блокировки ядра, чтобы не замораживать главный поток Android.
-        let actions = bot.handle_updates(&updates, now_ms());
+            // Сеть и обработка команд — без блокировки ядра, чтобы не замораживать главный поток Android.
+            let actions = bot.handle_updates(&updates, now_ms());
 
-        // Короткая блокировка для применения решений и сбора путей к файлам.
-        if let Ok(mut rt) = cell.lock() {
-            for action in &actions {
+            // Короткая блокировка для применения решений и сбора путей к файлам.
+            if let Ok(mut rt) = cell.lock() {
+                for action in &actions {
+                    match action {
+                        crate::telegram::BotAction::StartEmergencyRecording { alert_id } => {
+                            let _ = rt.confirm_alert(alert_id);
+                        }
+                        crate::telegram::BotAction::EditAlertButtons {
+                            alert_id, status, ..
+                        } => {
+                            if matches!(status, crate::telegram::EventStatus::FalseAlarm) {
+                                let _ = rt.mark_false_alarm(alert_id, now_ms());
+                            }
+                        }
+                        crate::telegram::BotAction::SetGuard { arm, .. } => {
+                            if *arm {
+                                let _ = rt.arm_now(now_ms());
+                            } else {
+                                let _ = rt.disarm(now_ms());
+                            }
+                        }
+                        crate::telegram::BotAction::ToggleGuard { .. } => {
+                            if matches!(rt.guard, GuardMode::Off) {
+                                let _ = rt.arm_now(now_ms());
+                            } else {
+                                let _ = rt.disarm(now_ms());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            // Ответы в Telegram и чтение/отправка файлов — снова без блокировки.
+            for action in actions {
                 match action {
                     crate::telegram::BotAction::StartEmergencyRecording { alert_id } => {
-                        let _ = rt.confirm_alert(alert_id);
+                        actions_json.push(format!(r#"{{"emergency":"{alert_id}"}}"#));
                     }
                     crate::telegram::BotAction::EditAlertButtons {
-                        alert_id, status, ..
+                        chat_id,
+                        message_id,
+                        ..
                     } => {
-                        if matches!(status, crate::telegram::EventStatus::FalseAlarm) {
-                            let _ = rt.mark_false_alarm(alert_id, now_ms());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        // Ответы в Telegram и чтение/отправка файлов — снова без блокировки.
-        for action in actions {
-            match action {
-                crate::telegram::BotAction::StartEmergencyRecording { alert_id } => {
-                    actions_json.push(format!(r#"{{"emergency":"{alert_id}"}}"#));
-                }
-                crate::telegram::BotAction::EditAlertButtons { .. } => {}
-                crate::telegram::BotAction::SendPhoto { .. } => {
-                    // Фото уже отправлено внутри send_alert; ветка нужна для исчерпывающего match.
-                }
-                crate::telegram::BotAction::AnswerCallback { callback_id, text } => {
-                    let _ = bot.transport().call(
-                        "answerCallbackQuery",
-                        &serde_json::json!({"callback_query_id": callback_id, "text": text}),
-                    );
-                }
-                crate::telegram::BotAction::SendMessage { chat_id, text, .. } => {
-                    let _ = bot.transport().call(
-                        "sendMessage",
-                        &serde_json::json!({"chat_id": chat_id, "text": text}),
-                    );
-                }
-                crate::telegram::BotAction::SendClip { chat_id, alert_id } => {
-                    let videos = cell
-                        .lock()
-                        .ok()
-                        .and_then(|rt| {
-                            rt.alerts
-                                .iter()
-                                .find(|a| a.id == alert_id)
-                                .map(|a| a.videos.clone())
-                        })
-                        .unwrap_or_default();
-                    let mut sent_any = false;
-                    for (idx, path) in videos.iter().enumerate() {
-                        if let Ok(bytes) = std::fs::read(path) {
-                            let caption =
-                                format!("Ролик события · часть {} из {}", idx + 1, videos.len());
-                            if bot
-                                .transport()
-                                .send_video(chat_id, &caption, &bytes)
-                                .is_ok()
-                            {
-                                sent_any = true;
-                            }
-                        }
-                    }
-                    if !sent_any {
                         let _ = bot.transport().call(
-                            "sendMessage",
-                            &serde_json::json!({"chat_id": chat_id, "text": "Ролик ещё дописывается, удалён по кругу или не сохранился. Снимок события доступен в журнале."}),
+                            "editMessageReplyMarkup",
+                            &serde_json::json!({
+                                "chat_id": chat_id,
+                                "message_id": message_id,
+                                "reply_markup": {"inline_keyboard": []}
+                            }),
                         );
                     }
-                }
-                crate::telegram::BotAction::OpenLive { chat_id, alert_id } => {
-                    // Живой туннель не поднят — честно откатываемся на последний ролик/снимок без тупика (ТЗ, п. 5.5).
-                    let fallback = cell.lock().ok().and_then(|rt| {
-                        rt.alerts
-                            .iter()
-                            .find(|a| a.id == alert_id)
-                            .and_then(|a| a.snapshot.clone().or_else(|| a.videos.last().cloned()))
-                    });
-                    if let Some(path) = fallback {
-                        if let Ok(bytes) = std::fs::read(&path) {
-                            if path.ends_with(".mp4") {
-                                let _ = bot.transport().send_video(
-                                    chat_id,
-                                    "Живой просмотр недоступен — последний ролик с камеры:",
-                                    &bytes,
-                                );
-                            } else {
-                                let _ = bot.transport().send_photo(
-                                    chat_id,
-                                    "Живой просмотр недоступен — последний снимок с камеры:",
-                                    &bytes,
-                                    &serde_json::json!({"inline_keyboard": []}),
-                                );
-                            }
-                        }
-                    } else {
+                    crate::telegram::BotAction::SendPhoto { .. } => {}
+                    crate::telegram::BotAction::AnswerCallback { callback_id, text } => {
+                        let _ = bot.transport().call(
+                            "answerCallbackQuery",
+                            &serde_json::json!({"callback_query_id": callback_id, "text": text}),
+                        );
+                    }
+                    crate::telegram::BotAction::SendMessage {
+                        chat_id,
+                        text,
+                        role,
+                        ..
+                    } => {
                         let _ = bot.transport().call(
                             "sendMessage",
-                            &serde_json::json!({"chat_id": chat_id, "text": "Живой туннель пока не поднят, а свежих записей ещё нет. Локальная запись продолжает работать."}),
+                            &serde_json::json!({
+                                "chat_id": chat_id,
+                                "text": text,
+                                "reply_markup": crate::telegram::control_keyboard(role)
+                            }),
                         );
+                    }
+                    crate::telegram::BotAction::SendStatus { chat_id, role } => {
+                        let text = cell
+                            .lock()
+                            .map(|rt| {
+                                let state = match rt.guard {
+                                    GuardMode::Off => "Выключена",
+                                    GuardMode::Arming { .. } => "Выход на охрану",
+                                    GuardMode::Armed { .. } => "Активна",
+                                };
+                                let conn = if rt.connection_online {
+                                    "на связи"
+                                } else {
+                                    "нет связи, копим локально"
+                                };
+                                let active = rt
+                                    .alerts
+                                    .iter()
+                                    .filter(|a| {
+                                        matches!(a.status, AlertStatus::Active | AlertStatus::Confirmed)
+                                    })
+                                    .count();
+                                format!(
+                                    "📊 Статус · {}\nОхрана: {state}\nСвязь: {conn}\nАктивных тревог: {active}\nПитание: {}",
+                                    rt.settings.place_name,
+                                    power_json().read().map(|s| s.clone()).unwrap_or_default()
+                                )
+                            })
+                            .unwrap_or_else(|_| "Статус временно недоступен".to_string());
+                        let _ = bot.transport().call(
+                            "sendMessage",
+                            &serde_json::json!({
+                                "chat_id": chat_id,
+                                "text": text,
+                                "reply_markup": crate::telegram::control_keyboard(role)
+                            }),
+                        );
+                    }
+                    crate::telegram::BotAction::TakeSnapshot { chat_id, .. } => {
+                        actions_json.push(format!(r#"{{"snapshot":{chat_id}}}"#));
+                    }
+                    crate::telegram::BotAction::SetGuard { .. }
+                    | crate::telegram::BotAction::ToggleGuard { .. } => {
+                        actions_json.push(r#"{"guard_sync":true}"#.to_string());
+                    }
+                    crate::telegram::BotAction::ControlSiren { chat_id, start } => {
+                        let cmd = if start { "start" } else { "stop" };
+                        actions_json.push(format!(r#"{{"siren":"{cmd}","chat_id":{chat_id}}}"#));
+                    }
+                    crate::telegram::BotAction::SendInvite { chat_id, code } => {
+                        let bot_name = bot.transport().ping().unwrap_or_default();
+                        let link = format!("https://t.me/{bot_name}?start={code}");
+                        let _ = bot.transport().call(
+                            "sendMessage",
+                            &serde_json::json!({
+                                "chat_id": chat_id,
+                                "text": format!("Одноразовая ссылка для семьи (действует 24 ч, роль «просмотр»):\n{link}")
+                            }),
+                        );
+                    }
+                    crate::telegram::BotAction::PlayVoice { chat_id, file_id } => {
+                        actions_json
+                            .push(format!(r#"{{"voice":"{file_id}","chat_id":{chat_id}}}"#));
+                    }
+                    crate::telegram::BotAction::SendClip { chat_id, alert_id } => {
+                        let videos = cell
+                            .lock()
+                            .ok()
+                            .and_then(|rt| {
+                                rt.alerts
+                                    .iter()
+                                    .find(|a| a.id == alert_id)
+                                    .map(|a| a.videos.clone())
+                            })
+                            .unwrap_or_default();
+                        let mut sent_any = false;
+                        for (idx, path) in videos.iter().enumerate() {
+                            if let Ok(bytes) = std::fs::read(path) {
+                                let caption = format!(
+                                    "Ролик события · часть {} из {}",
+                                    idx + 1,
+                                    videos.len()
+                                );
+                                if bot
+                                    .transport()
+                                    .send_video(chat_id, &caption, &bytes)
+                                    .is_ok()
+                                {
+                                    sent_any = true;
+                                }
+                            }
+                        }
+                        if !sent_any {
+                            let _ = bot.transport().call(
+                                "sendMessage",
+                                &serde_json::json!({"chat_id": chat_id, "text": "Ролик ещё дописывается, удалён по кругу или не сохранился. Снимок события доступен в журнале."}),
+                            );
+                        }
+                    }
+                    crate::telegram::BotAction::OpenLive { chat_id, alert_id } => {
+                        // Живой туннель не поднят — честно откатываемся на последний ролик/снимок без тупика (ТЗ, п. 5.5).
+                        let fallback = cell.lock().ok().and_then(|rt| {
+                            rt.alerts.iter().find(|a| a.id == alert_id).and_then(|a| {
+                                a.snapshot.clone().or_else(|| a.videos.last().cloned())
+                            })
+                        });
+                        if let Some(path) = fallback {
+                            if let Ok(bytes) = std::fs::read(&path) {
+                                if path.ends_with(".mp4") {
+                                    let _ = bot.transport().send_video(
+                                        chat_id,
+                                        "Живой просмотр недоступен — последний ролик с камеры:",
+                                        &bytes,
+                                    );
+                                } else {
+                                    let _ = bot.transport().send_photo(
+                                        chat_id,
+                                        "Живой просмотр недоступен — последний снимок с камеры:",
+                                        &bytes,
+                                        &serde_json::json!({"inline_keyboard": []}),
+                                    );
+                                }
+                            }
+                        } else {
+                            let _ = bot.transport().call(
+                                "sendMessage",
+                                &serde_json::json!({"chat_id": chat_id, "text": "Живой туннель пока не поднят, а свежих записей ещё нет. Локальная запись продолжает работать."}),
+                            );
+                        }
                     }
                 }
             }
-        }
+        });
     }
 
     if let Some(chat_id) = start_chat {
-        let welcome = "nokcam подключён. Теперь тревоги с этой камеры будут приходить сюда.";
+        let welcome = "nokcam подключён. Теперь тревоги с этой камеры будут приходить сюда. Ниже — кнопки управления.";
         let _ = make_telegram_transport(token).call(
             "sendMessage",
-            &serde_json::json!({"chat_id": chat_id, "text": welcome}),
+            &serde_json::json!({
+                "chat_id": chat_id,
+                "text": welcome,
+                "reply_markup": crate::telegram::control_keyboard(crate::telegram::Role::Full)
+            }),
         );
     }
 

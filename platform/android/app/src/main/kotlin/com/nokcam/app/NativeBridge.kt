@@ -60,8 +60,18 @@ object NativeBridge {
         ownerChatId: Long,
         alertId: String,
         caption: String,
-        jpegPath: String,
+        thumbPath: String,
+        fullPath: String,
     ): Boolean
+
+    @JvmStatic
+    external fun sendTelegramPhoto(token: String, chatId: Long, caption: String, path: String): Boolean
+
+    @JvmStatic
+    external fun downloadTelegramVoice(token: String, fileId: String, outDir: String): String?
+
+    @JvmStatic
+    external fun setPowerState(json: String)
 
     @JvmStatic
     external fun pollTelegram(token: String, ownerChatId: Long, offset: Long): String
