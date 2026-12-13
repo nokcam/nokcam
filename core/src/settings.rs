@@ -42,6 +42,13 @@ pub struct DeviceSettings {
     pub stealth_mode: bool,
     pub language: String,
     pub heartbeat_enabled: bool,
+    /// Время на выход из помещения до начала тревог (секунды).
+    #[serde(default = "default_exit_delay")]
+    pub exit_delay_secs: u32,
+}
+
+fn default_exit_delay() -> u32 {
+    60
 }
 
 impl Default for DeviceSettings {
@@ -71,6 +78,7 @@ impl Default for DeviceSettings {
             stealth_mode: false,
             language: "ru".to_string(),
             heartbeat_enabled: true,
+            exit_delay_secs: 60,
         }
     }
 }
@@ -102,6 +110,9 @@ impl DeviceSettings {
         }
         if !(5..=3600).contains(&self.siren_default_secs) {
             return Err("Длительность сирены должна быть от 5 с до 1 ч".to_string());
+        }
+        if self.exit_delay_secs > 300 {
+            return Err("Задержка выхода должна быть от 0 до 300 с".to_string());
         }
         Ok(())
     }

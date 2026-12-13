@@ -20,10 +20,10 @@
       dest_no: "Только на этом устройстве", dest_no_sub: "Без отправки наружу, записи остаются здесь",
       place_title: "Где стоит камера?", place_done: "Стоит на месте", inside: "Внутри", outside: "Снаружи",
       test_title: "Проверка обзора",
-      test_body: "Посмотрите, что попадает в кадр. Если ракурс устраивает — можно сразу идти дальше, никуда ходить не нужно.",
+      test_body: "Янтарные клетки показывают, где камера видит движение. Если ракурс устраивает — можно сразу идти дальше, никуда ходить не нужно.",
       test_wait: "Движение пока не поймано. Можно проверить позже или просто пройти перед камерой.",
       test_ok: "Движение распознано", test_next: "Всё видно, далее",
-      ready_title: "Готово к охране", arm_60: "Включить охрану через 60 с", arm_now: "Включить сейчас", not_now: "Пока не включать",
+      ready_title: "Готово к охране", arm_60: "Включить охрану", arm_now: "Включить сейчас", not_now: "Пока не включать",
       disarm: "Снять охрану", siren: "Сирена", stop_siren: "Остановить сирену", ok_alert: "Всё в порядке",
       confirm_alert: "Подтвердить тревогу (запись)", false_mark: "Это было ложное", undo: "Отменить",
       share: "Поделиться", check_all: "Проверить всю систему", export_diag: "Собрать и поделиться отчётом"
@@ -41,10 +41,10 @@
       dest_no: "Only on this device", dest_no_sub: "Nothing leaves the device, recordings stay local",
       place_title: "Where is the camera?", place_done: "It is in place", inside: "Indoors", outside: "Outdoors",
       test_title: "Check the view",
-      test_body: "Look at what the camera sees. If the framing is right, you can continue right away — no need to walk anywhere.",
+      test_body: "Amber cells show where the camera detects motion. If the framing is right, you can continue right away — no need to walk anywhere.",
       test_wait: "No motion yet. You can check later or simply walk in front of the camera.",
       test_ok: "Motion detected", test_next: "Looks good, continue",
-      ready_title: "Ready to guard", arm_60: "Arm in 60 seconds", arm_now: "Arm now", not_now: "Not now",
+      ready_title: "Ready to guard", arm_60: "Arm guard", arm_now: "Arm now", not_now: "Not now",
       disarm: "Disarm", siren: "Siren", stop_siren: "Stop siren", ok_alert: "All clear",
       confirm_alert: "Confirm alarm (record)", false_mark: "Mark as false alarm", undo: "Undo",
       share: "Share", check_all: "Run full system check", export_diag: "Build and share diagnostic report"
@@ -176,10 +176,13 @@
     ["TIME", "Часы устройства расходятся", "Включите автоматическое время и часовой пояс в настройках Android."]
   ];
 
-  function gridHtml() {
+  var lastCamFrame = "";
+  function gridHtml(showHits) {
     var cells = "";
     for (var i = 0; i < 144; i++) cells += "<div></div>";
-    return '<div class="preview-wrap"><img id="camFrame" alt=""><div class="preview-placeholder" id="previewPh">' + (lang === "ru" ? "Камера подключается…" : "Connecting to camera…") + '</div><div class="grid" id="motionGrid">' + cells + "</div></div>";
+    var src = lastCamFrame ? ' src="data:image/jpeg;base64,' + lastCamFrame + '"' : "";
+    var phStyle = lastCamFrame ? ' style="display:none"' : "";
+    return '<div class="preview-wrap"><img id="camFrame"' + src + ' alt=""><div class="preview-placeholder" id="previewPh"' + phStyle + '>' + (lang === "ru" ? "Камера подключается…" : "Connecting to camera…") + '</div><div class="grid" id="motionGrid" data-hits="' + (showHits ? "1" : "0") + '">' + cells + "</div></div>";
   }
 
   // ---------- МАСТЕР ПЕРВЫХ 5 МИНУТ ----------
@@ -244,7 +247,7 @@
         '<button class="btn" onclick="NokcamUI.go(\'place\')">' + t("next") + "</button></div>";
     } else if (state.step === "place") {
       var presets = state.placeKind === "inside" ? ["Прихожая", "Входная дверь", "Гостиная", "Детская"] : ["Двор", "Крыльцо", "Балкон", "Ворота"];
-      h = '<div class="card"><h1>' + t("place_title") + "</h1>" + gridHtml() +
+      h = '<div class="card"><h1>' + t("place_title") + "</h1>" + gridHtml(true) +
         '<div class="row"><span class="label">Wi-Fi</span><span class="value" id="wifiVal">' + esc(state.wifiDetail || state.wifiText || "…") + '</span></div>' +
         '<div class="chips"><button class="chip ' + (state.placeKind === "inside" ? "active" : "") + '" onclick="NokcamUI.setKind(\'inside\')">' + t("inside") + '</button>' +
         '<button class="chip ' + (state.placeKind === "outside" ? "active" : "") + '" onclick="NokcamUI.setKind(\'outside\')">' + t("outside") + '</button></div>' +
@@ -253,7 +256,7 @@
         '<input type="text" id="placeName" value="' + esc(state.place) + '" maxlength="40">' +
         '<button class="btn" onclick="NokcamUI.savePlace()">' + t("place_done") + "</button></div>";
     } else if (state.step === "test") {
-      h = '<div class="card"><h1>' + t("test_title") + "</h1>" + gridHtml() +
+      h = '<div class="card"><h1>' + t("test_title") + "</h1>" + gridHtml(true) +
         "<p>" + t("test_body") + "</p>" +
         '<p id="testStatus" class="' + (state.motionOk ? "ok-text" : "muted") + '">' + (state.motionOk ? ic("check", true) + " " + t("test_ok") : t("test_wait")) + "</p>" +
         '<button class="btn" onclick="NokcamUI.go(\'summary\')">' + t("test_next") + "</button></div>";
@@ -296,7 +299,7 @@
       hero = '<div class="hero"><div class="hero-top"><div class="hero-icon">' + ic("shield") + '</div><div>' +
         '<div class="hero-title">' + (lang === "ru" ? "Выходите из комнаты" : "Please leave the room") + '</div>' +
         '<div class="hero-sub">' + (lang === "ru" ? "Запись уже идёт, тревоги — после отсчёта" : "Recording is on, alerts start after countdown") + '</div></div></div>' +
-        '<div class="countdown">' + rem + " " + (lang === "ru" ? "с" : "s") + '</div>' +
+        '<div class="countdown"><span id="countdownSec">' + rem + '</span> ' + (lang === "ru" ? "с" : "s") + '</div>' +
         '<button class="btn" onclick="NokcamUI.armNow()">' + t("arm_now") + '</button>' +
         '<button class="btn secondary" onclick="NokcamUI.cancelArm()">' + t("cancel") + "</button></div>";
     } else {
@@ -413,6 +416,8 @@
       '<input type="range" min="0" max="100" value="' + sens + '" onchange="NokcamUI.setSensitivity(this.value)">' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Только крупное движение" : "Large motion only") + '<span class="sub">' + (lang === "ru" ? "Игнорировать мелкие блики и тени" : "Ignore small glints and shadows") + '</span></span>' +
         toggleHtml(!!st.large_only, "NokcamUI.toggleLargeOnly()") + "</div>" +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Время на выход" : "Exit delay") + '<span class="sub">' + (lang === "ru" ? "Сколько секунд есть, чтобы уйти до старта тревог" : "Time to leave before alerts start") + '</span></span><div class="chips" style="margin:0">' +
+        [30, 60, 120].map(function (s) { var cur = st.exit_delay_secs || 60; return '<button class="chip ' + (cur === s ? "active" : "") + '" onclick="NokcamUI.setExitDelay(' + s + ')">' + (s < 60 ? s + " " + (lang === "ru" ? "с" : "s") : (s / 60) + " " + (lang === "ru" ? "мин" : "min")) + "</button>"; }).join("") + "</div></div>" +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Зоны «не следить»" : "Ignored zones") + '<span class="sub">' + (lang === "ru" ? "Закрыто клеток: " : "Masked cells: ") + masked + " / 144</span></span>" +
         '<button class="btn sm secondary" onclick="NokcamUI.openZones()">' + (lang === "ru" ? "Настроить" : "Edit") + "</button></div></div>" +
 
@@ -569,6 +574,7 @@
     if (changed) { persist(); if (state.step === "permissions") render(); }
   };
   window.onPreviewFrame = function (base64, motion) {
+    lastCamFrame = base64;
     var img = document.getElementById("camFrame");
     if (img) {
       img.src = "data:image/jpeg;base64," + base64;
@@ -576,7 +582,7 @@
       if (ph) ph.style.display = "none";
     }
     var grid = document.getElementById("motionGrid");
-    if (grid && bridge && bridge.status) {
+    if (grid && grid.getAttribute("data-hits") === "1" && bridge && bridge.status) {
       try {
         var st = JSON.parse(bridge.status());
         var map = st.changed_map || "";
@@ -669,7 +675,8 @@
         if (bridge && bridge.setPin) bridge.setPin(pin.value);
         saved.pinSet = true; persist();
       }
-      if (bridge && bridge.requestArm) bridge.requestArm(60);
+      var exitDelay = (state.core && state.core.settings && state.core.settings.exit_delay_secs != null) ? state.core.settings.exit_delay_secs : 60;
+      if (bridge && bridge.requestArm) bridge.requestArm(exitDelay);
       state.step = "main"; state.tab = "home"; persist();
       setTimeout(render, 150);
     },
@@ -678,6 +685,7 @@
       NokcamUI.arm();
     },
     armNow: function () { if (bridge && bridge.armNow) bridge.armNow(); render(); },
+    setExitDelay: function (secs) { if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ exit_delay_secs: secs })); render(); },
     cancelArm: function () { if (bridge && bridge.cancelArm) bridge.cancelArm(); render(); },
     requestDisarm: function () {
       if (saved.pinSet) openPinSheet("");
@@ -903,6 +911,12 @@
     var prev = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length : "";
     refreshCore();
     var next = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length : "";
-    if (prev !== next || (state.core && state.core.guard === "arming")) render();
-  }, 2000);
+    if (prev !== next) {
+      render();
+    } else if (state.core && state.core.guard === "arming") {
+      // Во время отсчёта меняем только цифру, не пересоздавая экран и картинку камеры.
+      var sec = document.getElementById("countdownSec");
+      if (sec) sec.textContent = Math.max(0, Math.ceil((state.core.arming_remaining_ms || 0) / 1000));
+    }
+  }, 1000);
 })();
