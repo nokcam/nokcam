@@ -14,6 +14,7 @@ object P2pTransport {
     const val PREFS = "nokcam_lan"
 
     @Volatile private var clientHubJson: String? = null
+    @Volatile private var clientPort: Int = 0
 
     fun status(): JSONObject = try {
         JSONObject(NativeBridge.getP2pStatus())
@@ -43,12 +44,12 @@ object P2pTransport {
     fun ensureClient(ctx: Context, hubAddrJson: String): JSONObject {
         NativeBridge.initP2pContext(ctx.applicationContext)
         synchronized(this) {
-            if (hubAddrJson == clientHubJson) {
-                val current = status()
-                if (current.optBoolean("running") && current.optString("mode") == "client") {
-                    return current.put("ok", true)
-                        .put("port", current.optInt("local_port", 0))
-                }
+            if (hubAddrJson == clientHubJson && clientPort > 0) {
+                return JSONObject()
+                    .put("ok", true)
+                    .put("running", true)
+                    .put("mode", "client")
+                    .put("port", clientPort)
             }
             val res = try {
                 JSONObject(NativeBridge.startP2pClient(hubAddrJson))
@@ -58,6 +59,7 @@ object P2pTransport {
             }
             if (res.optBoolean("ok")) {
                 clientHubJson = hubAddrJson
+                clientPort = res.optInt("port", 0)
             } else {
                 Log.w(TAG, "P2P-клиент не запущен: ${res.optString("error")}")
             }
@@ -94,6 +96,7 @@ object P2pTransport {
     fun stop() {
         synchronized(this) {
             clientHubJson = null
+            clientPort = 0
             try {
                 NativeBridge.stopP2p()
             } catch (e: Exception) {
