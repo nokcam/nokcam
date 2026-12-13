@@ -188,6 +188,14 @@ input[type="range"] { width: 100%; accent-color: var(--primary); margin: 10px 0 
 .grid.interactive > div { border: 0.5px solid rgba(255,255,255,0.18); }
 .grid .cell-mask { border: 0.5px solid rgba(255,255,255,0.25); background: rgba(79, 131, 255, 0.55); }
 .grid div.hit { background: rgba(255, 190, 60, 0.16); box-shadow: inset 0 0 0 1px rgba(255, 190, 60, 0.45); }
+.rec-badge {
+  position: absolute; top: 10px; left: 10px; z-index: 2;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 10px; border-radius: 999px;
+  background: rgba(180, 30, 30, 0.9); color: #fff;
+  font-size: 12px; font-weight: 700; letter-spacing: 0.3px;
+}
+.rec-line { color: var(--error); font-weight: 600; font-size: var(--fs-label); margin-bottom: 10px; }
 .preview-placeholder {
   position: absolute; inset: 0; display: grid; place-items: center;
   color: #9aa7b5; font-size: var(--fs-label); pointer-events: none;
