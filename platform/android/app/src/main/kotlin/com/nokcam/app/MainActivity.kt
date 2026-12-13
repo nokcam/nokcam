@@ -764,6 +764,8 @@ class MainActivity : FragmentActivity() {
                     .put("code", offer.optString("code"))
                     .put("ip", LanHubServer.localIp)
                     .put("p2pOk", p2p.optBoolean("ok"))
+                    .put("p2p", p2p.optString("addr", ""))
+                    .put("payload", payload.toString())
                     .put("p2pError", p2p.optString("error", ""))
                     .put("png", "data:image/png;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP))
                     .toString()
@@ -789,10 +791,20 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
-        fun pairWithCode(ip: String, code: String): String {
+        fun getP2pAddr(): String = NativeBridge.getP2pAddr()
+
+        @JavascriptInterface
+        fun pairWithCode(ip: String, code: String, p2pAddr: String): String {
             return try {
-                LanCameraClient.pair(this@MainActivity, ip.trim(), code.trim(), android.os.Build.MODEL).toString()
+                LanCameraClient.pair(
+                    this@MainActivity,
+                    ip.trim(),
+                    code.trim(),
+                    android.os.Build.MODEL,
+                    p2pAddr.trim().takeIf { it.isNotEmpty() },
+                ).toString()
             } catch (e: Exception) {
+                Log.e("nokcam", "Ошибка сопряжения с хабом", e)
                 "{\"ok\":false,\"error\":\"Ошибка сопряжения\"}"
             }
         }

@@ -993,7 +993,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pAddr(
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    for cell in [p2p_client_cell(), p2p_hub_cell()] {
+    for cell in [p2p_hub_cell(), p2p_client_cell()] {
         if let Ok(guard) = cell.lock() {
             if let Some(node) = guard.as_ref() {
                 return match node.endpoint_addr_json() {
@@ -1088,7 +1088,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pStatus(
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    for cell in [p2p_client_cell(), p2p_hub_cell()] {
+    for cell in [p2p_hub_cell(), p2p_client_cell()] {
         if let Ok(guard) = cell.lock() {
             if let Some(node) = guard.as_ref() {
                 let mut status = node.status();
@@ -1111,7 +1111,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pStatus(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopP2p(_env: JNIEnv, _class: JClass) {
-    for cell in [p2p_client_cell(), p2p_hub_cell()] {
+    for cell in [p2p_hub_cell(), p2p_client_cell()] {
         if let Ok(mut guard) = cell.lock() {
             if let Some(node) = guard.take() {
                 node.shutdown();
