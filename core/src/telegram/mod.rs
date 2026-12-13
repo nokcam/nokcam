@@ -84,7 +84,7 @@ pub struct HttpTransport {
 /// Резолвер с адресом, полученным штатным API операционной системы; TLS SNI остаётся по домену из URL.
 #[derive(Debug)]
 struct PinnedResolver {
-    ip: std::net::IpAddr,
+    ips: Vec<std::net::IpAddr>,
 }
 
 impl ureq::unversioned::resolver::Resolver for PinnedResolver {
@@ -95,10 +95,13 @@ impl ureq::unversioned::resolver::Resolver for PinnedResolver {
         _timeout: ureq::unversioned::transport::NextTimeout,
     ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
         let port = uri.port_u16().unwrap_or(443);
-        let out = ureq::unversioned::resolver::ResolvedSocketAddrs::from_fn(|_| {
-            std::net::SocketAddr::new(self.ip, port)
-        });
-        Ok(out)
+        let mut list = <ureq::unversioned::resolver::DefaultResolver as ureq::unversioned::resolver::Resolver>::empty(
+            &Default::default(),
+        );
+        for ip in self.ips.iter().take(16) {
+            list.push(std::net::SocketAddr::new(*ip, port));
+        }
+        Ok(list)
     }
 }
 
@@ -117,17 +120,27 @@ impl HttpTransport {
         token: impl Into<String>,
         resolved_ip: Option<std::net::IpAddr>,
     ) -> Self {
+        Self::with_api_root_and_ips(api_root, token, resolved_ip.into_iter().collect())
+    }
+
+    /// Вариант со списком заранее разрешённых IPv4 от ОС: перебираем все адреса Telegram по очереди.
+    pub fn with_api_root_and_ips(
+        api_root: impl Into<String>,
+        token: impl Into<String>,
+        resolved_ips: Vec<std::net::IpAddr>,
+    ) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(40)))
             .ip_family(ureq::config::IpFamily::Ipv4Only)
             .build();
-        let agent = match resolved_ip {
-            Some(ip) => ureq::Agent::with_parts(
+        let agent = if resolved_ips.is_empty() {
+            config.into()
+        } else {
+            ureq::Agent::with_parts(
                 config,
                 ureq::unversioned::transport::DefaultConnector::default(),
-                PinnedResolver { ip },
-            ),
-            None => config.into(),
+                PinnedResolver { ips: resolved_ips },
+            )
         };
         Self {
             agent,

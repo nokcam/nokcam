@@ -14,11 +14,11 @@ use crate::runtime::{AlertStatus, CoreRuntime, GuardMode, PinAttempt};
 use crate::telegram::{BotConfig, BotEngine, HttpTransport, Transport};
 
 /// IPv4-адрес api.telegram.org, полученный через штатный резолвер Android (обновляется при смене сети).
-static TELEGRAM_IP: std::sync::RwLock<Option<std::net::IpAddr>> = std::sync::RwLock::new(None);
+static TELEGRAM_IPS: std::sync::RwLock<Vec<std::net::IpAddr>> = std::sync::RwLock::new(Vec::new());
 
 fn make_telegram_transport(token: String) -> HttpTransport {
-    let ip = TELEGRAM_IP.read().ok().and_then(|guard| *guard);
-    HttpTransport::with_api_root_and_ip("https://api.telegram.org", token, ip)
+    let ips = TELEGRAM_IPS.read().map(|g| g.clone()).unwrap_or_default();
+    HttpTransport::with_api_root_and_ips("https://api.telegram.org", token, ips)
 }
 
 #[unsafe(no_mangle)]
@@ -29,9 +29,14 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_setTelegramResolvedIp(
 ) {
     let Ok(raw) = env.get_string(&ip) else { return };
     let raw: String = raw.into();
-    if let Ok(parsed) = raw.parse::<std::net::Ipv4Addr>() {
-        if let Ok(mut slot) = TELEGRAM_IP.write() {
-            *slot = Some(std::net::IpAddr::V4(parsed));
+    let ips: Vec<std::net::IpAddr> = raw
+        .split(',')
+        .filter_map(|part| part.trim().parse::<std::net::Ipv4Addr>().ok())
+        .map(std::net::IpAddr::V4)
+        .collect();
+    if !ips.is_empty() {
+        if let Ok(mut slot) = TELEGRAM_IPS.write() {
+            *slot = ips;
         }
     }
 }
