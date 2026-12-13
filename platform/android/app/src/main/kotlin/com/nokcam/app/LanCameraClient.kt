@@ -91,7 +91,9 @@ object LanCameraClient {
     /** Вызов на подключённой камере с головного устройства: LAN напрямую или через P2P-туннель. */
     fun callCamera(device: JSONObject, path: String, body: JSONObject, secret: String): JSONObject {
         val id = device.optString("id")
-        val ip = device.optString("address", "").takeIf { it.isNotBlank() }
+        val ip = device.optString("address", "").takeIf {
+            it.isNotBlank() && it != "127.0.0.1" && it != "localhost" && it != LanHubServer.localIp
+        }
         if (ip != null) {
             val res = postJson("http://$ip:${LanHubServer.PORT}$path", body, secret, timeoutMs = if (path == "/remote/webrtc") 20_000 else 2_000)
             if (res.optBoolean("ok")) return res

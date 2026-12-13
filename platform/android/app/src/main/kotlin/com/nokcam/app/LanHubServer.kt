@@ -69,6 +69,12 @@ object LanHubServer {
         return false
     }
 
+    private fun isAuthorized(ctx: Context, token: String): Boolean {
+        if (token.isEmpty()) return false
+        if (sharedSecret.isNotEmpty() && token == sharedSecret) return true
+        return SecretStore(ctx).getSecret("hub_shared_secret")?.let { it.isNotEmpty() && token == it } == true
+    }
+
     fun start(context: Context) {
         if (serverSocket != null) return
         val app = context.applicationContext
@@ -174,7 +180,7 @@ object LanHubServer {
                         }
                     }
                     method == "POST" && path == "/event" -> {
-                        if (sharedSecret.isEmpty() || token != sharedSecret) {
+                        if (!isAuthorized(ctx, token)) {
                             respond(s.getOutputStream(), 401, JSONObject().put("ok", false).put("error", "unauthorized"))
                             return
                         }
@@ -206,7 +212,7 @@ object LanHubServer {
                         )
                     }
                     method == "POST" && path.startsWith("/remote/") -> {
-                        if (sharedSecret.isEmpty() || token != sharedSecret) {
+                        if (!isAuthorized(ctx, token)) {
                             respond(s.getOutputStream(), 401, JSONObject().put("ok", false).put("error", "unauthorized"))
                             return
                         }
