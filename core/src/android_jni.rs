@@ -1863,6 +1863,9 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_addBackupTarget(
     if target.id.trim().is_empty() {
         target.id = format!("bt-{:x}", now_ms() as u64);
     }
+    if target.encrypt && target.encryption_key.is_none() {
+        target.encryption_key = Some(crate::vault::key_to_hex(&crate::vault::generate_key()));
+    }
     if test_first != 0 {
         if let Err(err) = crate::backup::test_target(&target, now_ms()) {
             return to_jstring(
@@ -1881,6 +1884,78 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_addBackupTarget(
         Err(err) => to_jstring(
             env,
             serde_json::json!({"ok": false, "error": err}).to_string(),
+        ),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_getBackupRecoveryPhrase(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_id: JString,
+) -> jstring {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(id) = env.get_string(&target_id) else {
+        return std::ptr::null_mut();
+    };
+    let id: String = id.into();
+    let state = crate::backup::BackupStore::new(&root).load();
+    let Some(target) = state.targets.iter().find(|t| t.id == id) else {
+        return std::ptr::null_mut();
+    };
+    let Some(hex) = target.encryption_key.as_deref() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(key) = crate::vault::key_from_hex(hex) else {
+        return std::ptr::null_mut();
+    };
+    to_jstring(env, crate::vault::key_to_mnemonic(&key))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_restoreBackupKey(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_id: JString,
+    words: JString,
+) -> jstring {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Ядро не инициализировано"}"#.to_string(),
+        );
+    };
+    let (Ok(id), Ok(w)) = (env.get_string(&target_id), env.get_string(&words)) else {
+        return to_jstring(env, r#"{"ok":false,"error":"Пустой ввод"}"#.to_string());
+    };
+    let id: String = id.into();
+    let w: String = w.into();
+    let key = match crate::vault::mnemonic_to_key(&w) {
+        Ok(k) => k,
+        Err(e) => {
+            return to_jstring(
+                env,
+                serde_json::json!({"ok": false, "error": e}).to_string(),
+            );
+        }
+    };
+    let store = crate::backup::BackupStore::new(&root);
+    let mut state = store.load();
+    let Some(target) = state.targets.iter_mut().find(|t| t.id == id) else {
+        return to_jstring(
+            env,
+            r#"{"ok":false,"error":"Хранилище не найдено"}"#.to_string(),
+        );
+    };
+    target.encryption_key = Some(crate::vault::key_to_hex(&key));
+    target.encrypt = true;
+    match store.save(&state) {
+        Ok(()) => to_jstring(env, r#"{"ok":true}"#.to_string()),
+        Err(e) => to_jstring(
+            env,
+            serde_json::json!({"ok": false, "error": e}).to_string(),
         ),
     }
 }

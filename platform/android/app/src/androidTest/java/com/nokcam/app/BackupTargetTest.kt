@@ -37,28 +37,32 @@ class BackupTargetTest {
                 Thread {
                     try {
                         sock.use { s ->
-                            val r = BufferedReader(InputStreamReader(s.getInputStream()))
-                            val first = r.readLine() ?: return@Thread
+                            val input = java.io.BufferedInputStream(s.getInputStream())
+                            fun readLine(): String? {
+                                val buf = java.io.ByteArrayOutputStream()
+                                while (true) {
+                                    val b = input.read()
+                                    if (b < 0) return if (buf.size() == 0) null else buf.toString()
+                                    if (b == '\n'.code) return buf.toString()
+                                    if (b != '\r'.code) buf.write(b)
+                                }
+                            }
+                            val first = readLine() ?: return@Thread
                             val (method, path) = first.split(" ").let { it[0] to it[1] }
                             var auth = ""
                             var len = 0
                             while (true) {
-                                val line = r.readLine() ?: break
+                                val line = readLine() ?: break
                                 if (line.isEmpty()) break
                                 if (line.startsWith("Authorization:", true)) auth = line.substringAfter(":").trim()
                                 if (line.startsWith("Content-Length:", true)) len = line.substringAfter(":").trim().toIntOrNull() ?: 0
                             }
                             val body = ByteArray(len)
-                            if (len > 0) {
-                                // Читаем из того же BufferedReader: он уже мог буферизовать тело.
-                                val chars = CharArray(len)
-                                var readTotal = 0
-                                while (readTotal < len) {
-                                    val n = r.read(chars, readTotal, len - readTotal)
-                                    if (n < 0) break
-                                    readTotal += n
-                                }
-                                for (i in 0 until readTotal) body[i] = chars[i].code.toByte()
+                            var off = 0
+                            while (off < len) {
+                                val n = input.read(body, off, len - off)
+                                if (n < 0) break
+                                off += n
                             }
                             val status = if (auth != expectedAuth) "401 Unauthorized" else when (method) {
                                 "MKCOL" -> "201 Created"
@@ -92,11 +96,15 @@ class BackupTargetTest {
                     .put("password", "pw123")
                     .put("root_path", "/nokcam")))
             .put("retention_days", 30)
+            .put("encrypt", true)
             .toString()
 
         val added = JSONObject(NativeBridge.addBackupTarget(targetJson, true))
         assertTrue("Пробная запись/чтение не удалась: $added", added.optBoolean("ok"))
         assertTrue(remote.keys.none { it.contains(".nokcam_probe_") })
+        val targetId = JSONObject(NativeBridge.listBackupTargets())
+            .optJSONArray("targets")?.optJSONObject(0)?.optString("id").orEmpty()
+        assertEquals(24, NativeBridge.getBackupRecoveryPhrase(targetId).orEmpty().split(" ").size)
 
         NativeBridge.armNow()
         val clip = java.io.File(root, "videos/клип_эмулятор.mp4")
@@ -108,7 +116,8 @@ class BackupTargetTest {
         val report = JSONObject(NativeBridge.processBackupQueue(true, 5))
         assertEquals(1, report.optInt("uploaded"))
         assertEquals(0, JSONObject(NativeBridge.listBackupTargets()).optLong("pending_bytes"))
-        assertTrue(remote["/nokcam/videos/клип_эмулятор.mp4"]?.contentEquals(byteArrayOf(10, 20, 30, 40, 50)) == true)
+        val stored = remote["/nokcam/videos/клип_эмулятор.mp4.nke"]
+        assertTrue(stored != null && stored.take(8).toByteArray().contentEquals("NKENC01\n".toByteArray()))
         server.close()
     }
 }

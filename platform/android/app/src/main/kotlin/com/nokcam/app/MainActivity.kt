@@ -828,6 +828,13 @@ class MainActivity : FragmentActivity() {
         fun removeBackupTarget(id: String): Boolean = NativeBridge.removeBackupTarget(id)
 
         @JavascriptInterface
+        fun getBackupRecoveryPhrase(id: String): String = NativeBridge.getBackupRecoveryPhrase(id) ?: ""
+
+        @JavascriptInterface
+        fun restoreBackupKey(id: String, words: String): String =
+            NativeBridge.restoreBackupKey(id, words)
+
+        @JavascriptInterface
         fun processBackupNow(): String = NativeBridge.processBackupQueue(true, 5)
 
         @JavascriptInterface

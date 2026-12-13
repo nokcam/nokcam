@@ -49,7 +49,8 @@
           : (t.queue_count > 0
             ? (lang === "ru" ? "Очередь: " : "Queue: ") + t.queue_count + " (" + Math.round(t.queue_bytes / 1048576) + " " + (lang === "ru" ? "МБ" : "MB") + ")"
             : (lang === "ru" ? "Копий: " : "Copies: ") + t.copies_count + (t.last_success_ms ? " · " + fmtTime(t.last_success_ms) : ""));
-        return '<div class="row"><span class="label">' + esc(t.name) + '<span class="sub">' + kindName + " · " + sub + '</span></span>' +
+        return '<div class="row"><span class="label">' + esc(t.name) + '<span class="sub">' + kindName + (t.encrypted ? " · 🔒" : "") + " · " + sub + '</span></span>' +
+          (t.encrypted ? '<button class="btn sm secondary" onclick="NokcamUI.showRecoveryPhrase(\'' + esc(t.id) + '\')">' + (lang === "ru" ? "24 слова" : "24 words") + '</button>' : "") +
           '<button class="btn sm ghost" onclick="NokcamUI.removeBackupTarget(\'' + esc(t.id) + '\')">' + (lang === "ru" ? "Убрать" : "Remove") + "</button></div>";
       }).join("");
       return rows + '<button class="btn secondary" style="margin-top:8px" onclick="NokcamUI.openBackupSheet()">' +
@@ -541,6 +542,7 @@
       fields += '<label class="field-label">' + (lang === "ru" ? "Название (для себя)" : "Display name") + '</label><input id="bkName" type="text" placeholder="' + (lang === "ru" ? "Домашнее хранилище" : "Home storage") + '">' +
         '<label class="field-label">' + (lang === "ru" ? "Хранить копии, дней (0 — без срока)" : "Keep copies, days (0 — forever)") + '</label><input id="bkDays" type="number" value="0" min="0" max="3650">' +
         '<div class="row"><span class="label">' + (lang === "ru" ? "Только по Wi-Fi" : "Wi-Fi only") + '</span>' + toggleHtml(!!state.backupWifiOnly, 'NokcamUI.toggleBackupWifi()') + '</div>' +
+        '<div class="row"><span class="label">' + (lang === "ru" ? "Шифровать копии" : "Encrypt copies") + '<span class="sub">' + (lang === "ru" ? "Облако не увидит записи. Сохраните 24 слова восстановления — без них записи не откроет никто." : "Cloud cannot read copies. Keep the 24-word recovery phrase safe.") + '</span></span>' + toggleHtml(!!state.backupEncrypt, 'NokcamUI.toggleBackupEncrypt()') + '</div>' +
         '<div id="bkTestOut" class="muted" style="margin:8px 0"></div>' +
         '<button class="btn" onclick="NokcamUI.saveBackupTarget(\'' + kind + '\')">' + (lang === "ru" ? "Проверить и подключить" : "Test & connect") + "</button>" +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + "</button>";
@@ -548,6 +550,15 @@
         '<div class="chips">' + tabs + "</div>" + fields);
     },
     toggleBackupWifi: function () { state.backupWifiOnly = !state.backupWifiOnly; },
+    toggleBackupEncrypt: function () { state.backupEncrypt = !state.backupEncrypt; },
+    showRecoveryPhrase: function (id) {
+      var lang = state.lang;
+      var words = bridge && bridge.getBackupRecoveryPhrase ? bridge.getBackupRecoveryPhrase(id) : "";
+      NK.openSheet('<h2>' + (lang === "ru" ? "Ключ восстановления (24 слова)" : "Recovery phrase (24 words)") + '</h2>' +
+        '<p class="muted">' + (lang === "ru" ? "Запишите на бумаге и храните отдельно от телефона. Эти слова открывают зашифрованные копии, даже если устройство утеряно." : "Write these words down on paper. They unlock your encrypted copies if the device is lost.") + '</p>' +
+        '<div class="pair-code" style="font-size:15px;line-height:1.6;word-break:break-word">' + esc(words) + '</div>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + "</button>");
+    },
     saveBackupTarget: function (kind) {
       var lang = state.lang;
       function val(id) { var el = document.getElementById(id); return el ? el.value.trim() : ""; }
@@ -569,7 +580,8 @@
         copy_videos: true,
         copy_snapshots: true,
         wifi_only: !!state.backupWifiOnly,
-        enabled: true
+        enabled: true,
+        encrypt: !!state.backupEncrypt
       };
       var out = document.getElementById("bkTestOut");
       if (out) out.textContent = lang === "ru" ? "Проверяем запись и чтение…" : "Testing write & read…";
