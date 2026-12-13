@@ -46,13 +46,15 @@ object GuardEngine {
         val now = System.currentTimeMillis()
         if (cachedTgIp != null && now - cachedTgIpAt < 5 * 60_000L) return
         try {
-            val addr = java.net.InetAddress.getAllByName("api.telegram.org")
-                .firstOrNull { it is java.net.Inet4Address } ?: java.net.InetAddress.getByName("api.telegram.org")
-            val host = addr.hostAddress
-            if (host != null) {
-                cachedTgIp = host
+            val ips = java.net.InetAddress.getAllByName("api.telegram.org")
+                .filterIsInstance<java.net.Inet4Address>()
+                .mapNotNull { it.hostAddress }
+            if (ips.isNotEmpty()) {
+                val joined = ips.joinToString(",")
+                cachedTgIp = joined
                 cachedTgIpAt = now
-                NativeBridge.setTelegramResolvedIp(host)
+                Log.i("nokcam", "IPv4-адреса Telegram от Android: $joined")
+                NativeBridge.setTelegramResolvedIp(joined)
             }
         } catch (e: java.io.IOException) {
             Log.w("nokcam", "Android DNS для api.telegram.org не сработал: ${e.message}")
