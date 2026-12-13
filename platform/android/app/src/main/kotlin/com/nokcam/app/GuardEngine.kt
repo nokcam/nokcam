@@ -120,6 +120,33 @@ object GuardEngine {
 
     fun ensureTelegramIpPublic() = ensureTelegramIp()
 
+    @Volatile var lastClockCheckAt = 0L
+        private set
+    @Volatile var clockSkewMs = 0L
+        private set
+
+    /** Сверка часов устройства с заголовком Date сервера (ТЗ, п. 3.3 и 5.10 TIME-01). */
+    private fun checkClockSkew(ctx: Context) {
+        try {
+            val conn = java.net.URL("https://api.telegram.org").openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "HEAD"
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 5_000
+            val before = System.currentTimeMillis()
+            conn.responseCode
+            val serverDate = conn.getHeaderField("Date") ?: return
+            conn.disconnect()
+            val fmt = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", java.util.Locale.US)
+            val serverMs = fmt.parse(serverDate)?.time ?: return
+            clockSkewMs = serverMs - (before + System.currentTimeMillis()) / 2
+            if (kotlin.math.abs(clockSkewMs) > 60_000L) {
+                Log.w("nokcam", "TIME-01: часы устройства расходятся с сетью на ${clockSkewMs / 1000} с")
+            }
+        } catch (e: Exception) {
+            Log.w("nokcam", "TIME: не удалось сверить часы: ${e.message}")
+        }
+    }
+
     /** Резолвим api.telegram.org штатным API Android: системный getaddrinfo из Rust сбоит после переподключения Wi-Fi. */
     private fun ensureTelegramIp() {
         val now = System.currentTimeMillis()
@@ -406,6 +433,31 @@ object GuardEngine {
             val needHearing = guardMode == "armed" && micGranted && settings?.optBoolean("night_hearing", false) == true
             if (needHearing) soundMonitor.start() else soundMonitor.stop()
             if (guardMode == "armed") motionMonitor?.start() else motionMonitor?.stop()
+            // Сторож зависшей камеры (ТЗ, п. 5.10 CAM-01): нет кадров > 12 с при активной охране.
+            if (guardMode == "armed" && cameraRunning) {
+                val lastFrame = cameraController?.lastAnalysisAtMs ?: 0L
+                if (lastFrame > 0L && System.currentTimeMillis() - lastFrame > 12_000L) {
+                    val cams = cameraController?.listCameras().orEmpty()
+                    if (cams.size > 1) {
+                        Log.w("nokcam", "CAM-01: камера не отвечает 12 с — переключаемся на вторую")
+                        val cur = cameraController?.selectedCameraId
+                        val next = cams.firstOrNull { it.id != cur } ?: cams.first()
+                        cameraController?.lastAnalysisAtMs = System.currentTimeMillis()
+                        switchCamera(next.id)
+                        val tk = SecretStore(ctx).getToken()
+                        val owner = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+                        if (tk != null && owner != 0L) {
+                            ioExecutor.execute {
+                                NativeBridge.sendTelegramMessage(tk, owner, "📷 Основная камера не отвечала — автоматически переключились на «${next.id}».")
+                            }
+                        }
+                    }
+                }
+            }
+            if (System.currentTimeMillis() - lastClockCheckAt > 10 * 60_000L) {
+                lastClockCheckAt = System.currentTimeMillis()
+                ioExecutor.execute { checkClockSkew(ctx) }
+            }
             // Поддерживаем P2P-канал без VPS: «мозг» принимает камеры из других сетей,
             // а сопряжённая камера держит туннель к своему «мозгу» (ТЗ, 5.5).
             if (guardMode == "armed" && !P2pTransport.status().optBoolean("running")) {
