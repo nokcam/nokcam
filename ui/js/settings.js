@@ -279,6 +279,10 @@
   var painting = false;
   var paintVal = "1";
 
+  window.onWebRtcFallback = function () {
+    if (window.NokcamUI && state.lastLiveCamId) NokcamUI.openRemoteMjpeg(state.lastLiveCamId);
+  };
+
   window.NokcamUI = {
     openPairSheet: function () { state.pairTab = "host"; NK.openPairSheet(); },
     setPairTab: function (tab) { state.pairTab = tab; NK.openPairSheet(); },
@@ -387,10 +391,22 @@
     },
     remoteCamLive: function (id) {
       var lang = state.lang;
+      state.lastLiveCamId = id;
+      if (bridge && bridge.startWebRtcLive) {
+        var wr = JSON.parse(bridge.startWebRtcLive(id));
+        if (wr.ok) {
+          NK.toast(lang === "ru" ? "WebRTC H.264 · для закрытия нажмите ✕" : "WebRTC H.264 · tap ✕ to close");
+          return;
+        }
+      }
+      NokcamUI.openRemoteMjpeg(id);
+    },
+    openRemoteMjpeg: function (id) {
+      var lang = state.lang;
       var res = JSON.parse(bridge.hubCameraRequest("live", id, false, 0));
       if (!res.ok) { NK.toast(res.error || "Error"); return; }
-      NK.openSheet('<h2>' + (lang === "ru" ? "Камера · прямой эфир" : "Camera · live") + '</h2>' +
-        '<iframe src="' + esc(res.proxy_url) + '" style="display:block;width:100%;aspect-ratio:16/9;border:0;border-radius:12px;background:#0b1220" title="live"></iframe>' +
+      NK.openSheet('<h2>' + (lang === "ru" ? "Камера · прямой эфир (MJPEG)" : "Camera · live (MJPEG)") + '</h2>' +
+        '<iframe src="' + esc(res.proxy_url) + '" style="display:block;width:100%;height:220px;border:0;border-radius:12px;background:#0b1220" title="live"></iframe>' +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + '</button>');
     },
     remoteCamSnapshot: function (id) {

@@ -77,23 +77,25 @@ object GuardEngine {
     }
 
     private fun updateSmoothLoop() {
-        val shouldRun = (homePreviewActive || liveSessionActive) && hasCameraPermission()
+        val shouldRun = (homePreviewActive || liveSessionActive || WebRtcSession.isOutgoingActive()) && hasCameraPermission()
         if (!shouldRun || smoothLoopRunning) return
         smoothLoopRunning = true
         previewExecutor.execute {
             try {
-                while (homePreviewActive || liveSessionActive) {
+                while (homePreviewActive || liveSessionActive || WebRtcSession.isOutgoingActive()) {
                     val start = System.currentTimeMillis()
+                    val webrtc = WebRtcSession.isOutgoingActive()
                     try {
                         val task = java.util.concurrent.FutureTask<android.graphics.Bitmap?> { previewView?.bitmap }
                         mainHandler.post(task)
                         val bmp = task.get(500, java.util.concurrent.TimeUnit.MILLISECONDS)
                         if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-                            val maxW = if (lowPowerTier) 320 else 640
+                            val maxW = if (webrtc) 960 else if (lowPowerTier) 320 else 640
                             val scaled = if (bmp.width > maxW) {
                                 val h = (bmp.height * maxW.toFloat() / bmp.width).toInt()
                                 android.graphics.Bitmap.createScaledBitmap(bmp, maxW, h, true)
                             } else bmp
+                            if (webrtc) WebRtcSession.pushFrame(scaled)
                             val out = java.io.ByteArrayOutputStream()
                             scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, if (lowPowerTier) 62 else 74, out)
                             latestLiveJpeg = out.toByteArray()
@@ -105,7 +107,7 @@ object GuardEngine {
                     } catch (e: Exception) {
                         Log.w("nokcam", "Не удалось снять кадр превью", e)
                     }
-                    val budget = if (lowPowerTier) 160L else 50L
+                    val budget = if (webrtc) 33L else if (lowPowerTier) 160L else 50L
                     val elapsed = System.currentTimeMillis() - start
                     if (elapsed < budget) Thread.sleep(budget - elapsed)
                 }
