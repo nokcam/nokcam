@@ -9,6 +9,8 @@ import android.util.Log
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        GuardWatchdog.ensureWakeOnChargeJob(context)
+        GuardWatchdog.schedule(context)
         if (!context.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
                 .getBoolean("guard_armed", false)
         ) {

@@ -401,6 +401,7 @@ object GuardEngine {
             // Автовозобновление камеры после перезагрузки или перезапуска процесса без открытия окна.
             cameraController?.setRingBufferEnabled(guardMode != "off")
             val pwr = readPowerStatus()
+            updateLowBatterySleep(ctx, pwr, guardMode)
             val pwrText = when {
                 pwr.insufficient -> "⚠️ Кабель не справляется: ${pwr.levelPct} %"
                 pwr.plugged -> "На зарядке · ${pwr.levelPct} %"
@@ -740,6 +741,69 @@ object GuardEngine {
 
     /** Состояние питания: если на кабеле (например, USB ноутбука) заряд падает — кабель не справляется. */
     data class PowerStatus(val levelPct: Int, val plugged: Boolean, val insufficient: Boolean, val tempC: Float)
+
+    @Volatile private var lowBatterySleep = false
+    fun isLowBatterySleep(): Boolean = lowBatterySleep
+
+    /** Порог 22% из диапазона 20–25%: гасим камеру и запись, сохраняя заряд до возврата питания. */
+    private fun updateLowBatterySleep(ctx: Context, pwr: PowerStatus, guardMode: String) {
+        val prefs = ctx.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
+        if (!pwr.plugged && pwr.levelPct in 1..22 && !lowBatterySleep) {
+            lowBatterySleep = true
+            prefs.edit()
+                .putBoolean("low_battery_sleep", true)
+                .putLong("outage_started_ms", System.currentTimeMillis())
+                .apply()
+            stopCamera()
+            GuardService.start(ctx) // пересоздать уведомление и отпустить WakeLock
+            val token = SecretStore(ctx).getToken()
+            val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+            if (token != null && ownerId != 0L) {
+                ioExecutor.execute {
+                    NativeBridge.sendTelegramMessage(
+                        token,
+                        ownerId,
+                        "🔋 Заряд ${pwr.levelPct} % — камера перешла в глубокий сон для экономии. Проснётся сама при подключении питания.",
+                    )
+                }
+            }
+        } else if (lowBatterySleep && (pwr.plugged || pwr.levelPct > 25)) {
+            onPowerRestored(ctx)
+        }
+    }
+
+    /** Выход из сна по разряду: возвращаем охрану и сообщаем владельцу, что свет вернулся. */
+    fun onPowerRestored(ctx: Context) {
+        val prefs = ctx.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
+        val wasSleeping = lowBatterySleep || prefs.getBoolean("low_battery_sleep", false)
+        lowBatterySleep = false
+        if (!wasSleeping) {
+            GuardService.start(ctx)
+            return
+        }
+        val since = prefs.getLong("outage_started_ms", 0L)
+        prefs.edit().putBoolean("low_battery_sleep", false).apply()
+        val armed = ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("guard_armed", false)
+        if (armed) startCamera()
+        val token = SecretStore(ctx).getToken()
+        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+        if (token != null && ownerId != 0L) {
+            ioExecutor.execute {
+                val mins = if (since > 0) ((System.currentTimeMillis() - since) / 60_000L).coerceAtLeast(1) else 0
+                NativeBridge.sendTelegramMessage(
+                    token,
+                    ownerId,
+                    "⚡ Питание восстановлено. Устройство спало от экономии заряда ~$mins мин, охрана и запись снова активны.",
+                )
+                if (armed) {
+                    takeManualSnapshot { snap ->
+                        val place = try { org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name") } catch (_: Exception) { "Камера" }
+                        NativeBridge.sendTelegramPhoto(token, ownerId, "📸 Обстановка после возврата света · $place", snap.absolutePath)
+                    }
+                }
+            }
+        }
+    }
 
     fun readPowerStatus(): PowerStatus {
         val ctx = appContext ?: return PowerStatus(-1, false, false, 0f)
