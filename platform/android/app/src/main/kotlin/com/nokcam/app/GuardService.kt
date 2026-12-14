@@ -17,24 +17,97 @@ class GuardService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @Volatile private var wakeLock: android.os.PowerManager.WakeLock? = null
+    @Volatile private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+    private val powerReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_POWER_CONNECTED) {
+                GuardEngine.onPowerRestored(applicationContext)
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         GuardEngine.init(applicationContext)
+        acquireLocks()
+        GuardWatchdog.ensureWakeOnChargeJob(applicationContext)
+        GuardWatchdog.schedule(applicationContext)
+        registerReceiver(powerReceiver, android.content.IntentFilter(Intent.ACTION_POWER_CONNECTED))
+    }
+
+    private fun acquireLocks() {
+        if (GuardEngine.isLowBatterySleep()) {
+            wakeLock?.let { if (it.isHeld) it.release() }
+            wifiLock?.let { if (it.isHeld) it.release() }
+            wakeLock = null
+            wifiLock = null
+            return
+        }
+        if (wakeLock == null) {
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "nokcam:guard").apply { acquire() }
+        }
+        if (wifiLock == null) {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION") android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            @Suppress("DEPRECATION")
+            wifiLock = wm.createWifiLock(mode, "nokcam:wifi").apply { acquire() }
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val armed = getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("guard_armed", false)
+        if (armed) GuardWatchdog.schedule(applicationContext)
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(powerReceiver) } catch (e: IllegalArgumentException) { android.util.Log.w("nokcam", "Ресивер питания уже снят", e) }
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wifiLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+        wifiLock = null
+        super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            GuardWatchdog.cancel(applicationContext)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
+        acquireLocks()
+        GuardWatchdog.schedule(applicationContext)
+        GuardWatchdog.ensureWakeOnChargeJob(applicationContext)
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,
-            )
+            val hasCamera = androidx.core.content.ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.CAMERA,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val type = if (hasCamera && GuardEngine.hasCameraPermission()) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // Android 14+: фоновый старт с типом camera запрещён без активного доступа к камере.
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            } else {
+                0
+            }
+            try {
+                startForeground(NOTIFICATION_ID, notification, type)
+            } catch (e: SecurityException) {
+                android.util.Log.w("nokcam", "Старт FGS с типом $type отклонён, откатываемся на connectedDevice", e)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                } else {
+                    throw e
+                }
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
