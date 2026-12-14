@@ -474,7 +474,7 @@
       var res = JSON.parse(bridge.hubCameraRequest("live", id, false, 0));
       if (!res.ok) { NK.toast(res.error || "Error"); return; }
       NK.openSheet('<h2>' + (lang === "ru" ? "Камера · прямой эфир (MJPEG)" : "Camera · live (MJPEG)") + '</h2>' +
-        '<iframe src="' + esc(res.proxy_url) + '" style="display:block;width:100%;height:220px;border:0;border-radius:12px;background:#0b1220" title="live"></iframe>' +
+        '<iframe src="' + esc(res.proxy_url) + '" style="display:block;width:100%;aspect-ratio:16/9;height:220px;border:0;border-radius:12px;background:#0b1220" title="live"></iframe>' +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + '</button>');
     },
     remoteCamVoice: function (id) {
