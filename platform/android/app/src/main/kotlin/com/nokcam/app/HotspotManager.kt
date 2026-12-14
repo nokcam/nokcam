@@ -194,7 +194,9 @@ object HotspotManager {
     fun stop(ctx: Context) {
         synchronized(lock) {
             reservation?.let {
-                try { it.close() } catch (e: Exception) { Log.w(TAG, "Ошибка закрытия точки доступа", e) }
+                try {
+                    if (Build.VERSION.SDK_INT >= 26) it.close()
+                } catch (e: Exception) { Log.w(TAG, "Ошибка закрытия точки доступа", e) }
             }
             reservation = null
             if (Build.VERSION.SDK_INT < 26 && activeSsid.isNotEmpty()) {

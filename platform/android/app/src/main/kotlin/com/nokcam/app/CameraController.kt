@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /** Прослойка камеры на CameraX: предпросмотр, кадры яркости в ядро и JPEG при движении (ТЗ, 5.3–5.6). */
+@androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
 class CameraController(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,

@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * CameraX Preview пишет кадры напрямую в входную Surface аппаратного MediaCodec — без Bitmap и CPU.
  * Поворот кадра передаётся метаданными в заголовке, чтобы не тратить GPU на поворот текстуры.
  */
+@androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
 object H264StreamSession {
     private const val TAG = "nokcam"
     private const val WIDTH = 1280
