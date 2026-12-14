@@ -112,7 +112,9 @@ object LanCameraClient {
             it.isNotBlank() && it != "127.0.0.1" && it != "localhost" && it != LanHubServer.localIp
         }
         if (ip != null) {
-            val res = postJson("http://$ip:${LanHubServer.PORT}$path", body, secret, timeoutMs = if (path == "/remote/webrtc") 20_000 else 2_000)
+            val res = LinkQualityMonitor.measure(id) {
+                postJson("http://$ip:${LanHubServer.PORT}$path", body, secret, timeoutMs = if (path == "/remote/webrtc") 20_000 else 2_000)
+            }
             if (res.optBoolean("ok")) return res
         }
         val p2p = device.optString("p2p_addr", "")
@@ -205,6 +207,8 @@ object LanCameraClient {
             }
         }
         if (ok) {
+            val rttMs = syncJson?.optLong("rtt_ms", -1L) ?: -1L
+            if (rttMs >= 0) LinkQualityMonitor.recordRtt("hub", rttMs)
             prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
             syncJson?.let { applyHubSync(app, it) }
             Thread {
@@ -228,12 +232,14 @@ object LanCameraClient {
 
     private fun pingUrl(url: String, timeoutMs: Int): JSONObject? {
         return try {
+            val start = android.os.SystemClock.elapsedRealtime()
             val conn = URL(url).openConnection() as HttpURLConnection
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             val ok = conn.responseCode == 200
             val json = if (ok) {
                 JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+                    .put("rtt_ms", android.os.SystemClock.elapsedRealtime() - start)
             } else {
                 null
             }
