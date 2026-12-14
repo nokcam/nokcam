@@ -31,14 +31,14 @@ object LanCameraClient {
             val started = P2pTransport.ensureClient(ctx, raw)
             if (started.optBoolean("ok")) started.optInt("port", 0) else 0
         } ?: 0
-        val ownKey = P2pTransport.status().optString("endpoint_id", "").ifEmpty {
+        val ownKey = P2pTransport.clientStatus().optString("endpoint_id", "").ifEmpty {
             "local-${android.os.Build.MODEL}"
         }
         val body = JSONObject()
             .put("code", code)
             .put("name", deviceName)
             .put("public_key", ownKey)
-            .put("p2p_addr", P2pTransport.peerAddrJson() ?: "")
+            .put("p2p_addr", P2pTransport.clientPeerAddrJson() ?: "")
             .put("profile", DeviceCapabilities.collect(ctx).put("role", role).put("zone", zone).toString())
 
         var res = if (hubIp.isNotBlank()) {

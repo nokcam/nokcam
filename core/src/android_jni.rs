@@ -988,22 +988,35 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pClient(
     }
 }
 
+fn p2p_addr_of(cell: &Mutex<Option<crate::p2p::P2pNode>>) -> Option<String> {
+    cell.lock().ok().and_then(|guard| {
+        guard.as_ref().map(|node| match node.endpoint_addr_json() {
+            Ok(addr) => addr,
+            Err(e) => format!("{{\"error\":\"{e}\"}}"),
+        })
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pAddr(
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
     for cell in [p2p_hub_cell(), p2p_client_cell()] {
-        if let Ok(guard) = cell.lock() {
-            if let Some(node) = guard.as_ref() {
-                return match node.endpoint_addr_json() {
-                    Ok(addr) => to_jstring(env, addr),
-                    Err(e) => to_jstring(env, format!("{{\"error\":\"{e}\"}}")),
-                };
-            }
+        if let Some(addr) = p2p_addr_of(cell) {
+            return to_jstring(env, addr);
         }
     }
     to_jstring(env, String::new())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pClientAddr(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    // При сопряжении важен ключ именно клиентского узла, а не запущенного рядом хаба.
+    to_jstring(env, p2p_addr_of(p2p_client_cell()).unwrap_or_default())
 }
 
 fn peer_tunnels_cell()
@@ -1092,30 +1105,43 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopPeerTunnel(
     }
 }
 
+fn p2p_status_json(cell: &Mutex<Option<crate::p2p::P2pNode>>) -> String {
+    if let Ok(guard) = cell.lock() {
+        if let Some(node) = guard.as_ref() {
+            let mut status = node.status();
+            if status.mode == "hub" {
+                status.local_port = 0;
+            }
+            return serde_json::to_string(&status)
+                .unwrap_or_else(|_| r#"{"running":false}"#.into());
+        }
+    }
+    r#"{"running":false,"mode":"stopped","endpoint_id":"","local_port":0}"#.to_string()
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pStatus(
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
     for cell in [p2p_hub_cell(), p2p_client_cell()] {
-        if let Ok(guard) = cell.lock() {
-            if let Some(node) = guard.as_ref() {
-                let mut status = node.status();
-                if status.mode == "hub" {
-                    status.local_port = 0;
-                }
-                return to_jstring(
-                    env,
-                    serde_json::to_string(&status)
-                        .unwrap_or_else(|_| r#"{"running":false}"#.into()),
-                );
-            }
+        let json = p2p_status_json(cell);
+        if !json.contains(r#""running":false"#) {
+            return to_jstring(env, json);
         }
     }
     to_jstring(
         env,
         r#"{"running":false,"mode":"stopped","endpoint_id":"","local_port":0}"#.to_string(),
     )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pClientStatus(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    to_jstring(env, p2p_status_json(p2p_client_cell()))
 }
 
 #[unsafe(no_mangle)]

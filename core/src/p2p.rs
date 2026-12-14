@@ -78,13 +78,16 @@ async fn pipe_quic_tcp(
     tcp: TcpStream,
 ) -> std::io::Result<()> {
     fn benign(e: &std::io::Error) -> bool {
-        // HTTP-клиент закрывает локальный сокет сразу после ответа — это штатное завершение.
+        // HTTP-клиент закрывает локальный сокет сразу после ответа, а iroh сообщает
+        // о закрытии QUIC-соединения как ConnectionAborted или "connection lost".
         matches!(
             e.kind(),
             std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::NotConnected
                 | std::io::ErrorKind::BrokenPipe
                 | std::io::ErrorKind::UnexpectedEof
-        )
+        ) || (e.kind() == std::io::ErrorKind::Other && e.to_string().contains("connection lost"))
     }
 
     let (mut tr, mut tw) = tcp.into_split();
@@ -284,11 +287,16 @@ async fn run_hub_loop(
         let err_slot = Arc::clone(&last_error);
         tokio::spawn(async move {
             let conn = match incoming.await {
-                Ok(c) => c,
-                Err(e) => {
+                Ok(c) => {
+                    // Успешное подключение сбрасывает прошлую ошибку оборванного рукопожатия.
                     if let Ok(mut slot) = err_slot.lock() {
-                        *slot = Some(format!("Ошибка P2P-рукопожатия: {e}"));
+                        *slot = None;
                     }
+                    c
+                }
+                Err(_) => {
+                    // Обрыв входящего рукопожатия (например, отменённый пробник прямого пути
+                    // при переключении на релей) — штатное событие чужого соединения, а не сбой узла.
                     return;
                 }
             };

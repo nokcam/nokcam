@@ -166,6 +166,12 @@ object NativeBridge {
     external fun getP2pAddr(): String
 
     @JvmStatic
+    external fun getP2pClientAddr(): String
+
+    @JvmStatic
+    external fun getP2pClientStatus(): String
+
+    @JvmStatic
     external fun startPeerTunnel(deviceId: String, peerAddrJson: String): String
 
     @JvmStatic
