@@ -325,6 +325,19 @@ body.standby-active main { padding: 0; max-width: none; }
 .cam-tile-empty { aspect-ratio: 4 / 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--on-surface-variant); font-size: 12px; background: var(--surface-container); }
 .cam-tile-meta { display: flex; flex-direction: column; gap: 3px; padding: 9px 11px; font-size: 13px; }
 .cam-tile-meta b { font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zone-label { margin: 12px 2px 7px; font-size: 13px; font-weight: 600; color: var(--on-surface-variant); letter-spacing: 0.01em; }
+.cam-cover { position: relative; width: 100%; height: 120px; overflow: hidden; background: #0b0f12; }
+.cam-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cam-cover-time {
+  position: absolute; right: 7px; bottom: 7px; padding: 3px 7px; border-radius: 8px;
+  background: rgba(11, 15, 18, 0.68); color: #fff; font-size: 11px; font-variant-numeric: tabular-nums;
+}
+.cam-tile.expanded .cam-cover { height: 220px; }
+@supports (aspect-ratio: 4 / 3) {
+  .cam-cover { aspect-ratio: 4 / 3; height: auto; }
+  .cam-tile.expanded .cam-cover { aspect-ratio: 16 / 9; height: auto; }
+}
+.standby-conn.err i { background: var(--danger, #d9534f); box-shadow: none; }
 .standby-conn.local { color: var(--on-surface-variant); }
 .standby-conn.local i { background: var(--primary); box-shadow: none; }
 .pair-code, .countdown, .quota-bar + .row .value { font-variant-numeric: tabular-nums; }

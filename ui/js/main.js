@@ -4,30 +4,72 @@
   var NK = window.NK, state = NK.state, bridge = NK.bridge;
   var t = NK.t, esc = NK.esc, ic = NK.ic, fmtTime = NK.fmtTime, fmtElapsed = NK.fmtElapsed;
 
+  function fmtAgo(ms, lang) {
+    if (!ms) return "";
+    var diff = Math.max(0, Date.now() - ms);
+    var mins = Math.floor(diff / 60000);
+    if (mins < 1) return lang === "ru" ? "только что" : "just now";
+    if (mins < 60) return mins + " " + (lang === "ru" ? "мин назад" : "min ago");
+    var hours = Math.floor(mins / 60);
+    if (hours < 24) return hours + " " + (lang === "ru" ? "ч назад" : "h ago");
+    return Math.floor(hours / 24) + " " + (lang === "ru" ? "дн назад" : "d ago");
+  }
+
   function cameraGridHtml(core) {
     var lang = state.lang;
-    var devices = core.devices || [];
-    var tiles = [];
-    tiles.push('<div class="cam-tile' + (state.expandedCam === "local" ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'local\')">' +
-      NK.gridHtml() +
-      '<div class="cam-tile-meta"><b>' + esc(core.place_name || state.place) + '</b>' +
-      '<span class="standby-conn local"><i></i>' + (lang === "ru" ? "Это устройство" : "This device") + "</span></div></div>");
+    var devices = (core.devices || []).filter(function (d) { return d.role !== "Console"; });
+    var localZone = state.pairZone || (lang === "ru" ? "Основная" : "Main");
+    var groups = {};
+    var order = [];
+    function pushZone(z) { if (!groups[z]) { groups[z] = []; order.push(z); } }
+    if (bridge && bridge.getLocalRole && bridge.getLocalRole() !== "Console") {
+      pushZone(localZone);
+      groups[localZone].push(
+        '<div class="cam-tile' + (state.expandedCam === "local" ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'local\')">' +
+        NK.gridHtml() +
+        '<div class="cam-tile-meta"><b>' + esc(core.place_name || state.place) + '</b>' +
+        '<span class="standby-conn local"><i></i>🟢 ' + (lang === "ru" ? "Это устройство" : "This device") + "</span></div></div>"
+      );
+    }
     for (var i = 0; i < devices.length; i++) {
       var d = devices[i];
-      var thumb = bridge && bridge.getPeerThumb ? bridge.getPeerThumb(d.id) : "";
-      var expanded = state.expandedCam === d.id;
-      var camActions = expanded
-        ? '<div class="cam-tile-actions">' +
-          '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamLive(\'' + esc(d.id) + '\')">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button>' +
-          '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamSnapshot(\'' + esc(d.id) + '\')">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + '</button>' +
-          '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.remoteCamRemove(\'' + esc(d.id) + '\')">' + (lang === "ru" ? "Удалить" : "Remove") + '</button></div>'
-        : "";
-      tiles.push('<div class="cam-tile' + (expanded ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'' + esc(d.id) + '\')">' +
-        (thumb ? '<img src="' + thumb + '" alt="">' : '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Ждём снимок" : "Waiting for snapshot") + "</span></div>") +
-        '<div class="cam-tile-meta"><b>' + esc(d.name) + '</b>' +
-        '<span class="standby-conn ' + (d.online ? "ok" : "warn") + '"><i></i>' + (d.online ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span></div>" + camActions + "</div>");
+      pushZone(d.zone || (lang === "ru" ? "Основная" : "Main"));
     }
-    return '<div class="cam-grid">' + tiles.join("") + "</div>";
+    var multiZone = order.length > 1;
+    var html = "";
+    for (var z = 0; z < order.length; z++) {
+      var zoneName = order[z];
+      var zoneTiles = [];
+      if (groups[zoneName].length) zoneTiles.push(groups[zoneName][0]);
+      for (var j = 0; j < devices.length; j++) {
+        var dev = devices[j];
+        if ((dev.zone || (lang === "ru" ? "Основная" : "Main")) !== zoneName) continue;
+        var thumb = bridge && bridge.getPeerThumb ? bridge.getPeerThumb(dev.id) : "";
+        var expanded = state.expandedCam === dev.id;
+        var camActions = expanded
+          ? '<div class="cam-tile-actions">' +
+            '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamLive(\'' + esc(dev.id) + '\')">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button>' +
+            '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamSnapshot(\'' + esc(dev.id) + '\')">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + '</button>' +
+            '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.remoteCamRemove(\'' + esc(dev.id) + '\')">' + (lang === "ru" ? "Удалить" : "Remove") + '</button></div>'
+          : "";
+        var dot = dev.online ? "🟢" : "🔴";
+        var connCls = dev.online ? "ok" : "err";
+        var ago = fmtAgo(dev.last_seen_ms, lang);
+        var cover = thumb
+          ? '<div class="cam-cover"><img src="' + thumb + '" alt=""><span class="cam-cover-time">' + esc(ago) + '</span></div>'
+          : '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Ждём снимок" : "Waiting for snapshot") + "</span></div>";
+        zoneTiles.push('<div class="cam-tile' + (expanded ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'' + esc(dev.id) + '\')">' +
+          cover +
+          '<div class="cam-tile-meta"><b>' + esc(dev.name) + '</b>' +
+          '<span class="standby-conn ' + connCls + '"><i></i>' + dot + ' ' + (dev.online ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) +
+          (ago ? ' · ' + esc(ago) : "") + "</span></div>" + camActions + "</div>");
+      }
+      if (zoneTiles.length) {
+        if (multiZone) html += '<div class="zone-label">' + esc(zoneName) + '</div>';
+        html += '<div class="cam-grid">' + zoneTiles.join("") + "</div>";
+      }
+    }
+    return html;
   }
 
   function openPairSheet() {

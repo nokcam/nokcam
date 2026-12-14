@@ -1276,6 +1276,10 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_ingestPeerEvent(
     if !thumb.is_empty() {
         rt.peer_thumbs.insert(device_id.clone(), thumb);
     }
+    if kind == "cover" {
+        // Дежурная обложка плитки: обновляем время контакта и снимок, но не создаём событие в журнале.
+        return 1;
+    }
     let _ = rt.record_event(&format!("peer:{device_id}:{kind}"), 0, now, [0; 3], 0.0);
     1
 }

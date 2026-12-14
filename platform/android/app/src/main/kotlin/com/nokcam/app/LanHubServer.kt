@@ -218,6 +218,13 @@ object LanHubServer {
                             return
                         }
                         when (path) {
+                            "/remote/cover" -> {
+                                GuardEngine.startCamera()
+                                GuardEngine.takeManualSnapshot { saved ->
+                                    LanCameraClient.sendEvent(ctx, "cover", saved)
+                                }
+                                respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                            }
                             "/remote/event" -> {
                                 val json = JSONObject(body)
                                 val deviceId = json.optString("device_id")
