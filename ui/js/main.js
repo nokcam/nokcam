@@ -54,6 +54,13 @@
           : "";
         var dot = dev.online ? "🟢" : "🔴";
         var connCls = dev.online ? "ok" : "err";
+        if (dev.online && bridge && bridge.getLinkQuality) {
+          try {
+            var lq = JSON.parse(bridge.getLinkQuality(dev.id, true));
+            if (lq.level === "fair") { dot = "🟡"; connCls = "warn"; }
+            if (lq.level === "poor") { dot = "🟠"; connCls = "warn"; }
+          } catch (e) {}
+        }
         var ago = fmtAgo(dev.last_seen_ms, lang);
         var cover = thumb
           ? '<div class="cam-cover"><img src="' + thumb + '" alt=""><span class="cam-cover-time">' + esc(ago) + '</span></div>'

@@ -966,6 +966,10 @@ class MainActivity : FragmentActivity() {
         fun getRemoteHubState(): String = LanCameraClient.fetchHubState(this@MainActivity).toString()
 
         @JavascriptInterface
+        fun getLinkQuality(deviceId: String, online: Boolean): String =
+            LinkQualityMonitor.statusJson(this@MainActivity, deviceId, online).toString()
+
+        @JavascriptInterface
         fun hubCameraRequest(action: String, deviceId: String, armed: Boolean, delaySecs: Int): String {
             return try {
                 val body = org.json.JSONObject()
