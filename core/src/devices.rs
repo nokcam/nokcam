@@ -22,6 +22,9 @@ pub struct PeerDevice {
     pub name: String,
     #[serde(default)]
     pub role: DeviceRole,
+    /// Зона/группа камеры (например, «Крыльцо», «Гараж»).
+    #[serde(default)]
+    pub zone: String,
     pub address: Option<String>,
     pub public_key: String,
     #[serde(default)]
@@ -47,6 +50,7 @@ pub struct PairingRequest<'a> {
     pub p2p_addr: Option<String>,
     pub profile: Option<DeviceProfile>,
     pub role: DeviceRole,
+    pub zone: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +235,7 @@ impl DeviceRegistry {
                 req.device_name.trim().to_string()
             },
             role: req.role,
+            zone: req.zone,
             address: req.address,
             public_key: req.public_key.to_string(),
             p2p_addr: req.p2p_addr.filter(|s| !s.trim().is_empty()),
@@ -382,6 +387,7 @@ mod tests {
             p2p_addr: None,
             profile: None,
             role: DeviceRole::Camera,
+            zone: "Основная".to_string(),
         }
     }
 

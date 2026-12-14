@@ -325,12 +325,21 @@
   window.NokcamUI = {
     openPairSheet: function () { state.pairTab = "host"; NK.openPairSheet(); },
     setPairTab: function (tab) { state.pairTab = tab; NK.openPairSheet(); },
+    setPairRole: function (role) {
+      var z = document.getElementById("pairZone");
+      if (z) state.pairZone = z.value;
+      state.pairRole = role; NK.openPairSheet();
+    },
     scanQr: function () { if (bridge && bridge.startQrScan) bridge.startQrScan(); },
     submitManualPair: function () {
       var ip = document.getElementById("pairIp");
       var code = document.getElementById("pairCode");
+      var zone = document.getElementById("pairZone");
       if (!ip || !ip.value.trim() || !code || !code.value.trim()) { NK.toast(state.lang === "ru" ? "Введите адрес и код" : "Enter IP and code"); return; }
-      if (bridge && bridge.pairWithCode) window.onLanPaired(JSON.parse(bridge.pairWithCode(ip.value.trim(), code.value.trim(), state.qrP2pAddr || "")));
+      if (bridge && bridge.pairWithCode) window.onLanPaired(JSON.parse(bridge.pairWithCode(
+        ip.value.trim(), code.value.trim(), state.qrP2pAddr || "",
+        state.pairRole || "Camera", zone && zone.value.trim() ? zone.value.trim() : "Основная"
+      )));
     },
     toggleCamTile: function (id) { state.expandedCam = state.expandedCam === id ? null : id; NK.render(); },
     unlockScreen: function () {

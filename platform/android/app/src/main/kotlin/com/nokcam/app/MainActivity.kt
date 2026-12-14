@@ -298,6 +298,8 @@ class MainActivity : FragmentActivity() {
         webView.evaluateJavascript("window.onUnlockResult && window.onUnlockResult($result)", null)
     }
 
+    @Volatile private var lastConsoleState: String = ""
+
     inner class NokcamJsBridge {
         @JavascriptInterface
         fun status(): String = try {
@@ -308,7 +310,20 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
-        fun getHomeState(): String = NativeBridge.homeStateJson()
+        fun getHomeState(): String {
+            val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            if (prefs.getString("local_role", "Hub") == "Console") {
+                val remote = LanCameraClient.fetchHubState(this@MainActivity)
+                if (remote.optBoolean("initialized")) {
+                    lastConsoleState = remote.toString()
+                    return lastConsoleState
+                }
+                return lastConsoleState.ifEmpty {
+                    "{\"initialized\":true,\"guard\":\"off\",\"connection_online\":false,\"devices\":[],\"recent_events\":[],\"active_alerts\":[],\"console_error\":\"hub_unreachable\"}"
+                }
+            }
+            return NativeBridge.homeStateJson()
+        }
 
         @JavascriptInterface
         fun hasCameraPermission(): Boolean = GuardEngine.hasCameraPermission()
@@ -926,7 +941,7 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
-        fun pairWithCode(ip: String, code: String, p2pAddr: String, role: String = "Camera"): String {
+        fun pairWithCode(ip: String, code: String, p2pAddr: String, role: String = "Camera", zone: String = "Основная"): String {
             return try {
                 LanCameraClient.pair(
                     this@MainActivity,
@@ -935,6 +950,7 @@ class MainActivity : FragmentActivity() {
                     android.os.Build.MODEL,
                     p2pAddr.trim().takeIf { it.isNotEmpty() },
                     role,
+                    zone,
                 ).toString()
             } catch (e: Exception) {
                 Log.e("nokcam", "Ошибка сопряжения с хабом", e)
