@@ -260,12 +260,21 @@ object LanCameraClient {
     }
 
     private fun applyHubSync(ctx: Context, json: JSONObject) {
+        val now = System.currentTimeMillis()
+        if (json.has("epoch")) {
+            val epoch = json.optLong("epoch")
+            if (!NativeBridge.noteHubAlive(epoch, now)) {
+                Log.w(TAG, "Хаб ответил с устаревшей эпохой $epoch — синхронизация отклонена ядром")
+                return
+            }
+        }
         val editor = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
         if (json.has("epoch")) editor.putLong("epoch", json.optLong("epoch"))
         json.optJSONArray("successor_order")?.let { arr ->
             val list = (0 until arr.length()).map { arr.getString(it) }
             editor.putString("successor_order", org.json.JSONArray(list).toString())
         }
+        editor.putLong("hub_last_seen_ms", now)
         editor.apply()
     }
 

@@ -812,6 +812,59 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_getHubSyncJson(
     to_jstring(env, json.to_string())
 }
 
+/// Камера сообщила ядру, что хаб ответил на пинг/событие (с защитой от старой эпохи).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_noteHubAlive(
+    _env: JNIEnv,
+    _class: JClass,
+    epoch: jlong,
+    now_ms: jlong,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return 0;
+    };
+    if rt.devices.note_hub_alive(epoch as u64, now_ms) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Проверка цепного переключения: если хаб молчит >45 с и этот узел следующий доступный — становится хабом.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkHubFailover(
+    mut env: JNIEnv,
+    _class: JClass,
+    local_device_id: JString,
+    reachable_json: JString,
+    now_ms: jlong,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return 0;
+    };
+    let (Ok(local_id), Ok(raw_reachable)) = (
+        env.get_string(&local_device_id).map(String::from),
+        env.get_string(&reachable_json).map(String::from),
+    ) else {
+        return 0;
+    };
+    let reachable: Vec<String> = serde_json::from_str(&raw_reachable).unwrap_or_default();
+    if rt
+        .devices
+        .check_hub_failover_reachable(&local_id, &reachable, now_ms)
+    {
+        let _ = rt.persist();
+        return 1;
+    }
+    0
+}
+
 fn replace_p2p_node(
     cell: &'static Mutex<Option<crate::p2p::P2pNode>>,
     node: crate::p2p::P2pNode,

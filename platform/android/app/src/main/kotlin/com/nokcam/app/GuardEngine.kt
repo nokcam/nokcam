@@ -558,7 +558,21 @@ object GuardEngine {
             }
             // Проверка живости «мозга» раз в 10 с для цепного переключения.
             if (LanCameraClient.isPaired(ctx) && System.currentTimeMillis() % 10_000L < 2_100L) {
-                ioExecutor.execute { LanCameraClient.pingHub(ctx) }
+                ioExecutor.execute {
+                    val pingOk = LanCameraClient.pingHub(ctx)
+                    // Если хаб молчит >45 с и этот узел следующий в очереди — принимаем роль головного.
+                    val now = System.currentTimeMillis()
+                    val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                    val lastSeen = prefs.getLong("hub_last_seen_ms", 0L)
+                    if (!pingOk && lastSeen > 0L && now - lastSeen > 45_000L && !H264StreamSession.active) {
+                        val localId = prefs.getString("device_id", "").orEmpty()
+                        if (localId.isNotEmpty() && NativeBridge.checkHubFailover(localId, "[]", now)) {
+                            Log.w("nokcam", "Хаб молчит >45 с — этот узел принимает роль головного устройства")
+                            LanHubServer.start(ctx)
+                            P2pTransport.ensureHub(ctx)
+                        }
+                    }
+                }
             }
             // Дежурный снимок-обложка плитки раз в 5 минут, пока охрана активна (без записи в ленту событий).
             if (guardMode == "armed" && System.currentTimeMillis() - lastCoverRefreshMs > 5 * 60_000L) {
