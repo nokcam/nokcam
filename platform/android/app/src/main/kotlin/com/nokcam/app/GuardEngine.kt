@@ -601,6 +601,12 @@ object GuardEngine {
         arr.put(0, org.json.JSONObject().put("id", alertId).put("path", path).put("thumb", thumb))
         while (arr.length() > 20) arr.remove(arr.length() - 1)
         prefs.edit().putString("unsent_alerts", arr.toString()).apply()
+        if (!EmergencyCellular.hasInternet(ctx)) {
+            ioExecutor.execute {
+                val place = runCatching { org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name", "Камера") }.getOrDefault("Камера")
+                EmergencyCellular.sendEmergencyAlert(ctx, place, alertId)
+            }
+        }
     }
 
     private fun readUnsentAlerts(ctx: Context): MutableList<UnsentAlert> {
