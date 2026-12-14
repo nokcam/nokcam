@@ -1,0 +1,203 @@
+"""Локальный диагностический стенд nokcam: проверка связи и MJPEG-потока с телефонов на ПК.
+
+Запуск: python scripts/lab/server.py
+Открыть: http://127.0.0.1:8899/
+Доступ к камере/микрофону ПК не запрашивается — только чтение HTTP-потоков с телефонов.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import struct
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+LAB_DIR = Path(__file__).resolve().parent
+
+
+def jpeg_size(data: bytes) -> tuple[int, int] | None:
+    """Достаёт ширину и высоту из JPEG-маркеров SOF0..SOF15 (кроме DHT/DAC/RST)."""
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return None
+    pos = 2
+    while pos + 9 < len(data):
+        if data[pos] != 0xFF:
+            pos += 1
+            continue
+        marker = data[pos + 1]
+        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7 or marker == 0x01:
+            pos += 2
+            continue
+        seg_len = struct.unpack(">H", data[pos + 2 : pos + 4])[0]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            height, width = struct.unpack(">HH", data[pos + 5 : pos + 9])
+            return width, height
+        pos += 2 + seg_len
+    return None
+
+
+def probe_camera(host: str, port: int, seconds: float) -> dict:
+    """Проверяет TCP, /ping и реальную частоту кадров /preview/stream напрямую по LAN."""
+    result: dict = {"host": host, "port": port, "ok": False, "steps": []}
+
+    t0 = time.perf_counter()
+    try:
+        with socket.create_connection((host, port), timeout=3.0):
+            tcp_ms = round((time.perf_counter() - t0) * 1000, 1)
+        result["steps"].append({"step": "tcp", "ok": True, "ms": tcp_ms})
+    except OSError as exc:
+        result["steps"].append({"step": "tcp", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return result
+
+    t1 = time.perf_counter()
+    try:
+        req = urllib.request.Request(f"http://{host}:{port}/ping", headers={"Connection": "close"})
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            ping_ms = round((time.perf_counter() - t1) * 1000, 1)
+            body = json.loads(resp.read().decode("utf-8"))
+        result["steps"].append({"step": "ping", "ok": True, "ms": ping_ms, "http": resp.status, "body": body})
+    except (OSError, urllib.error.URLError, ValueError) as exc:
+        result["steps"].append({"step": "ping", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return result
+
+    frames = 0
+    intervals: list[float] = []
+    total_bytes = 0
+    resolution = None
+    stream_error = None
+    t_start = time.perf_counter()
+    last_frame_at: float | None = None
+    buffer = b""
+    marker = b"--nokcamframe\r\n"
+
+    try:
+        req = urllib.request.Request(f"http://{host}:{port}/preview/stream", headers={"Connection": "close"})
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            if resp.status != 200:
+                raise OSError(f"HTTP {resp.status}")
+            while time.perf_counter() - t_start < seconds:
+                chunk = resp.read(16 * 1024)
+                if not chunk:
+                    stream_error = "Поток закрыт телефоном раньше времени"
+                    break
+                buffer += chunk
+                while True:
+                    idx = buffer.find(marker)
+                    if idx < 0:
+                        if len(buffer) > 65536:
+                            buffer = buffer[-256:]
+                        break
+                    header_end = buffer.find(b"\r\n\r\n", idx)
+                    if header_end < 0:
+                        break
+                    headers = buffer[idx + len(marker) : header_end].decode("latin-1", errors="replace")
+                    content_len = 0
+                    for line in headers.split("\r\n"):
+                        if line.lower().startswith("content-length:"):
+                            content_len = int(line.split(":", 1)[1].strip())
+                    jpeg_start = header_end + 4
+                    if content_len <= 0 or len(buffer) < jpeg_start + content_len:
+                        if content_len <= 0:
+                            buffer = buffer[jpeg_start:]
+                            continue
+                        break
+                    jpeg = buffer[jpeg_start : jpeg_start + content_len]
+                    buffer = buffer[jpeg_start + content_len :]
+                    frames += 1
+                    total_bytes += content_len
+                    if resolution is None:
+                        resolution = jpeg_size(jpeg)
+                    now = time.perf_counter()
+                    if last_frame_at is not None:
+                        intervals.append(round((now - last_frame_at) * 1000, 1))
+                    last_frame_at = now
+    except (OSError, urllib.error.URLError, ValueError) as exc:
+        stream_error = f"{type(exc).__name__}: {exc}"
+
+    elapsed = time.perf_counter() - t_start
+    fps = round((frames - 1) / sum(intervals) * 1000, 1) if intervals else 0.0
+    result["steps"].append(
+        {
+            "step": "mjpeg",
+            "ok": stream_error is None and frames > 0,
+            "frames": frames,
+            "seconds": round(elapsed, 2),
+            "fps": fps,
+            "avg_frame_ms": round(sum(intervals) / len(intervals), 1) if intervals else None,
+            "max_frame_ms": max(intervals) if intervals else None,
+            "resolution": f"{resolution[0]}x{resolution[1]}" if resolution else None,
+            "kbps": round(total_bytes * 8 / elapsed / 1000, 1) if elapsed > 0 else 0,
+            "error": stream_error,
+        }
+    )
+    result["ok"] = all(s["ok"] for s in result["steps"])
+    return result
+
+
+class LabHandler(BaseHTTPRequestHandler):
+    server_version = "nokcam-lab/0.1"
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        print(f"[lab] {self.address_string()} {fmt % args}", flush=True)
+
+    def do_GET(self) -> None:  # noqa: N802 (стандартный интерфейс BaseHTTPRequestHandler)
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/":
+            self._send_file(LAB_DIR / "index.html", "text/html; charset=utf-8")
+        elif parsed.path == "/api/probe":
+            params = urllib.parse.parse_qs(parsed.query)
+            host = params.get("host", ["127.0.0.1"])[0]
+            port = int(params.get("port", ["47833"])[0])
+            seconds = float(params.get("seconds", ["3"])[0])
+            try:
+                data = probe_camera(host, port, seconds)
+            except Exception as exc:  # защита HTTP-обработчика от неожиданного сбоя парсера
+                data = {"ok": False, "host": host, "port": port, "error": f"{type(exc).__name__}: {exc}"}
+            payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+        else:
+            self.send_error(404, "Not found")
+
+    def _send_file(self, path: Path, content_type: str) -> None:
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            self.send_error(500, f"{type(exc).__name__}: {exc}")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Диагностический стенд nokcam")
+    parser.add_argument("--host", default="127.0.0.1", help="Адрес прослушивания (0.0.0.0 для доступа с телефонов)")
+    parser.add_argument("--port", type=int, default=8899, help="Порт веб-страницы")
+    args = parser.parse_args()
+
+    httpd = ThreadingHTTPServer((args.host, args.port), LabHandler)
+    print(f"Стенд nokcam запущен: http://{args.host}:{args.port}/ (Ctrl+C для остановки)", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("Остановка стенда", flush=True)
+    finally:
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()
