@@ -291,11 +291,7 @@
       var recStatus = core.recording
         ? '<div class="rec-line">● ' + (lang === "ru" ? "Запись" : "REC") + ' ' + fmtElapsed(Date.now() - (core.recording_since_ms || Date.now())) + '</div>'
         : ((al.videos && al.videos.length) ? '<span class="muted">✓ ' + (lang === "ru" ? "Ролик сохранён" : "Clip saved") + '</span>' : "");
-      alertActions = '<div class="card compact-actions"><div class="row" style="border:0;padding:0">' + recStatus +
-        '<button class="btn sm secondary" style="margin-left:auto" onclick="NokcamUI.tab(\'events\')">' + (lang === "ru" ? "В события" : "Events") + '</button></div>' +
-        (al.after_false_alarm ? '<p class="muted" style="margin:6px 0 0">' + (lang === "ru" ? "Повтор после отметки «ложное»" : "Motion after a false-alarm mark") + "</p>" : "") +
-        (al.status !== "confirmed" ? '<button class="btn sm secondary" style="margin-top:8px" onclick="NokcamUI.confirmAlert(\'' + al.id + '\')">' + (lang === "ru" ? "Подтвердить угрозу — непрерывная запись" : "Confirm threat — continuous recording") + "</button>" : "") +
-        "</div>";
+      alertActions = "";
     }
 
     var noTgWarn = (guard === "armed" && state.dest === "nowhere")
@@ -317,18 +313,33 @@
         '<b>' + fmtTime(last.started_at_ms) + '</b><span class="muted">' + stKey + '</span>' + ic("chevron", true) + '</button>';
     }
 
-    var controlBar = '<div class="home-control">' +
-      '<div class="hc-status"><span class="hc-icon">' + ic(armed ? "shield" : "eye") + '</span>' +
-      '<div class="hc-text"><b>' + (hasAlert ? (lang === "ru" ? "Тревога" : "Alert") : armed ? (lang === "ru" ? "Охрана активна" : "Armed") : (lang === "ru" ? "Наблюдение" : "Monitoring")) + '</b>' +
-      '<span>' + (hasAlert ? (lang === "ru" ? "Требуется реакция" : "Needs attention") : armed ? (lang === "ru" ? "С " : "Since ") + since : (lang === "ru" ? "Без отправки тревог" : "Alerts off")) + '</span></div></div>' +
-      '<div class="hc-actions">' +
-        '<button class="hc-siren" title="' + t("siren") + '" onclick="NokcamUI.openSirenSheet()">' + ic("alert") + '</button>' +
-        (guard === "armed"
-          ? '<button class="btn sm" style="margin:0;min-height:38px" onclick="NokcamUI.requestDisarm()">' + t("disarm") + '</button>'
-          : '<button class="btn sm" style="margin:0;min-height:38px" onclick="NokcamUI.startPreFlight()">' + t("arm_60") + '</button>') +
-      '</div></div>';
+    var controlBar = "";
+    if (hasAlert) {
+      var al = alerts[0];
+      controlBar = '<div class="home-alert-banner">' +
+        '<div class="hab-head"><span class="hab-icon">' + ic("alert") + '</span>' +
+        '<div class="hc-text"><b>' + (lang === "ru" ? "Движение · ждёт реакции" : "Motion · needs response") + '</b>' +
+        '<span>' + fmtTime(al.started_at_ms) + (al.emergency_recording ? " · " + (lang === "ru" ? "идёт запись" : "recording") : "") + '</span></div></div>' +
+        '<div class="hab-actions">' +
+          '<button class="btn sm" style="margin:0;min-height:40px" onclick="NokcamUI.markFalse(\'' + al.id + '\')">' + ic("check", true) + (lang === "ru" ? "Всё в порядке" : "All clear") + '</button>' +
+          '<button class="btn sm secondary" style="margin:0;min-height:40px" onclick="NokcamUI.startLiveView()">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button>' +
+        '</div>' +
+        (al.status !== "confirmed" ? '<button class="hab-confirm" onclick="NokcamUI.confirmAlert(\'' + al.id + '\')">' + (lang === "ru" ? "Подтвердить угрозу — непрерывная запись" : "Confirm threat — continuous recording") + '</button>' : "") +
+        '</div>';
+    } else {
+      controlBar = '<div class="home-control">' +
+        '<div class="hc-status"><span class="hc-icon">' + ic(armed ? "shield" : "eye") + '</span>' +
+        '<div class="hc-text"><b>' + (armed ? (lang === "ru" ? "Охрана активна" : "Armed") : (lang === "ru" ? "Наблюдение" : "Monitoring")) + '</b>' +
+        '<span>' + (armed ? (lang === "ru" ? "С " : "Since ") + since : (lang === "ru" ? "Без отправки тревог" : "Alerts off")) + '</span></div></div>' +
+        '<div class="hc-actions">' +
+          '<button class="hc-siren" title="' + t("siren") + '" onclick="NokcamUI.openSirenSheet()">' + ic("alert") + '</button>' +
+          (guard === "armed"
+            ? '<button class="btn sm" style="margin:0;min-height:38px" onclick="NokcamUI.requestDisarm()">' + t("disarm") + '</button>'
+            : '<button class="btn sm" style="margin:0;min-height:38px" onclick="NokcamUI.startPreFlight()">' + t("arm_60") + '</button>') +
+        '</div></div>';
+    }
 
-    var quickBar = '<div class="home-quick">' +
+    var quickBar = hasAlert ? "" : '<div class="home-quick">' +
       '<button class="hq-btn" onclick="NokcamUI.takeSnapshot()">' + ic("camera") + '<span>' + (lang === "ru" ? "Снимок" : "Snap") + '</span></button>' +
       '<button class="hq-btn" onclick="NokcamUI.startLiveView()">' + ic("eye") + '<span>' + (lang === "ru" ? "Вживую" : "Live") + '</span></button>' +
       (core.has_flash ? '<button class="hq-btn' + (state.torchOn ? " active" : "") + '" onclick="NokcamUI.toggleTorch()">' + ic("bolt") + '<span>' + (lang === "ru" ? "Свет" : "Torch") + '</span></button>' : "") +
@@ -336,7 +347,7 @@
       (guard === "armed" ? '<button class="hq-btn" onclick="NokcamUI.lockScreen()">' + ic("lock") + '<span>' + (lang === "ru" ? "Блок" : "Lock") + '</span></button>' : "") +
       '</div>';
 
-    var showCamCard = !hasAlert;
+    var showCamCard = true;
     var camArea = showCamCard
       ? '<div class="home-cam-area">' + cameraGridHtml(core) +
         '<div class="home-sys-strip">' +
