@@ -89,6 +89,9 @@ object NativeBridge {
     external fun checkCameraWatchdog(nowMs: Long, timeoutMs: Long): String
 
     @JvmStatic
+    external fun adoptSystemTicket(role: String, systemId: String, sharedSecret: String, epoch: Long, successorJson: String, nowMs: Long): Boolean
+
+    @JvmStatic
     external fun initP2pContext(appContext: android.content.Context)
 
     @JvmStatic
