@@ -198,7 +198,7 @@ object GuardEngine {
         } else emptyList()
         val flash = cameras.any { it.hasFlashUnit() }
         NativeBridge.initRuntime(File(app.filesDir, "events").absolutePath, flash)
-        WebRtcSession.warmUp(app)
+        // WebRTC инициализируется лениво при первом открытии «Вживую», чтобы не держать нативный стек в памяти на 2 ГБ устройствах.
 
         val owner = ServiceLifecycleOwner().also { it.start() }
         serviceOwner = owner
