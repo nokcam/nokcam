@@ -870,6 +870,9 @@ class MainActivity : FragmentActivity() {
         fun getP2pClientStatus(): String = P2pTransport.clientStatus().toString()
 
         @JavascriptInterface
+        fun getP2pClientAddr(): String = P2pTransport.clientPeerAddrJson() ?: ""
+
+        @JavascriptInterface
         fun startQrScan() {
             runOnUiThread {
                 qrScanLauncher.launch(
