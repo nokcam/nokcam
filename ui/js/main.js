@@ -123,6 +123,46 @@
     }
   };
 
+  NK.homeStructureKey = function (core) {
+    var alerts = core.active_alerts || [];
+    var devices = (core.devices || []).filter(function (d) { return d.role !== "Console"; });
+    return [
+      state.lang, core.guard || "off", alerts.length, !!(core.last_event && !(alerts[0] && core.last_event.id === alerts[0].id)),
+      devices.length, state.expandedCam || "", !!state.torchOn, !!core.has_flash, state.dest || "",
+      state.role || "", state.controlUnlockedUntil > Date.now() ? "u" : "l"
+    ].join("|");
+  };
+
+  // Обновляем только текстовые поля главной, не пересоздавая DOM с живым MJPEG-iframe.
+  NK.patchHomeDynamic = function (core) {
+    var lang = state.lang;
+    var conn = document.querySelector(".home-top .standby-conn");
+    if (conn) {
+      var online = core.connection_online !== false;
+      conn.className = "standby-conn " + (online ? "ok" : "warn");
+      conn.innerHTML = '<i></i>' + (online ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline"));
+    }
+    var placeEl = document.querySelector(".home-top > b");
+    if (placeEl) placeEl.textContent = displayPlace(core.place_name, lang);
+    var title = document.querySelector(".hero:not(.alert) .hero-title");
+    var sub = document.querySelector(".hero:not(.alert) .hero-sub");
+    if (title && sub && (core.guard === "off" || core.guard === "armed")) {
+      title.textContent = core.guard === "armed" ? (lang === "ru" ? "Охрана активна" : "Guard is active") : (lang === "ru" ? "Наблюдение" : "Monitoring");
+      sub.textContent = core.guard === "armed"
+        ? (lang === "ru" ? "Детектор и запись работают · с " : "Detector and recording on · since ") + (core.armed_since_ms ? fmtTime(core.armed_since_ms) : "")
+        : (lang === "ru" ? "Камера смотрит, тревоги не отправляются" : "Camera is watching, alerts are off");
+    }
+    var localMeta = document.querySelector(".cam-tile-meta .standby-conn");
+    if (localMeta && devicesCount(core) > 0) {
+      localMeta.className = "standby-conn local";
+      localMeta.innerHTML = '<i></i>' + (lang === "ru" ? "Это устройство" : "This device");
+    }
+  };
+
+  function devicesCount(core) {
+    return (core.devices || []).filter(function (d) { return d.role !== "Console"; }).length;
+  }
+
   NK.renderHome = function (core) {
     var lang = state.lang;
     var guard = core.guard || "off";
