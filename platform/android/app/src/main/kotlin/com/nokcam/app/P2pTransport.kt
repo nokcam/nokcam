@@ -24,6 +24,14 @@ object P2pTransport {
         JSONObject().put("running", false)
     }
 
+    /** Статус клиентского узла (для сопряжения камеры/пульта, даже если рядом запущен хаб). */
+    fun clientStatus(): JSONObject = try {
+        JSONObject(NativeBridge.getP2pClientStatus())
+    } catch (e: Exception) {
+        Log.e(TAG, "Не удалось получить статус P2P-клиента", e)
+        JSONObject().put("running", false)
+    }
+
     fun ensureHub(ctx: Context): JSONObject {
         appContext = ctx.applicationContext
         NativeBridge.initP2pContext(ctx.applicationContext)
@@ -80,6 +88,9 @@ object P2pTransport {
 
     fun peerAddrJson(): String? =
         NativeBridge.getP2pAddr().takeIf { it.isNotBlank() && it.startsWith("{") && !it.contains("\"error\"") }
+
+    fun clientPeerAddrJson(): String? =
+        NativeBridge.getP2pClientAddr().takeIf { it.isNotBlank() && it.startsWith("{") && !it.contains("\"error\"") }
 
     /** Открыть отдельный P2P-туннель с головного устройства к конкретной камере. */
     fun ensurePeerTunnel(deviceId: String, peerAddrJson: String): Int {
