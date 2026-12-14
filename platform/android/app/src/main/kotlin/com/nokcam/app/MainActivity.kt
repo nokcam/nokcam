@@ -699,16 +699,22 @@ class MainActivity : FragmentActivity() {
 
         /** Предполётная диагностика: локальные проверки сразу, живой ping Telegram — асинхронно. */
         @JavascriptInterface
-        fun runPreFlightCheck(): String {
+        fun runPreFlightCheck(lang: String = "ru"): String {
+            val ru = lang != "en"
             val settings = try { org.json.JSONObject(NativeBridge.homeStateJson()).optJSONObject("settings") } catch (e: Exception) { null }
             val checks = org.json.JSONArray()
             val camPerm = GuardEngine.hasCameraPermission()
             val stJson = try { org.json.JSONObject(NativeBridge.statusJson()) } catch (e: Exception) { org.json.JSONObject() }
             val lastFrame = stJson.optLong("last_frame_at_ms", 0L)
             val camFresh = lastFrame > System.currentTimeMillis() - 3_000L
-            checks.put(org.json.JSONObject().put("id", "camera").put("title", "Камера").put("required", true)
+            checks.put(org.json.JSONObject().put("id", "camera").put("title", if (ru) "Камера" else "Camera").put("required", true)
                 .put("ok", camPerm && camFresh).put("code", if (!camPerm) "PERM-01" else if (!camFresh) "CAM-02" else "")
                 .put("detail", when {
+                    !ru -> when {
+                        !camPerm -> "No camera permission — tap Allow"
+                        !camFresh -> "Camera is not producing frames — restart the camera"
+                        else -> "Frames are coming steadily"
+                    }
                     !camPerm -> "Нет разрешения на камеру — нажмите «Разрешить»"
                     !camFresh -> "Камера не даёт кадры — перезапустите камеру"
                     else -> "Кадры идут стабильно"
@@ -716,16 +722,26 @@ class MainActivity : FragmentActivity() {
 
             val stat = android.os.StatFs(filesDir.absolutePath)
             val freeMb = stat.availableBlocksLong * stat.blockSizeLong / (1024 * 1024)
-            checks.put(org.json.JSONObject().put("id", "storage").put("title", "Память").put("required", true)
+            checks.put(org.json.JSONObject().put("id", "storage").put("title", if (ru) "Память" else "Storage").put("required", true)
                 .put("ok", freeMb > 64).put("code", if (freeMb > 64) "" else "MEM-01")
-                .put("detail", if (freeMb > 64) "Свободно $freeMb МБ" else "Мало места ($freeMb МБ) — освободите память"))
+                .put("detail", if (ru) {
+                    if (freeMb > 64) "Свободно $freeMb МБ" else "Мало места ($freeMb МБ) — освободите память"
+                } else {
+                    if (freeMb > 64) "$freeMb MB free" else "Low storage ($freeMb MB) — free up space"
+                }))
 
             val pwr = GuardEngine.readPowerStatus()
             val hot = pwr.tempC >= 45f
             val pwrWarn = pwr.insufficient || hot
-            checks.put(org.json.JSONObject().put("id", "power").put("title", "Питание").put("required", false)
+            checks.put(org.json.JSONObject().put("id", "power").put("title", if (ru) "Питание" else "Power").put("required", false)
                 .put("ok", !pwrWarn).put("code", if (hot) "PWR-02" else if (pwr.insufficient) "PWR-03" else "")
                 .put("detail", when {
+                    !ru -> when {
+                        hot -> "Device is overheating (${pwr.tempC.toInt()} °C) — move out of direct sunlight"
+                        pwr.insufficient -> "Weak cable: battery drains while plugged in (${pwr.levelPct}%). Plug into a wall outlet"
+                        pwr.plugged -> "Charging · ${pwr.levelPct}%"
+                        else -> "On battery · ${pwr.levelPct}%"
+                    }
                     hot -> "Устройство перегревается (${pwr.tempC.toInt()} °C) — уберите с солнца"
                     pwr.insufficient -> "Кабель даёт мало энергии: заряд падает даже на зарядке (${pwr.levelPct} %). Подключите к розетке"
                     pwr.plugged -> "На зарядке · ${pwr.levelPct} %"
@@ -735,25 +751,31 @@ class MainActivity : FragmentActivity() {
             val needMic = settings?.optBoolean("night_hearing", false) == true || settings?.optBoolean("record_audio", false) == true
             if (needMic) {
                 val micOk = hasMicrophonePermission()
-                checks.put(org.json.JSONObject().put("id", "mic").put("title", "Микрофон").put("required", false)
+                checks.put(org.json.JSONObject().put("id", "mic").put("title", if (ru) "Микрофон" else "Microphone").put("required", false)
                     .put("ok", micOk).put("code", if (micOk) "" else "PERM-02")
-                    .put("detail", if (micOk) "Микрофон доступен" else "Нет разрешения на микрофон для ночного слуха/записи"))
+                    .put("detail", if (ru) {
+                        if (micOk) "Микрофон доступен" else "Нет разрешения на микрофон для ночного слуха/записи"
+                    } else {
+                        if (micOk) "Microphone available" else "Microphone permission needed for night hearing/recording"
+                    }))
             }
 
             val token = secretStore.getToken()
             val skew = GuardEngine.clockSkewMs
             if (kotlin.math.abs(skew) > 60_000L) {
-                checks.put(org.json.JSONObject().put("id", "clock").put("title", "Часы").put("required", false)
+                checks.put(org.json.JSONObject().put("id", "clock").put("title", if (ru) "Часы" else "Clock").put("required", false)
                     .put("ok", false).put("code", "TIME-01")
-                    .put("detail", "Часы устройства расходятся с сетью на ${kotlin.math.abs(skew) / 60_000} мин — включите авто-время"))
+                    .put("detail", if (ru) "Часы устройства расходятся с сетью на ${kotlin.math.abs(skew) / 60_000} мин — включите авто-время"
+                        else "Device clock differs from network by ${kotlin.math.abs(skew) / 60_000} min — enable automatic time"))
             }
             if (token == null) {
                 checks.put(org.json.JSONObject().put("id", "telegram").put("title", "Telegram").put("required", false)
                     .put("ok", true).put("idle", true).put("code", "")
-                    .put("detail", "Локальный режим — тревоги сохраняются на устройстве"))
+                    .put("detail", if (ru) "Локальный режим — тревоги сохраняются на устройстве" else "Local mode — alerts stay on this device"))
             } else {
                 checks.put(org.json.JSONObject().put("id", "telegram").put("title", "Telegram").put("required", false)
-                    .put("pending", true).put("ok", false).put("code", "").put("detail", "Проверяем связь с ботом…"))
+                    .put("pending", true).put("ok", false).put("code", "")
+                    .put("detail", if (ru) "Проверяем связь с ботом…" else "Checking connection to the bot…"))
                 Thread {
                     try { GuardEngine.ensureTelegramIpPublic() } catch (_: Exception) {}
                     val res = try { NativeBridge.pingTelegram(token) } catch (e: Exception) { "{\"ok\":false,\"code\":\"NET-02\"}" }
