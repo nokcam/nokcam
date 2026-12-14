@@ -64,7 +64,8 @@
         '<div class="flow-diagram"><div class="flow-step">' + ic("camera") + "<span>" + (lang === "ru" ? "Старый телефон" : "Old phone") + '</span></div><span>→</span>' +
         '<div class="flow-step">' + ic("eye") + "<span>" + (lang === "ru" ? "Движение" : "Motion") + '</span></div><span>→</span>' +
         '<div class="flow-step">' + ic("bell") + "<span>" + (lang === "ru" ? "Тревога в Telegram" : "Telegram alert") + "</span></div></div>" +
-        '<button class="btn" onclick="NokcamUI.go(\'permissions\')">' + (lang === "ru" ? "Настроить камеру" : "Set up camera") + "</button></div>" +
+        '<button class="btn" onclick="NokcamUI.go(\'permissions\')">' + (lang === "ru" ? "Настроить камеру" : "Set up camera") + "</button>" +
+        '<button class="btn secondary" onclick="NokcamUI.openJoinSheet()">' + ic("eye", true) + (lang === "ru" ? "Подключиться к системе" : "Join existing system") + "</button></div>" +
         '<div class="chips" style="justify-content:center"><button class="chip ' + (lang === "ru" ? "active" : "") + '" onclick="NokcamUI.setLang(\'ru\')">Русский</button>' +
         '<button class="chip ' + (lang === "en" ? "active" : "") + '" onclick="NokcamUI.setLang(\'en\')">English</button></div>';
     } else if (state.step === "permissions") {
