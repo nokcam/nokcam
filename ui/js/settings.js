@@ -348,12 +348,12 @@
       var ip = document.getElementById("pairIp");
       var code = document.getElementById("pairCode");
       var zone = document.getElementById("pairZone");
-      if (!ip || !ip.value.trim() || !code || !code.value.trim()) { NK.toast(state.lang === "ru" ? "Введите адрес и код" : "Enter IP and code"); return; }
+      if (!code || !code.value.trim()) { NK.toast(state.lang === "ru" ? "Введите 6-значный код с экрана хаба" : "Enter the 6-digit code from the hub screen"); return; }
       state.pairBusy = true;
       NK.openPairSheet();
       setTimeout(function () {
         if (bridge && bridge.pairWithCode) window.onLanPaired(JSON.parse(bridge.pairWithCode(
-          ip.value.trim(), code.value.trim(), state.qrP2pAddr || "",
+          (ip && ip.value.trim() ? ip.value.trim() : ""), code.value.trim(), state.qrP2pAddr || "",
           state.pairRole || "Camera", zone && zone.value.trim() ? zone.value.trim() : "Основная"
         )));
       }, 60);

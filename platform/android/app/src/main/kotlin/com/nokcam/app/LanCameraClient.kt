@@ -42,6 +42,15 @@ object LanCameraClient {
 
         var res = if (hubIp.isNotBlank()) {
             postJson("http://$hubIp:${LanHubServer.PORT}/pair", body, null, timeoutMs = 1_800)
+        } else if (GuardEngine.isOnWifi(ctx)) {
+            // В одной Wi-Fi достаточно ввести только 6-значный код: ищем хаб через NSD/mDNS.
+            val discovered = discoverHubIp(ctx, 2_500L)
+            if (discovered != null) {
+                Log.i(TAG, "Хаб найден в локальной сети через NSD: $discovered")
+                postJson("http://$discovered:${LanHubServer.PORT}/pair", body, null, timeoutMs = 2_500)
+            } else {
+                JSONObject().put("ok", false)
+            }
         } else {
             JSONObject().put("ok", false)
         }
@@ -290,6 +299,53 @@ object LanCameraClient {
         }
         editor.putLong("hub_last_seen_ms", now)
         editor.apply()
+    }
+
+    /** Ищет хаб в локальной Wi-Fi сети через системный NsdManager (API 24+). */
+    private fun discoverHubIp(ctx: Context, timeoutMs: Long): String? {
+        val mgr = try {
+            ctx.getSystemService(Context.NSD_SERVICE) as? android.net.nsd.NsdManager
+        } catch (e: Exception) {
+            Log.w(TAG, "NSD недоступен: ${e.message}")
+            null
+        } ?: return null
+        val found = java.util.concurrent.LinkedBlockingQueue<String>(1)
+        var discoveryListener: android.net.nsd.NsdManager.DiscoveryListener? = null
+        try {
+            val listener = object : android.net.nsd.NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) = Unit
+                override fun onServiceFound(service: android.net.nsd.NsdServiceInfo) {
+                    if (service.serviceType.contains("_nokcam._tcp")) {
+                        try {
+                            @Suppress("DEPRECATION")
+                            mgr.resolveService(service, object : android.net.nsd.NsdManager.ResolveListener {
+                                override fun onResolveFailed(serviceInfo: android.net.nsd.NsdServiceInfo, errorCode: Int) = Unit
+                                override fun onServiceResolved(serviceInfo: android.net.nsd.NsdServiceInfo) {
+                                    val host = serviceInfo.host?.hostAddress
+                                    if (!host.isNullOrBlank()) found.offer(host)
+                                }
+                            })
+                        } catch (e: Exception) {
+                            Log.w(TAG, "NSD: ошибка resolve: ${e.message}")
+                        }
+                    }
+                }
+                override fun onServiceLost(service: android.net.nsd.NsdServiceInfo) = Unit
+                override fun onDiscoveryStopped(serviceType: String) = Unit
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+            }
+            discoveryListener = listener
+            mgr.discoverServices("_nokcam._tcp.", android.net.nsd.NsdManager.PROTOCOL_DNS_SD, listener)
+            return found.poll(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            Log.w(TAG, "NSD: ошибка поиска хаба: ${e.message}", e)
+            return null
+        } finally {
+            discoveryListener?.let {
+                try { mgr.stopServiceDiscovery(it) } catch (e: Exception) { Log.w(TAG, "NSD: ошибка остановки поиска", e) }
+            }
+        }
     }
 
     private fun pingUrl(url: String, timeoutMs: Int): JSONObject? {

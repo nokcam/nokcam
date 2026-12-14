@@ -84,6 +84,7 @@ object LanHubServer {
             sharedSecret = offer.optString("secret", "")
             val srv = ServerSocket(PORT)
             serverSocket = srv
+            registerNsd(app)
             Thread {
                 Log.i("nokcam", "Локальный сервер «мозга» слушает $localIp:$PORT")
                 while (!srv.isClosed) {
@@ -97,6 +98,37 @@ object LanHubServer {
             }.start()
         } catch (e: Exception) {
             Log.e("nokcam", "Не удалось запустить локальный сервер «мозга»", e)
+        }
+    }
+
+    private var nsdManager: android.net.nsd.NsdManager? = null
+    private var nsdListener: android.net.nsd.NsdManager.RegistrationListener? = null
+
+    /** Публикует хаб в локальной сети (_nokcam._tcp), чтобы камеры находили его без ввода IP. */
+    private fun registerNsd(ctx: Context) {
+        try {
+            val mgr = ctx.getSystemService(Context.NSD_SERVICE) as? android.net.nsd.NsdManager ?: return
+            val info = android.net.nsd.NsdServiceInfo().apply {
+                serviceName = "nokcam-${android.os.Build.MODEL.replace(Regex("[^A-Za-z0-9-]"), "-")}"
+                serviceType = "_nokcam._tcp."
+                port = PORT
+                setAttribute("v", "1")
+            }
+            val listener = object : android.net.nsd.NsdManager.RegistrationListener {
+                override fun onServiceRegistered(serviceInfo: android.net.nsd.NsdServiceInfo) {
+                    Log.i("nokcam", "NSD: хаб опубликован в локальной сети как ${serviceInfo.serviceName}")
+                }
+                override fun onRegistrationFailed(serviceInfo: android.net.nsd.NsdServiceInfo, errorCode: Int) {
+                    Log.w("nokcam", "NSD: не удалось опубликовать хаб (код $errorCode)")
+                }
+                override fun onServiceUnregistered(serviceInfo: android.net.nsd.NsdServiceInfo) = Unit
+                override fun onUnregistrationFailed(serviceInfo: android.net.nsd.NsdServiceInfo, errorCode: Int) = Unit
+            }
+            mgr.registerService(info, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, listener)
+            nsdManager = mgr
+            nsdListener = listener
+        } catch (e: Exception) {
+            Log.w("nokcam", "NSD: ошибка регистрации сервиса: ${e.message}", e)
         }
     }
 
