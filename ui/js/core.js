@@ -160,7 +160,16 @@
   }
   function refreshWifi() {
     if (!bridge || !bridge.wifiDbm) return;
-    var dbm = bridge.wifiDbm();
+    var dbm = -1;
+    try { dbm = bridge.wifiDbm(); } catch (e) {}
+    // Без разрешения геолокации Android 10+ возвращает заглушку вместо RSSI — честно показываем факт подключения.
+    if (!dbm || dbm >= 0 || dbm < -100) {
+      state.wifiText = state.lang === "ru" ? "Wi-Fi активен" : "Wi-Fi connected";
+      state.wifiDetail = state.wifiText;
+      var elFallback = document.getElementById("wifiVal");
+      if (elFallback) elFallback.textContent = state.wifiText;
+      return;
+    }
     var q = dbm >= -60 ? "отлично" : dbm >= -70 ? "хорошо" : dbm >= -80 ? "слабо" : "плохо";
     state.wifiText = (state.lang === "ru" ? "Сигнал: " : "Signal: ") + q;
     state.wifiDetail = dbm + " дБм · " + q;
