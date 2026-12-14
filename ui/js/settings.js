@@ -161,7 +161,8 @@
         '<button class="btn sm secondary" onclick="NokcamUI.chooseExportFolder()">' + (lang === "ru" ? "Выбрать" : "Choose") + '</button></div>' +
       backupSectionHtml(lang) +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Обновления программы" : "App updates") + '</span><button class="btn sm secondary" onclick="NokcamUI.checkUpdates()">' + (lang === "ru" ? "Проверить" : "Check") + '</button></div>' +
-      '<div class="row"><span class="label">' + (lang === "ru" ? "Экономить батарею без розетки" : "Save battery on battery power") + '</span>' + toggleHtml(st.power_saving !== false, "NokcamUI.toggleSetting(\'power_saving\')") + "</div></div>" +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Экономить батарею без розетки" : "Save battery on battery power") + '</span>' + toggleHtml(st.power_saving !== false, "NokcamUI.toggleSetting(\'power_saving\')") + "</div>" +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Режим «Фотоловушка»" : "Camera trap mode") + '<span class="sub">' + (lang === "ru" ? "Глубокий сон между снимками раз в минуту. В Doze пробуждение может задержаться до 5–9 минут." : "Deep sleep between 1-min shots. In Doze, wake-up may be delayed 5–9 min.") + '</span></span>' + toggleHtml(!!state.cameraTrap, "NokcamUI.toggleCameraTrap()") + "</div></div>" +
 
       '<div class="card"><h2>' + (lang === "ru" ? "Дополнительно" : "Advanced") + '</h2>' +
         accItem("tg", "Telegram", '<div class="row"><span class="label">' + (lang === "ru" ? "Ключ бота" : "Bot token") + '</span><button class="btn sm secondary" onclick="NokcamUI.go(\'telegram\')">' + (lang === "ru" ? "Заменить" : "Replace") + '</button></div>' +
@@ -893,6 +894,11 @@
     },
     requestBattery: function () {
       if (bridge && bridge.requestBatteryExemption) bridge.requestBatteryExemption();
+    },
+    toggleCameraTrap: function () {
+      state.cameraTrap = !state.cameraTrap;
+      if (bridge && bridge.setCameraTrap) bridge.setCameraTrap(state.cameraTrap);
+      NK.render();
     },
     openOem: function (kind) {
       if (bridge && bridge.openDeviceSetting) bridge.openDeviceSetting(kind);

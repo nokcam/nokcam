@@ -34,6 +34,7 @@ class GuardService : Service() {
         GuardWatchdog.ensureWakeOnChargeJob(applicationContext)
         GuardWatchdog.schedule(applicationContext)
         PerimeterManager.start(applicationContext)
+        CameraTrapScheduler.sync(applicationContext)
         registerReceiver(powerReceiver, android.content.IntentFilter(Intent.ACTION_POWER_CONNECTED))
     }
 
@@ -80,6 +81,7 @@ class GuardService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             GuardWatchdog.cancel(applicationContext)
+            CameraTrapScheduler.sync(applicationContext)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
