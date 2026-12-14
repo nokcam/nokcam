@@ -129,6 +129,7 @@ object WebRtcSession {
     }
 
     private open class IceGate(private val latch: CountDownLatch) : PeerConnection.Observer {
+        var onIceFailed: (() -> Unit)? = null
         @Volatile private var relaySeen = false
         private val requiresRelay: Boolean
             get() = forceRelayOnly || customIceServers?.isNotEmpty() == true
@@ -146,6 +147,9 @@ object WebRtcSession {
                 (peerForStats as? PeerConnection)?.let { logSelectedCandidate(it) }
             } else if (state == PeerConnection.IceConnectionState.DISCONNECTED || state == PeerConnection.IceConnectionState.FAILED) {
                 viewerIceConnected = false
+                if (state == PeerConnection.IceConnectionState.FAILED && viewerFramesReceived == 0) {
+                    onIceFailed?.invoke()
+                }
             }
         }
         override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
@@ -386,6 +390,17 @@ object WebRtcSession {
                     }
                 }
                 val pc = f.createPeerConnection(buildRtcConfig(), object : IceGate(gate) {
+                    init {
+                        onIceFailed = {
+                            main.post {
+                                if (viewerRenderer != null && !viewerIceConnected && viewerFramesReceived == 0) {
+                                    Log.w(TAG, "WebRTC ICE FAILED — мгновенный откат на MJPEG")
+                                    stopViewer()
+                                    onError()
+                                }
+                            }
+                        }
+                    }
                     override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                         attachTrack(receiver?.track())
                     }

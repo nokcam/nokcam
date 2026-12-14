@@ -415,7 +415,7 @@ object LanHubServer {
                                 <!doctype html><html><head><meta charset="utf-8">
                                 <meta name="viewport" content="width=device-width,initial-scale=1">
                                 <style>body{margin:0;background:#0b1220;color:#e2e8f0;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh}
-                                img{width:100%;height:100vh;object-fit:cover;display:block;background:#000}p{position:fixed;bottom:4px;left:0;right:0;text-align:center;font-size:13px;opacity:.75;margin:0}</style></head>
+                                img{width:100%;height:100vh;object-fit:contain;display:block;background:#000}p{position:fixed;bottom:4px;left:0;right:0;text-align:center;font-size:13px;opacity:.75;margin:0}</style></head>
                                 <body><img src="/live/$liveToken/stream" alt="live"><p>nokcam · прямой эфир · сеанс до 60 секунд</p></body></html>
                             """.trimIndent()
                             respondHtml(s.getOutputStream(), 200, html)
