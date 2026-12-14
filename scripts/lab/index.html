@@ -92,6 +92,10 @@
         var log = card.querySelector(".log");
         var timer = null;
         var lastSrc = "";
+        var probeCanvas = document.createElement("canvas");
+        probeCanvas.width = 16;
+        probeCanvas.height = 16;
+        var probeCtx = probeCanvas.getContext("2d", { willReadFrequently: true });
 
         function address() {
           return "http://" + hostEl.value.trim() + ":" + portEl.value.trim();
@@ -150,8 +154,13 @@
           badge.textContent = "Подключение…";
           setStatus("открываю поток…");
           // Сервер приложения сравнивает путь целиком, без отрезания query-параметров.
+          // crossOrigin нужен, чтобы считать реальные смены кадров через canvas, а не тикать таймер вхолостую.
+          img.crossOrigin = "anonymous";
           lastSrc = address() + "/preview/stream";
           img.src = lastSrc;
+          var lastHash = -1;
+          var lastFrameAt = 0;
+          var frameCount = 0;
           img.onload = function () {
             ph.style.display = "none";
             setStatus("эфир идёт напрямую с телефона", "ok");
@@ -162,12 +171,35 @@
               log.textContent = "❌ Браузер не смог загрузить " + lastSrc + "\nПроверьте, запущено ли приложение на телефоне и одна ли Wi-Fi сеть.";
             }
           };
-          var ticks = 0;
           timer = setInterval(function () {
-            ticks++;
-            badge.textContent = img.naturalWidth > 0
-              ? ("LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " · " + ticks + " с")
-              : "Ожидание кадров…";
+            if (img.naturalWidth <= 0) {
+              badge.textContent = "Ожидание кадров…";
+              return;
+            }
+            var now = Date.now();
+            try {
+              probeCtx.drawImage(img, 0, 0, 16, 16);
+              var d = probeCtx.getImageData(0, 0, 16, 16).data;
+              var sum = 0;
+              for (var i = 0; i < d.length; i += 4) sum = (sum + d[i] * 3 + d[i + 1] * 5 + d[i + 2] * 7) | 0;
+              if (sum !== lastHash) {
+                lastHash = sum;
+                lastFrameAt = now;
+                frameCount++;
+              }
+            } catch (err) {
+              badge.textContent = "LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " (замер FPS недоступен)";
+              return;
+            }
+            var silentMs = lastFrameAt ? (now - lastFrameAt) : 0;
+            if (lastFrameAt === 0) {
+              badge.textContent = "LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " · кадров: " + frameCount;
+            } else if (silentMs > 3000) {
+              badge.textContent = "⚠️ ПОТОК ЗАВИС · нет новых кадров " + Math.round(silentMs / 1000) + " с";
+              setStatus("поток завис — кадры не поступают", "err");
+            } else {
+              badge.textContent = "LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " · кадров: " + frameCount;
+            }
           }, 1000);
         });
       });
