@@ -86,6 +86,9 @@ object NativeBridge {
     external fun checkHubFailover(localDeviceId: String, reachableJson: String, nowMs: Long): Boolean
 
     @JvmStatic
+    external fun checkCameraWatchdog(nowMs: Long, timeoutMs: Long): String
+
+    @JvmStatic
     external fun initP2pContext(appContext: android.content.Context)
 
     @JvmStatic

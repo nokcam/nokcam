@@ -865,6 +865,30 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkHubFailover(
     0
 }
 
+/// Сторож камер на хабе: возвращает JSON со списками впервые пропавших и вернувшихся камер.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkCameraWatchdog(
+    env: JNIEnv,
+    _class: JClass,
+    now_ms: jlong,
+    timeout_ms: jlong,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return std::ptr::null_mut();
+    };
+    let (offline, recovered) = rt.devices.check_camera_watchdog(now_ms, timeout_ms);
+    if !offline.is_empty() || !recovered.is_empty() {
+        let _ = rt.persist();
+    }
+    to_jstring(
+        env,
+        serde_json::json!({"offline": offline, "recovered": recovered}).to_string(),
+    )
+}
+
 fn replace_p2p_node(
     cell: &'static Mutex<Option<crate::p2p::P2pNode>>,
     node: crate::p2p::P2pNode,
