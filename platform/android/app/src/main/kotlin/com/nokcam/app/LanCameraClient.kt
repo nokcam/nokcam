@@ -198,14 +198,24 @@ object LanCameraClient {
         val app = ctx.applicationContext
         val prefs = app.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         val hubIp = prefs.getString("hub_ip", null) ?: return false
+        val deviceId = prefs.getString("device_id", "").orEmpty()
+        val secret = SecretStore(app).getSecret("hub_shared_secret")
+        val camP2p = P2pTransport.clientPeerAddrJson().orEmpty()
+        fun pingBase(base: String, timeoutMs: Int): JSONObject? {
+            if (deviceId.isNotEmpty() && camP2p.isNotEmpty() && !secret.isNullOrEmpty()) {
+                val body = JSONObject().put("device_id", deviceId).put("p2p_addr", camP2p)
+                return postJson("$base/ping", body, secret, timeoutMs = timeoutMs).takeIf { it.optBoolean("ok") }
+            }
+            return pingUrl("$base/ping", timeoutMs)
+        }
         var syncJson: JSONObject? = null
-        var ok = pingUrl("http://$hubIp:${LanHubServer.PORT}/ping", timeoutMs = 1_500)?.let {
+        var ok = pingBase("http://$hubIp:${LanHubServer.PORT}", 1_800)?.let {
             syncJson = it; true
         } ?: false
         if (!ok) {
             val port = P2pTransport.restoreIfNeeded(app)
             if (port > 0) {
-                ok = pingUrl("http://127.0.0.1:$port/ping", timeoutMs = 12_000)?.let {
+                ok = pingBase("http://127.0.0.1:$port", 12_000)?.let {
                     syncJson = it; true
                 } ?: false
             }

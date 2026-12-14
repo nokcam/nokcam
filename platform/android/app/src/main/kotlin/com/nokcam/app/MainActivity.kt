@@ -975,9 +975,23 @@ class MainActivity : FragmentActivity() {
                 },
             )
             liveOverlay = panel
-            runOnUiThread { container.addView(panel, lp) }
+            runOnUiThread {
+                container.addView(panel, lp)
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    // Жёсткий лимит на SDP-обмен + ICE: если медиа нет за 12 с, открываем MJPEG-эфир.
+                    if (liveOverlay === panel && !WebRtcSession.isViewerConnected() && WebRtcSession.viewerFramesReceived == 0) {
+                        Log.w("nokcam", "WebRTC не дал медиа за 12 с — откат на MJPEG")
+                        stopWebRtcLive()
+                        webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
+                    }
+                }, 12_000L)
+            }
             return "{\"ok\":true}"
         }
+
+        @JavascriptInterface
+        fun renameCamera(deviceId: String, name: String, zone: String): Boolean =
+            NativeBridge.renameDevice(deviceId, name.trim(), zone.trim())
 
         @Volatile private var liveOverlay: android.view.View? = null
         @Volatile private var audioMuted = false

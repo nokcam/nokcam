@@ -502,6 +502,34 @@
       var res = JSON.parse(bridge.hubCameraRequest("snapshot", id, false, 0));
       NK.toast(res.ok ? (state.lang === "ru" ? "Снимок запрошен — появится на плитке" : "Snapshot requested") : (res.error || "Error"));
     },
+    renameRemoteCam: function (id) {
+      var lang = state.lang;
+      var dev = ((state.core && state.core.devices) || []).filter(function (d) { return d.id === id; })[0] || {};
+      NK.openSheet(
+        '<h2>' + (lang === "ru" ? "Настроить камеру" : "Camera settings") + '</h2>' +
+        '<label class="field-label">' + (lang === "ru" ? "Название камеры" : "Camera name") + '</label>' +
+        '<input type="text" id="renameCamName" maxlength="60" value="' + esc(dev.name || "") + '">' +
+        '<label class="field-label">' + (lang === "ru" ? "Зона / область" : "Zone / area") + '</label>' +
+        '<input type="text" id="renameCamZone" maxlength="40" value="' + esc(dev.zone || "") + '" placeholder="' + (lang === "ru" ? "Гараж, Крыльцо..." : "Garage, Porch...") + '">' +
+        '<button class="btn" onclick="NokcamUI.saveRemoteCamName(\'' + esc(id) + '\')">' + t("save") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>'
+      );
+    },
+    saveRemoteCamName: function (id) {
+      var nameEl = document.getElementById("renameCamName");
+      var zoneEl = document.getElementById("renameCamZone");
+      var name = nameEl && nameEl.value.trim();
+      if (!name) return;
+      var ok = bridge && bridge.renameCamera ? bridge.renameCamera(id, name, zoneEl ? zoneEl.value.trim() : "") : false;
+      if (ok) {
+        NK.closeSheet();
+        NK.refreshCore();
+        NK.render();
+        NK.toast(state.lang === "ru" ? "Камера переименована" : "Camera renamed");
+      } else {
+        NK.toast(state.lang === "ru" ? "Не удалось сохранить имя" : "Could not save name");
+      }
+    },
     remoteCamRemove: function (id) {
       var lang = state.lang;
       NK.openSheet('<h2>' + (lang === "ru" ? "Удалить камеру из системы?" : "Remove camera?") + '</h2>' +

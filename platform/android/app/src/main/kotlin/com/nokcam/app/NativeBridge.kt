@@ -100,6 +100,12 @@ object NativeBridge {
     external fun ingestPeerEvent(deviceId: String, kind: String, thumbPath: String): Boolean
 
     @JvmStatic
+    external fun notePeerAddress(deviceId: String, p2pAddr: String): Boolean
+
+    @JvmStatic
+    external fun renameDevice(deviceId: String, name: String, zone: String): Boolean
+
+    @JvmStatic
     external fun sealRelayPacket(origin: String, seq: Long, kind: String, thumbB64: String): String
 
     @JvmStatic
