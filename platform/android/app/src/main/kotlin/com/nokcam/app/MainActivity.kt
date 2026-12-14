@@ -1375,6 +1375,36 @@ class MainActivity : FragmentActivity() {
         fun getLinkQuality(deviceId: String, online: Boolean): String =
             LinkQualityMonitor.statusJson(this@MainActivity, deviceId, online).toString()
 
+        /** Живая диагностика канала до камеры: RTT, Wi-Fi RSSI, тип пути и состояние P2P-туннеля. */
+        @JavascriptInterface
+        fun getCameraDiagnostics(deviceId: String): String {
+            val state = org.json.JSONObject(NativeBridge.homeStateJson())
+            val device = (0 until (state.optJSONArray("devices")?.length() ?: 0))
+                .mapNotNull { state.optJSONArray("devices")?.optJSONObject(it) }
+                .firstOrNull { it.optString("id") == deviceId }
+                ?: return "{\"ok\":false,\"error\":\"Камера не найдена\"}"
+            val online = device.optBoolean("online", false)
+            val secret = LanHubServer.sharedSecret
+            val pingStart = android.os.SystemClock.elapsedRealtime()
+            val res = LanCameraClient.callCamera(applicationContext, device, "/ping", org.json.JSONObject(), secret)
+            val rttMs = android.os.SystemClock.elapsedRealtime() - pingStart
+            if (res.optBoolean("ok")) LinkQualityMonitor.recordRtt(deviceId, rttMs)
+            val lq = LinkQualityMonitor.statusJson(applicationContext, deviceId, online && res.optBoolean("ok"))
+            val p2pAddr = device.optString("p2p_addr", "")
+            val ip = device.optString("address", "")
+            return org.json.JSONObject()
+                .put("ok", true)
+                .put("reachable", res.optBoolean("ok"))
+                .put("rtt_ms", if (res.optBoolean("ok")) rttMs else -1L)
+                .put("level", lq.optString("level"))
+                .put("rssi_dbm", lq.optInt("rssi_dbm"))
+                .put("has_lan", ip.isNotBlank() && ip != "127.0.0.1" && GuardEngine.isOnWifi(applicationContext))
+                .put("has_p2p", p2pAddr.isNotBlank())
+                .put("last_seen_ms", device.optLong("last_seen_ms", 0L))
+                .put("error", if (res.optBoolean("ok")) "" else res.optString("error", "Нет ответа"))
+                .toString()
+        }
+
         @JavascriptInterface
         fun setCameraTrap(enabled: Boolean) {
             getSharedPreferences("nokcam", Context.MODE_PRIVATE)

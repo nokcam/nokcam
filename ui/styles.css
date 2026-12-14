@@ -505,6 +505,11 @@ body.standby-active main { padding: 0; max-width: none; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
+/* WebView Android 7 (Chrome < 84) игнорирует flex gap — отступы иконкам задаём через margin. */
+@supports not (gap: 8px) {
+  .btn svg.ic, .hq-btn svg.ic, .hc-status .hc-icon + div { margin-right: 6px; }
+}
+
 @media (min-width: 860px) {
   body { padding-left: 224px; }
   .topbar, main { max-width: 780px; margin-left: 28px; margin-right: auto; }
