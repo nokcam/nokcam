@@ -366,7 +366,11 @@ class CameraController(
         } catch (e: Exception) { "Камера" }
 
     fun takeManualSnapshot(onSaved: (File) -> Unit) {
-        val capture = imageCapture ?: return
+        val capture = imageCapture
+        if (capture == null) {
+            Log.w("nokcam", "Ручной снимок невозможен: камера ещё не завершила инициализацию")
+            return
+        }
         val dir = File(context.filesDir, "events/snapshots").apply { mkdirs() }
         val file = File(dir, "manual_${dateFormat.format(Date())}.jpg")
         capture.takePicture(

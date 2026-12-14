@@ -31,8 +31,12 @@
     if (bridge && bridge.getLocalRole && bridge.getLocalRole() !== "Console") {
       pushZone(localZone);
       var localFrame = NK.getLastCamFrame ? NK.getLastCamFrame() : "";
-      var localCover = localFrame
-        ? '<div class="cam-cover"><span class="cam-cover-dot"><i></i></span><img src="data:image/jpeg;base64,' + localFrame + '" alt=""><span class="cam-cover-time">' + (lang === "ru" ? "Это устройство" : "This device") + '</span></div>'
+      var localSrc = localFrame ? "data:image/jpeg;base64," + localFrame : "";
+      if (!localSrc && bridge && bridge.getLocalCover) {
+        try { localSrc = bridge.getLocalCover() || ""; } catch (e) {}
+      }
+      var localCover = localSrc
+        ? '<div class="cam-cover"><span class="cam-cover-dot"><i></i></span><img src="' + localSrc + '" alt=""><span class="cam-cover-time">' + (lang === "ru" ? "Это устройство" : "This device") + '</span></div>'
         : '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Камера на связи" : "Camera ready") + '</span></div>';
       groups[localZone].push(
         '<div class="cam-tile' + (state.expandedCam === "local" ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'local\')">' +
@@ -190,6 +194,11 @@
     if (localMeta && devicesCount(core) > 0) {
       localMeta.className = "standby-conn local";
       localMeta.innerHTML = '<i></i>' + (lang === "ru" ? "Это устройство" : "This device");
+    }
+    // Как только появился первый кадр локальной камеры, заменяем заглушку плитки на живую обложку один раз.
+    if (!document.querySelector(".cam-cover img") && NK.getLastCamFrame && NK.getLastCamFrame()) {
+      NK.render();
+      return;
     }
     // Компактные метрики состояния под сеткой камер: обновляются без пересоздания плиток.
     var hsWifi = document.getElementById("hsWifi");

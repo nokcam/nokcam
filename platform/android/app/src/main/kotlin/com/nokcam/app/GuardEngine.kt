@@ -326,6 +326,9 @@ object GuardEngine {
         cameraController?.takeManualSnapshot(onSaved)
     }
 
+    /** Текущий кадр PreviewView для лёгкой обложки на главной (вызывать из главного потока). */
+    fun currentPreviewBitmap(): android.graphics.Bitmap? = previewView?.bitmap
+
     fun listCameras(): List<CameraController.CameraOption> {
         initRequired()
         return cameraController?.listCameras() ?: emptyList()

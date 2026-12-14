@@ -103,13 +103,45 @@ object H264StreamSession {
             val out = DataOutputStream(output)
             writeHeader(out)
             val drainThread = Thread({ drainEncoder() }, "nokcam-h264-drain").apply { start() }
+            var winStart = System.currentTimeMillis()
+            var writeNs = 0L
+            var dropsAtWinStart = 0L
+            var calmWindows = 0
+            var currentBitrate = BITRATE
             try {
                 while (running.get() && currentSessionId == mySessionId) {
                     val packet = frameQueue.poll(5, TimeUnit.SECONDS) ?: continue
                     if (packet.isEmpty()) break
+                    val w0 = System.nanoTime()
                     out.write(packet)
                     out.flush()
+                    writeNs += System.nanoTime() - w0
                     sentFrames++
+                    val now = System.currentTimeMillis()
+                    if (now - winStart >= 5_000L) {
+                        val blockedPct = writeNs / ((now - winStart) * 10_000L)
+                        val dropsDelta = droppedFrames - dropsAtWinStart
+                        if (blockedPct > 45 || dropsDelta > 10) {
+                            calmWindows = 0
+                            if (currentBitrate > 550_000) {
+                                currentBitrate = (currentBitrate - 200_000).coerceAtLeast(550_000)
+                                updateEncoderBitrate(currentBitrate)
+                                Log.i(TAG, "H.264 адаптация: битрейт снижен до ${currentBitrate / 1000} кбит/с (блокировка записи $blockedPct%, сбросов +$dropsDelta)")
+                            }
+                        } else if (blockedPct < 12 && dropsDelta == 0L) {
+                            calmWindows++
+                            if (calmWindows >= 3 && currentBitrate < 1_200_000) {
+                                currentBitrate = (currentBitrate + 200_000).coerceAtMost(1_200_000)
+                                updateEncoderBitrate(currentBitrate)
+                                Log.i(TAG, "H.264 адаптация: битрейт повышен до ${currentBitrate / 1000} кбит/с (блокировка $blockedPct%)")
+                            }
+                        } else {
+                            calmWindows = 0
+                        }
+                        winStart = now
+                        writeNs = 0L
+                        dropsAtWinStart = droppedFrames
+                    }
                 }
             } finally {
                 drainThread.interrupt()
@@ -348,6 +380,17 @@ object H264StreamSession {
             // Сеть отстаёт больше чем на ~300 мс: очищаем очередь и просим свежий ключевой кадр.
             frameQueue.clear()
             requestSyncFrame()
+        }
+    }
+
+    private fun updateEncoderBitrate(bitrate: Int) {
+        try {
+            val params = android.os.Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate)
+            }
+            encoder?.setParameters(params)
+        } catch (e: Exception) {
+            Log.w(TAG, "H.264: не удалось изменить битрейт: ${e.message}")
         }
     }
 

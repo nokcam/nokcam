@@ -629,6 +629,62 @@ class MainActivity : FragmentActivity() {
             return base.toString()
         }
 
+        /** Лёгкая обложка локальной камеры для главной: один снимок в кэш раз в 60 с, без MJPEG-стрима. */
+        @Volatile private var lastLocalCoverAt = 0L
+
+        @JavascriptInterface
+        fun getLocalCover(): String {
+            val cached = File(cacheDir, "local_cover.jpg")
+            if (cached.isFile && System.currentTimeMillis() - lastLocalCoverAt < 60_000L) {
+                return "data:image/jpeg;base64," + android.util.Base64.encodeToString(cached.readBytes(), android.util.Base64.NO_WRAP)
+            }
+            if (!hasCameraPermission() || !cached.parentFile.exists()) return ""
+            val latch = java.util.concurrent.CountDownLatch(1)
+            runOnUiThread {
+                GuardEngine.takeManualSnapshot { file ->
+                    try {
+                        val src = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                        if (src != null) {
+                            val scale = 480f / src.width
+                            val thumb = android.graphics.Bitmap.createScaledBitmap(src, 480, (src.height * scale).toInt().coerceAtLeast(1), true)
+                            cached.outputStream().use { thumb.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, it) }
+                            if (thumb !== src) thumb.recycle()
+                            src.recycle()
+                            lastLocalCoverAt = System.currentTimeMillis()
+                        }
+                    } catch (e: Exception) {
+                        Log.w("nokcam", "Не удалось создать обложку локальной камеры: ${e.message}")
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            }
+            latch.await(4, java.util.concurrent.TimeUnit.SECONDS)
+            if (!cached.isFile) {
+                // Если ImageCapture ещё не привязан при первом показе главной, берём текущий кадр PreviewView.
+                val pvLatch = java.util.concurrent.CountDownLatch(1)
+                runOnUiThread {
+                    try {
+                        val bmp = GuardEngine.currentPreviewBitmap()
+                        if (bmp != null && bmp.width > 0) {
+                            val scale = 480f / bmp.width
+                            val thumb = android.graphics.Bitmap.createScaledBitmap(bmp, 480, (bmp.height * scale).toInt().coerceAtLeast(1), true)
+                            cached.outputStream().use { thumb.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, it) }
+                            if (thumb !== bmp) thumb.recycle()
+                            bmp.recycle()
+                            lastLocalCoverAt = System.currentTimeMillis()
+                        }
+                    } catch (e: Exception) {
+                        Log.w("nokcam", "Не удалось снять обложку с PreviewView: ${e.message}")
+                    } finally {
+                        pvLatch.countDown()
+                    }
+                }
+                pvLatch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            return if (cached.isFile) "data:image/jpeg;base64," + android.util.Base64.encodeToString(cached.readBytes(), android.util.Base64.NO_WRAP) else ""
+        }
+
         @JavascriptInterface
         fun getSnapshotThumb(path: String): String {
             return try {
