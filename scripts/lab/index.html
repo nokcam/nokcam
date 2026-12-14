@@ -24,6 +24,8 @@
     .screen { aspect-ratio: 16 / 10; background: #000; border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
     .screen img { width: 100%; height: 100%; object-fit: contain; display: none; }
     .screen canvas { width: 100%; height: 100%; object-fit: contain; display: none; background: #000; }
+    .screen:fullscreen { border: none; border-radius: 0; }
+    .screen:fullscreen canvas, .screen:fullscreen video { width: 100vw; height: 100vh; }
     .placeholder { color: var(--muted); font-size: 13px; text-align: center; padding: 12px; }
     .badge { position: absolute; top: 8px; left: 8px; background: rgba(0,0,0,.72); padding: 3px 8px; border-radius: 5px; font-size: 12px; }
     .status { margin-top: 10px; font-size: 13px; }
@@ -103,9 +105,21 @@
   <script>
     (function () {
       var cards = document.querySelectorAll(".card");
-      Array.prototype.forEach.call(cards, function (card) {
+      Array.prototype.forEach.call(cards, function (card, idx) {
         var hostEl = card.querySelector(".host");
         var portEl = card.querySelector(".port");
+        try {
+          var savedHost = localStorage.getItem("nokcam_lab_host_" + idx);
+          var savedPort = localStorage.getItem("nokcam_lab_port_" + idx);
+          if (savedHost) hostEl.value = savedHost;
+          if (savedPort) portEl.value = savedPort;
+        } catch (e) {}
+        function rememberAddress() {
+          try {
+            localStorage.setItem("nokcam_lab_host_" + idx, hostEl.value.trim());
+            localStorage.setItem("nokcam_lab_port_" + idx, portEl.value.trim());
+          } catch (e) {}
+        }
         var img = card.querySelector("img");
         var video = card.querySelector("video");
         var ph = card.querySelector(".placeholder");
@@ -120,6 +134,9 @@
         var ctx2d = canvas.getContext("2d");
         var h264Abort = null;
         var h264Decoder = null;
+        var h264AudioDecoder = null;
+        var h264AudioCtx = null;
+        var h264Gain = null;
         var probeCanvas = document.createElement("canvas");
         probeCanvas.width = 16;
         probeCanvas.height = 16;
@@ -144,6 +161,8 @@
           }
           if (h264Abort) { h264Abort.abort(); h264Abort = null; }
           if (h264Decoder) { try { h264Decoder.close(); } catch (e) {} h264Decoder = null; }
+          if (h264AudioDecoder) { try { h264AudioDecoder.close(); } catch (e) {} h264AudioDecoder = null; }
+          if (h264AudioCtx) { try { h264AudioCtx.close(); } catch (e) {} h264AudioCtx = null; h264Gain = null; }
           canvas.style.display = "none";
           video.pause();
           video.srcObject = null;
@@ -162,11 +181,16 @@
         var rot = 0;
         card.querySelector(".act-mute").addEventListener("click", function () {
           video.muted = !video.muted;
+          if (h264Gain && h264AudioCtx) {
+            if (h264AudioCtx.state === "suspended") h264AudioCtx.resume();
+            h264Gain.gain.value = video.muted ? 0 : (card.querySelector(".vol").value / 100);
+          }
           this.textContent = video.muted ? "🔇" : "🔊";
         });
         card.querySelector(".vol").addEventListener("input", function () {
           video.volume = this.value / 100;
           video.muted = video.volume === 0;
+          if (h264Gain) h264Gain.gain.value = video.muted ? 0 : (this.value / 100);
           card.querySelector(".act-mute").textContent = video.muted ? "🔇" : "🔊";
         });
         card.querySelector(".act-rotate").addEventListener("click", function () {
@@ -174,11 +198,13 @@
           video.style.transform = "rotate(" + rot + "deg)";
         });
         card.querySelector(".act-fs").addEventListener("click", function () {
-          if (video.requestFullscreen) video.requestFullscreen();
-          else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+          var target = card.querySelector(".screen");
+          if (target.requestFullscreen) target.requestFullscreen();
+          else if (video.webkitEnterFullscreen && video.style.display !== "none") video.webkitEnterFullscreen();
         });
 
         card.querySelector(".act-probe").addEventListener("click", function () {
+          rememberAddress();
           setStatus("проверяю…");
           log.textContent = "Запрос к " + address() + " …";
           var url = "/api/probe?host=" + encodeURIComponent(hostEl.value.trim()) +
@@ -207,6 +233,7 @@
 
         card.querySelector(".act-stream").addEventListener("click", function () {
           stop();
+          rememberAddress();
           ph.textContent = "Подключение к камере…";
           ph.style.display = "block";
           img.style.display = "block";
@@ -282,19 +309,56 @@
 
         card.querySelector(".act-h264").addEventListener("click", function () {
           stop();
+          rememberAddress();
           if (typeof VideoDecoder === "undefined") {
-            setStatus("WebCodecs не поддерживается в этом браузере", "err");
+            setStatus("WebCodecs недоступен: откройте стенд на этом ПК через http://localhost:8899/", "err");
+            log.textContent = "Браузер включает WebCodecs только на адресе localhost или по HTTPS.\nОткройте http://localhost:8899/ вместо " + location.host;
             return;
           }
           h264Abort = new AbortController();
           var signal = h264Abort.signal;
+          // Создаём AudioContext в момент клика (жест пользователя), чтобы браузер разрешил звук.
+          var AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) {
+            h264AudioCtx = new AC({ latencyHint: "interactive" });
+            h264Gain = h264AudioCtx.createGain();
+            h264Gain.gain.value = card.querySelector(".act-mute").textContent === "🔇" ? 0 : (card.querySelector(".vol").value / 100);
+            h264Gain.connect(h264AudioCtx.destination);
+          }
           canvas.style.display = "block";
           badge.hidden = false;
           badge.textContent = "H.264: подключение…";
           setStatus("H.264: открываю поток…");
           var lines = [];
-          var frames = 0, skipped = 0, bytes = 0, lastFrames = 0, lastBytes = 0, lastAt = Date.now();
+          var frames = 0, audioFrames = 0, skipped = 0, bytes = 0, lastFrames = 0, lastBytes = 0, lastAt = Date.now();
           var rotation = 0;
+          var nextAudioAt = 0;
+          function playAudioData(data) {
+            if (!h264AudioCtx || !h264Gain) { data.close(); return; }
+            try {
+              var framesCount = data.numberOfFrames;
+              var chCount = data.numberOfChannels;
+              var sr = data.sampleRate;
+              var buf = h264AudioCtx.createBuffer(chCount, framesCount, sr);
+              for (var c = 0; c < chCount; c++) {
+                var chData = new Float32Array(framesCount);
+                data.copyTo(chData, { planeIndex: c, format: "f32-planar" });
+                buf.copyToChannel(chData, c);
+              }
+              var src = h264AudioCtx.createBufferSource();
+              src.buffer = buf;
+              src.connect(h264Gain);
+              var now = h264AudioCtx.currentTime;
+              if (nextAudioAt < now + 0.04 || nextAudioAt > now + 0.5) nextAudioAt = now + 0.04;
+              src.start(nextAudioAt);
+              nextAudioAt += framesCount / sr;
+              audioFrames++;
+            } catch (e) {
+              lines.push("⚠️ Звук: " + e.message);
+            } finally {
+              data.close();
+            }
+          }
           var decoder = new VideoDecoder({
             output: function (frame) {
               try {
@@ -319,7 +383,8 @@
             var kbps = Math.round((bytes - lastBytes) * 8 / dt / 1000);
             lastFrames = frames; lastBytes = bytes; lastAt = now;
             var q = decoder.state === "configured" ? decoder.decodeQueueSize : "-";
-            badge.textContent = "H.264 · " + canvas.width + "×" + canvas.height + " · " + fps + " к/с · " + kbps + " кбит/с · очередь: " + q + (skipped ? " · пропущено: " + skipped : "");
+            badge.textContent = "H.264 · " + canvas.width + "×" + canvas.height + " · " + fps + " к/с · " + kbps + " кбит/с" +
+              (audioFrames > 0 ? " · 🔊 звук: " + audioFrames : "") + " · очередь: " + q + (skipped ? " · пропущено: " + skipped : "");
           }, 1000);
 
           fetch("/api/h264?host=" + encodeURIComponent(hostEl.value.trim()) +
@@ -352,6 +417,12 @@
                   if (len <= 0 || len > 4000000) throw new Error("Некорректный размер кадра: " + len);
                   return readExact(len).then(function (payload) {
                     bytes += len;
+                    if (type === 3) {
+                      if (h264AudioDecoder && h264AudioDecoder.state === "configured") {
+                        h264AudioDecoder.decode(new EncodedAudioChunk({ type: "key", timestamp: pts, data: payload }));
+                      }
+                      return;
+                    }
                     if (decoder.state !== "configured") return;
                     var isKey = (flags & 1) !== 0;
                     if (!isKey && decoder.decodeQueueSize > 4) { skipped++; return; }
@@ -372,6 +443,25 @@
                     var cfg = JSON.parse(new TextDecoder().decode(jb));
                     rotation = cfg.rotation || 0;
                     lines.push("Поток NOKH: " + cfg.width + "×" + cfg.height + ", поворот=" + rotation + "°, кодек=" + cfg.codec);
+                    if (cfg.audio && typeof AudioDecoder !== "undefined") {
+                      try {
+                        h264AudioDecoder = new AudioDecoder({
+                          output: playAudioData,
+                          error: function (err) { lines.push("❌ AAC-декодер: " + err.message); log.textContent = lines.join("\n"); }
+                        });
+                        h264AudioDecoder.configure({
+                          codec: cfg.audio.codec,
+                          sampleRate: cfg.audio.sampleRate,
+                          numberOfChannels: cfg.audio.channels,
+                          description: new Uint8Array(cfg.audio.config)
+                        });
+                        lines.push("Звук AAC: " + cfg.audio.sampleRate + " Гц, " + cfg.audio.channels + " канал — нажмите 🔊 для прослушивания");
+                      } catch (e) {
+                        lines.push("⚠️ Звук не настроен: " + e.message);
+                      }
+                    } else {
+                      lines.push("Звук в этом потоке отсутствует");
+                    }
                     return VideoDecoder.isConfigSupported({ codec: cfg.codec, optimizeForLatency: true }).then(function (sup) {
                       if (!sup.supported) {
                         lines.push("Кодек " + cfg.codec + " не поддержан, пробую avc1.640028");
@@ -399,6 +489,7 @@
 
         card.querySelector(".act-webrtc").addEventListener("click", function () {
           stop();
+          rememberAddress();
           rtcStarted = true;
           ph.textContent = "Согласование WebRTC (ICE + DTLS)…";
           ph.style.display = "block";
