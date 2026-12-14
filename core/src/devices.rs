@@ -31,6 +31,9 @@ pub struct PeerDevice {
     pub p2p_addr: Option<String>,
     pub last_seen_ms: i64,
     pub online: bool,
+    /// Сторож уже отправил тревогу о молчании этой камеры (сбрасывается при восстановлении).
+    #[serde(default)]
+    pub watchdog_alerted: bool,
     pub epoch: u64,
 }
 
@@ -265,6 +268,7 @@ impl DeviceRegistry {
             p2p_addr: req.p2p_addr.filter(|s| !s.trim().is_empty()),
             last_seen_ms: now_ms,
             online: true,
+            watchdog_alerted: false,
             epoch: self.current_epoch,
         };
         self.devices.retain(|d| d.id != peer.id);
@@ -338,6 +342,33 @@ impl DeviceRegistry {
         if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
             d.online = false;
         }
+    }
+
+    /// Сторож камер на хабе: помечает молчащих дольше `timeout_ms` офлайн и возвращает
+    /// имена тех, кто только что пропал (`newly_offline`) и тех, кто только что вернулся (`recovered`).
+    pub fn check_camera_watchdog(
+        &mut self,
+        now_ms: i64,
+        timeout_ms: i64,
+    ) -> (Vec<String>, Vec<String>) {
+        let mut newly_offline = Vec::new();
+        let mut recovered = Vec::new();
+        for d in self.devices.iter_mut() {
+            if d.role == DeviceRole::Console {
+                continue;
+            }
+            let silent = d.last_seen_ms > 0 && now_ms - d.last_seen_ms > timeout_ms;
+            if silent && !d.watchdog_alerted {
+                d.watchdog_alerted = true;
+                d.online = false;
+                newly_offline.push(d.name.clone());
+            } else if !silent && d.watchdog_alerted {
+                d.watchdog_alerted = false;
+                d.online = true;
+                recovered.push(d.name.clone());
+            }
+        }
+        (newly_offline, recovered)
     }
 
     /// Удалить камеру из системы (отвязка с головного устройства).
@@ -618,6 +649,26 @@ mod tests {
         ));
         assert_eq!(reg.current_epoch, 2);
         assert_eq!(reg.local_role, DeviceRole::Hub);
+    }
+
+    #[test]
+    fn camera_watchdog_detects_silence_and_recovery_once() {
+        let mut reg = DeviceRegistry::default();
+        let offer = reg.create_pairing_offer(1_000);
+        let (peer, _) = reg
+            .accept_pairing(req(&offer.code, "Крыльцо", "pk-1"), 1_100)
+            .unwrap();
+        let t = peer.last_seen_ms + 300_001;
+        let (off, rec) = reg.check_camera_watchdog(t, 300_000);
+        assert_eq!(off, vec!["Крыльцо".to_string()]);
+        assert!(rec.is_empty());
+        // Повторная проверка не шлёт дубликат тревоги.
+        let (off2, _) = reg.check_camera_watchdog(t + 1_000, 300_000);
+        assert!(off2.is_empty());
+        // Камера вышла на связь — хаб сообщает о восстановлении один раз.
+        reg.mark_seen(&peer.id, t + 2_000);
+        let (_, rec2) = reg.check_camera_watchdog(t + 3_000, 300_000);
+        assert_eq!(rec2, vec!["Крыльцо".to_string()]);
     }
 
     #[test]

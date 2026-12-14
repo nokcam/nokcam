@@ -574,6 +574,32 @@ object GuardEngine {
                     }
                 }
             }
+            // Сторож камер на хабе: предупреждаем, если камера молчит >5 минут, и сообщаем о возвращении.
+            if (guardMode == "armed" && ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("local_role", "Hub") == "Hub" && System.currentTimeMillis() % 60_000L < 2_100L) {
+                ioExecutor.execute {
+                    try {
+                        val res = org.json.JSONObject(NativeBridge.checkCameraWatchdog(System.currentTimeMillis(), 5 * 60_000L))
+                        val off = res.optJSONArray("offline")
+                        val rec = res.optJSONArray("recovered")
+                        if ((off != null && off.length() > 0) || (rec != null && rec.length() > 0)) {
+                            val tk = SecretStore(ctx).getToken()
+                            val owner = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+                            if (tk != null && owner != 0L) {
+                                val parts = mutableListOf<String>()
+                                if (off != null && off.length() > 0) {
+                                    parts.add("⚠️ Камера не выходит на связь более 5 минут: ${(0 until off.length()).joinToString { off.getString(it) }}")
+                                }
+                                if (rec != null && rec.length() > 0) {
+                                    parts.add("✅ Камера снова на связи: ${(0 until rec.length()).joinToString { rec.getString(it) }}")
+                                }
+                                NativeBridge.sendTelegramMessage(tk, owner, parts.joinToString("\n"))
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w("nokcam", "Ошибка сторожа камер: ${e.message}", e)
+                    }
+                }
+            }
             // Дежурный снимок-обложка плитки раз в 5 минут, пока охрана активна (без записи в ленту событий).
             if (guardMode == "armed" && System.currentTimeMillis() - lastCoverRefreshMs > 5 * 60_000L) {
                 lastCoverRefreshMs = System.currentTimeMillis()
