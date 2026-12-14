@@ -336,7 +336,7 @@ object GuardEngine {
 
     fun getZoomState(): String = cameraController?.zoomInfo() ?: "{\"ok\":false}"
 
-    fun selectedCameraId(): String? = cameraController?.selectedCameraId
+    fun selectedCameraId(): String? = cameraController?.currentCameraId()
 
     fun setZoom(ratio: Float): String = cameraController?.setZoom(ratio) ?: "{\"ok\":false}"
 
@@ -512,7 +512,8 @@ object GuardEngine {
             if (guardMode == "armed") motionMonitor?.start() else motionMonitor?.stop()
             if (guardMode == "armed" && cameraRunning) checkLensCover(ctx)
             // Сторож зависшей камеры (ТЗ, п. 5.10 CAM-01): нет кадров > 12 с при активной охране.
-            if (guardMode == "armed" && cameraRunning) {
+            // Во время WebRTC-эфира сессия перестраивается под второй Preview, поэтому автопереключение не трогаем.
+            if (guardMode == "armed" && cameraRunning && !WebRtcSession.isOutgoingActive()) {
                 val lastFrame = cameraController?.lastAnalysisAtMs ?: 0L
                 if (lastFrame > 0L && System.currentTimeMillis() - lastFrame > 12_000L) {
                     val cams = cameraController?.listCameras().orEmpty()

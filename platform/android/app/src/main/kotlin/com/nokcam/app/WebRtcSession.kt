@@ -497,6 +497,17 @@ object WebRtcSession {
                     org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
                     RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
                 )
+                try {
+                    // Просим аппаратный H.264 первым в offer, чтобы камера не выбирала программный VP8.
+                    val caps = f.getRtpSenderCapabilities(org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+                    val h264 = caps.codecs.filter { it.name.equals("H264", ignoreCase = true) }
+                    if (h264.isNotEmpty()) {
+                        pc.transceivers.firstOrNull { it.mediaType == org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+                            ?.setCodecPreferences(h264 + caps.codecs.filter { !it.name.equals("H264", ignoreCase = true) })
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Не удалось задать приоритет H.264 в offer: ${e.message}")
+                }
                 pc.addTransceiver(
                     org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
                     RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
