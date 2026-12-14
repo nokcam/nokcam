@@ -70,6 +70,8 @@ object LanCameraClient {
                         .putBoolean("prefer_webrtc", cfg.optBoolean("prefer_webrtc", true))
                         .putInt("clip_secs", cfg.optInt("clip_secs", 15))
                         .putString("object_timezone", cfg.optString("timezone", ""))
+                        .putString("ice_servers_json", cfg.optJSONArray("ice_servers")?.toString() ?: "")
+                    WebRtcSession.setIceServersJson(cfg.optJSONArray("ice_servers")?.toString())
                 }
                 editor.apply()
             }

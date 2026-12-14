@@ -104,6 +104,19 @@ pub struct SystemConfig {
     pub clip_secs: u16,
     #[serde(default)]
     pub timezone: String,
+    /// STUN/TURN-серверы для WebRTC; пустой список — только прямые кандидаты в локальной сети.
+    #[serde(default)]
+    pub ice_servers: Vec<IceServerConfig>,
+}
+
+/// Описание ICE-сервера для WebRTC (STUN или TURN).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IceServerConfig {
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub credential: String,
 }
 
 fn default_analysis_fps() -> u8 {
@@ -128,6 +141,7 @@ impl SystemConfig {
             prefer_webrtc: profile.codecs.iter().any(|c| c.contains("h264")) && !old_os,
             clip_secs: if low_mem { 10 } else { 15 },
             timezone: profile.timezone.clone(),
+            ice_servers: Vec::new(),
         }
     }
 }
