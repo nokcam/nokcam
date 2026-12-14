@@ -332,6 +332,14 @@ body.standby-active main { padding: 0; max-width: none; }
 @supports (height: 100dvh) {
   .home-screen { height: calc(100dvh - 140px); }
 }
+.home-arming-banner {
+  background: var(--primary-container); color: var(--on-primary-container);
+  border-radius: 18px; padding: 12px 14px; margin-bottom: 8px; flex: none;
+}
+.hab-timer { margin-left: auto; font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+.hab-timer small { font-size: 14px; font-weight: 500; opacity: 0.8; margin-left: 2px; }
+.home-arming-banner .hab-actions .btn.secondary { background: rgba(255,255,255,0.22); border-color: transparent; color: inherit; }
+.home-arming-banner .hab-actions .btn:not(.secondary) { background: var(--surface-lowest); color: var(--on-surface); }
 .home-control {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   background: var(--surface-lowest); border: 1px solid var(--outline-variant);
