@@ -429,8 +429,15 @@
                   var pts = Number(dv.getBigUint64(2, false));
                   var len = dv.getUint32(10, false);
                   if (len <= 0 || len > 4000000) throw new Error("Некорректный размер кадра: " + len);
-                  return readExact(len).then(function (payload) {
+                    return readExact(len).then(function (payload) {
                     bytes += len;
+                    if (type === 1) {
+                      try {
+                        var upd = JSON.parse(new TextDecoder().decode(payload));
+                        if (typeof upd.rotation === "number") rotation = upd.rotation;
+                      } catch (e) {}
+                      return;
+                    }
                     if (type === 3) {
                       if (h264AudioDecoder && h264AudioDecoder.state === "configured") {
                         h264AudioDecoder.decode(new EncodedAudioChunk({ type: "key", timestamp: pts, data: payload }));
@@ -450,9 +457,10 @@
               }
               return readExact(5).then(function (head) {
                 if (String.fromCharCode(head[0], head[1], head[2], head[3]) !== "NOKH") throw new Error("Неверная магия потока");
-                return readExact(5).then(function (ch) {
+                return readExact(14).then(function (ch) {
+                  if (ch[0] !== 1) throw new Error("Ожидался кадр конфигурации");
                   var dv = new DataView(ch.buffer);
-                  var jsonLen = dv.getUint32(1, false);
+                  var jsonLen = dv.getUint32(10, false);
                   return readExact(jsonLen).then(function (jb) {
                     var cfg = JSON.parse(new TextDecoder().decode(jb));
                     rotation = cfg.rotation || 0;

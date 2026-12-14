@@ -110,6 +110,8 @@ class H264PlayerView @JvmOverloads constructor(
             if (input.readUnsignedByte() != 1) throw IllegalStateException("Неподдерживаемая версия NOKH")
 
             if (input.readUnsignedByte() != 1) throw IllegalStateException("Ожидался заголовок конфигурации")
+            input.readUnsignedByte() // флаги
+            input.readLong() // pts
             val cfgLen = input.readInt()
             val cfgBytes = ByteArray(cfgLen)
             input.readFully(cfgBytes)
@@ -150,6 +152,18 @@ class H264PlayerView @JvmOverloads constructor(
                 statBytes += len
 
                 when (type) {
+                    1 -> {
+                        // Обновление конфигурации на лету (например, камеру повернули во время эфира).
+                        val cfg = JSONObject(String(payload, Charsets.UTF_8))
+                        val newRot = cfg.optInt("rotation", rotationDegrees)
+                        if (newRot != rotationDegrees) {
+                            rotationDegrees = newRot
+                            post {
+                                requestLayout()
+                                applyVideoTransform()
+                            }
+                        }
+                    }
                     2 -> {
                         val v = videoCodec ?: continue
                         val isKey = (flags and 1) != 0
