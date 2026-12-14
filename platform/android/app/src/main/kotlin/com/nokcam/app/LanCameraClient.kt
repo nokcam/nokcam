@@ -27,10 +27,9 @@ object LanCameraClient {
         zone: String = "Основная",
     ): JSONObject {
         // Поднимаем P2P-клиент заранее, чтобы передать «мозгу» наш настоящий публичный ключ.
-        val p2pPort = p2pAddrJson?.let { raw ->
-            val started = P2pTransport.ensureClient(ctx, raw)
-            if (started.optBoolean("ok")) started.optInt("port", 0) else 0
-        } ?: 0
+        if (!p2pAddrJson.isNullOrBlank()) {
+            P2pTransport.ensureClient(ctx, p2pAddrJson)
+        }
         val ownKey = P2pTransport.clientStatus().optString("endpoint_id", "").ifEmpty {
             "local-${android.os.Build.MODEL}"
         }
@@ -47,10 +46,15 @@ object LanCameraClient {
             JSONObject().put("ok", false)
         }
         var usedP2p = false
-        if (!res.optBoolean("ok") && p2pPort > 0) {
-            Log.i(TAG, "Прямой адрес «мозга» недоступен — пробуем через P2P-туннель")
-            res = postJson("http://127.0.0.1:$p2pPort/pair", body, null, timeoutMs = 20_000)
-            usedP2p = res.optBoolean("ok")
+        if (!res.optBoolean("ok") && !p2pAddrJson.isNullOrBlank()) {
+            // За время ожидания LAN-таймаута фоновый цикл мог переключить клиентский узел —
+            // перед самым запросом берём актуальный живой порт именно для этого адреса «мозга».
+            val activePort = P2pTransport.ensureClient(ctx, p2pAddrJson).optInt("port", 0)
+            if (activePort > 0) {
+                Log.i(TAG, "Прямой адрес «мозга» недоступен — пробуем через P2P-туннель")
+                res = postJson("http://127.0.0.1:$activePort/pair", body, null, timeoutMs = 20_000)
+                usedP2p = res.optBoolean("ok")
+            }
         }
 
         if (res.optBoolean("ok")) {
