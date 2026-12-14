@@ -444,7 +444,7 @@
       if (bridge && bridge.startWebRtcLive) {
         var wr = JSON.parse(bridge.startWebRtcLive(id));
         if (wr.ok) {
-          NK.toast(lang === "ru" ? "WebRTC H.264 · для закрытия нажмите ✕" : "WebRTC H.264 · tap ✕ to close");
+          NK.toast(lang === "ru" ? "WebRTC · 🔊 звук, удерживайте 🎤 чтобы сказать, ✕ — закрыть" : "WebRTC · 🔊 audio, hold 🎤 to talk, ✕ to close");
           return;
         }
       }
@@ -457,6 +457,27 @@
       NK.openSheet('<h2>' + (lang === "ru" ? "Камера · прямой эфир (MJPEG)" : "Camera · live (MJPEG)") + '</h2>' +
         '<iframe src="' + esc(res.proxy_url) + '" style="display:block;width:100%;height:220px;border:0;border-radius:12px;background:#0b1220" title="live"></iframe>' +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + '</button>');
+    },
+    remoteCamVoice: function (id) {
+      var ru = state.lang === "ru";
+      if (!state.voiceRecording) {
+        if (!bridge || !bridge.startVoiceClip || !bridge.startVoiceClip()) {
+          NK.toast(ru ? "Разрешите доступ к микрофону и нажмите ещё раз" : "Allow microphone access and tap again");
+          return;
+        }
+        state.voiceRecording = id;
+        NK.toast(ru ? "🎤 Идёт запись… Нажмите «Голосовое» ещё раз для отправки" : "🎤 Recording… Tap Voice again to send");
+        return;
+      }
+      if (state.voiceRecording !== id) {
+        if (bridge && bridge.cancelVoiceClip) bridge.cancelVoiceClip();
+        state.voiceRecording = null;
+        NK.toast(ru ? "Запись отменена" : "Recording cancelled");
+        return;
+      }
+      var res = JSON.parse(bridge.stopVoiceClip(id));
+      state.voiceRecording = null;
+      NK.toast(res.ok ? (ru ? "Голосовое воспроизводится на камере" : "Voice clip playing on camera") : (res.error || "Error"));
     },
     remoteCamSnapshot: function (id) {
       var res = JSON.parse(bridge.hubCameraRequest("snapshot", id, false, 0));
