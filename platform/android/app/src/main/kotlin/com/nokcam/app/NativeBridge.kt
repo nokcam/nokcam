@@ -80,6 +80,12 @@ object NativeBridge {
     external fun getHubSyncJson(): String
 
     @JvmStatic
+    external fun noteHubAlive(epoch: Long, nowMs: Long): Boolean
+
+    @JvmStatic
+    external fun checkHubFailover(localDeviceId: String, reachableJson: String, nowMs: Long): Boolean
+
+    @JvmStatic
     external fun initP2pContext(appContext: android.content.Context)
 
     @JvmStatic

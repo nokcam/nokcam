@@ -60,6 +60,10 @@ pub struct SystemTicket {
     pub epoch: u64,
     #[serde(default)]
     pub config: Option<SystemConfig>,
+    /// Список уже сопряжённых камер системы (без пультов), чтобы новое устройство
+    /// могло связываться с ними напрямую по P2P, минуя центральный хаб.
+    #[serde(default)]
+    pub peers: Vec<PeerDevice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,6 +276,12 @@ impl DeviceRegistry {
         let config = req.profile.map(|p| {
             SystemConfig::for_device(self.current_epoch, self.successor_order.clone(), &p)
         });
+        let peers = self
+            .devices
+            .iter()
+            .filter(|d| d.role != DeviceRole::Console && d.id != peer.id)
+            .cloned()
+            .collect();
         Ok((
             peer,
             SystemTicket {
@@ -279,6 +289,7 @@ impl DeviceRegistry {
                 shared_secret: self.shared_secret.clone(),
                 epoch: self.current_epoch,
                 config,
+                peers,
             },
         ))
     }
@@ -408,17 +419,33 @@ impl DeviceRegistry {
     /// Проверка цепного переключения: если «мозг» молчит >45 с и это устройство следующее в очереди,
     /// оно принимает управление с увеличением эпохи (защита от split-brain).
     pub fn check_hub_failover(&mut self, local_device_id: &str, now_ms: i64) -> bool {
+        self.check_hub_failover_reachable(local_device_id, &[], now_ms)
+    }
+
+    /// Вариант с учётом доступности соседей: если первый в очереди преемник тоже офлайн,
+    /// роль подхватывает первый доступный (`reachable_peer_ids`) узел, а не вся система встаёт.
+    pub fn check_hub_failover_reachable(
+        &mut self,
+        local_device_id: &str,
+        reachable_peer_ids: &[String],
+        now_ms: i64,
+    ) -> bool {
         if self.local_role == DeviceRole::Hub {
             return false;
         }
-        let is_next = self
-            .successor_order
-            .first()
+        let first_available = if reachable_peer_ids.is_empty() {
+            self.successor_order.first()
+        } else {
+            self.successor_order
+                .iter()
+                .find(|id| reachable_peer_ids.contains(id))
+        };
+        let is_next_available = first_available
             .map(|id| id == local_device_id)
             .unwrap_or(false);
         let silent =
             self.hub_last_seen_ms > 0 && now_ms - self.hub_last_seen_ms > HUB_SILENCE_TIMEOUT_MS;
-        if is_next && silent {
+        if is_next_available && silent {
             self.current_epoch += 1;
             self.local_role = DeviceRole::Hub;
             return true;
@@ -529,6 +556,68 @@ mod tests {
         // Вернувшийся старый «мозг» с эпохой 1 отклоняется.
         assert!(!reg.note_hub_alive(1, 60_000));
         assert!(reg.note_hub_alive(2, 61_000));
+    }
+
+    #[test]
+    fn ticket_includes_existing_camera_peers_without_consoles() {
+        let mut reg = DeviceRegistry::default();
+        let o1 = reg.create_pairing_offer(1_000);
+        let mut r1 = req(&o1.code, "Крыльцо", "pk-1");
+        r1.p2p_addr = Some("{\"id\":\"pk-1\"}".into());
+        let (cam1, ticket1) = reg.accept_pairing(r1, 1_100).unwrap();
+        assert!(ticket1.peers.is_empty());
+
+        let o2 = reg.create_pairing_offer(2_000);
+        let (_, ticket2) = reg
+            .accept_pairing(req(&o2.code, "Гараж", "pk-2"), 2_100)
+            .unwrap();
+        assert_eq!(ticket2.peers.len(), 1);
+        assert_eq!(ticket2.peers[0].id, cam1.id);
+        assert_eq!(
+            ticket2.peers[0].p2p_addr.as_deref(),
+            Some("{\"id\":\"pk-1\"}")
+        );
+
+        let o3 = reg.create_pairing_offer(3_000);
+        let mut rc = req(&o3.code, "Пульт", "pk-c");
+        rc.role = DeviceRole::Console;
+        let (_, ticket_console) = reg.accept_pairing(rc, 3_100).unwrap();
+        assert_eq!(ticket_console.peers.len(), 2);
+        assert!(
+            ticket_console
+                .peers
+                .iter()
+                .all(|p| p.role != DeviceRole::Console)
+        );
+
+        // Старый JSON без поля peers десериализуется в пустой список.
+        let legacy = r#"{"system_id":"sys-1","shared_secret":"sec-1","epoch":1}"#;
+        let parsed: SystemTicket = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.peers.is_empty());
+    }
+
+    #[test]
+    fn failover_skips_offline_first_successor() {
+        let mut reg = DeviceRegistry {
+            local_role: DeviceRole::Camera,
+            successor_order: vec!["cam-1".into(), "cam-2".into()],
+            hub_last_seen_ms: 10_000,
+            ..DeviceRegistry::default()
+        };
+        // Первый в очереди офлайн, доступен только cam-2 — он и должен принять управление.
+        let reachable = vec!["cam-2".to_string()];
+        assert!(!reg.check_hub_failover_reachable(
+            "cam-1",
+            &reachable,
+            10_000 + HUB_SILENCE_TIMEOUT_MS + 1
+        ));
+        assert!(reg.check_hub_failover_reachable(
+            "cam-2",
+            &reachable,
+            10_000 + HUB_SILENCE_TIMEOUT_MS + 1
+        ));
+        assert_eq!(reg.current_epoch, 2);
+        assert_eq!(reg.local_role, DeviceRole::Hub);
     }
 
     #[test]
