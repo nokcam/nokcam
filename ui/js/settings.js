@@ -440,6 +440,7 @@
       NK.go("test");
     },
     confirmArm: function () {
+      NK.haptic(12);
       NK.closeSheet();
       state.preFlight = null;
       state.armScheduled = false;
@@ -633,6 +634,7 @@
       }
     },
     markFalse: function (id) {
+      NK.haptic(10);
       var res = bridge && bridge.markFalseAlarm ? JSON.parse(bridge.markFalseAlarm(id)) : { ok: true };
       if (!res.ok) { NK.toast(res.error || "Error"); return; }
       NK.render();

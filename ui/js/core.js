@@ -147,6 +147,13 @@
     }
   }
 
+  /** Короткая тактильная отдача при ключевых действиях (если поддерживается WebView). */
+  function haptic(ms) {
+    try {
+      if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(ms || 10);
+    } catch (e) {}
+  }
+
   var pendingConfirm = null;
   /** Фирменное подтверждение в нижней шторке вместо системного confirm() (ES5, Android 7+). */
   function confirmAction(opts) {
@@ -277,7 +284,7 @@
     bridge: bridge, saved: saved, state: state, STR: STR,
     t: t, persist: persist, esc: esc, ic: ic, go: go, toggleHtml: toggleHtml,
     applyTheme: applyTheme, toast: toast, openSheet: openSheet, closeSheet: closeSheet,
-    confirmAction: confirmAction, acceptConfirm: acceptConfirm,
+    confirmAction: confirmAction, acceptConfirm: acceptConfirm, haptic: haptic,
     refreshCore: refreshCore, refreshStorage: refreshStorage, refreshWifi: refreshWifi,
     startPreview: startPreview, fmtTime: fmtTime, fmtElapsed: fmtElapsed,
     updateRecBadge: updateRecBadge, gridHtml: gridHtml,
