@@ -108,8 +108,13 @@ object H264StreamSession {
             var dropsAtWinStart = 0L
             var calmWindows = 0
             var currentBitrate = BITRATE
+            var sentRotation = sensorRotationDegrees
             try {
                 while (running.get() && currentSessionId == mySessionId) {
+                    if (sensorRotationDegrees != sentRotation) {
+                        sentRotation = sensorRotationDegrees
+                        writeConfigFrame(out)
+                    }
                     val packet = frameQueue.poll(5, TimeUnit.SECONDS) ?: continue
                     if (packet.isEmpty()) break
                     val w0 = System.nanoTime()
@@ -164,6 +169,11 @@ object H264StreamSession {
     private fun writeHeader(out: DataOutputStream) {
         out.write("NOKH".toByteArray(Charsets.US_ASCII))
         out.writeByte(1) // версия протокола
+        writeConfigFrame(out)
+    }
+
+    /** Пакет типа 1 (конфигурация) в общем 14-байтном заголовке — отправляется и при повороте камеры на лету. */
+    private fun writeConfigFrame(out: DataOutputStream) {
         val json = JSONObject()
             .put("codec", codecString)
             .put("width", WIDTH)
@@ -184,6 +194,8 @@ object H264StreamSession {
             .toString()
             .toByteArray(Charsets.UTF_8)
         out.writeByte(1) // тип: конфигурация
+        out.writeByte(0) // флаги
+        out.writeLong(0L) // pts
         out.writeInt(json.size)
         out.write(json)
         out.flush()
