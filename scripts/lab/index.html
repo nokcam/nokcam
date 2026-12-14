@@ -45,12 +45,14 @@
         <input class="port" value="47833" inputmode="numeric" aria-label="Порт POCO F5">
       </div>
       <div class="row">
-        <button class="primary act-stream">▶ Открыть эфир</button>
+        <button class="primary act-stream">▶ MJPEG</button>
+        <button class="primary act-webrtc">⚡ WebRTC (аппаратный)</button>
         <button class="act-probe">Проверить канал</button>
         <button class="act-stop">Остановить</button>
       </div>
       <div class="screen">
-        <img alt="Поток POCO F5">
+        <img alt="Поток MJPEG">
+        <video autoplay playsinline muted style="width:100%;height:100%;object-fit:contain;display:none;background:#000"></video>
         <div class="placeholder">Эфир ещё не открыт</div>
         <div class="badge" hidden></div>
       </div>
@@ -65,12 +67,14 @@
         <input class="port" value="47833" inputmode="numeric" aria-label="Порт POCO F3">
       </div>
       <div class="row">
-        <button class="primary act-stream">▶ Открыть эфир</button>
+        <button class="primary act-stream">▶ MJPEG</button>
+        <button class="primary act-webrtc">⚡ WebRTC (аппаратный)</button>
         <button class="act-probe">Проверить канал</button>
         <button class="act-stop">Остановить</button>
       </div>
       <div class="screen">
-        <img alt="Поток POCO F3">
+        <img alt="Поток MJPEG">
+        <video autoplay playsinline muted style="width:100%;height:100%;object-fit:contain;display:none;background:#000"></video>
         <div class="placeholder">Эфир ещё не открыт</div>
         <div class="badge" hidden></div>
       </div>
@@ -86,12 +90,15 @@
         var hostEl = card.querySelector(".host");
         var portEl = card.querySelector(".port");
         var img = card.querySelector("img");
+        var video = card.querySelector("video");
         var ph = card.querySelector(".placeholder");
         var badge = card.querySelector(".badge");
         var st = card.querySelector(".st");
         var log = card.querySelector(".log");
         var timer = null;
         var lastSrc = "";
+        var pc = null;
+        var rtcStarted = false;
         var probeCanvas = document.createElement("canvas");
         probeCanvas.width = 16;
         probeCanvas.height = 16;
@@ -108,8 +115,18 @@
 
         function stop() {
           if (timer) { clearInterval(timer); timer = null; }
+          if (pc) { try { pc.close(); } catch (e) {} pc = null; }
+          if (rtcStarted) {
+            rtcStarted = false;
+            fetch("/api/webrtc_stop?host=" + encodeURIComponent(hostEl.value.trim()) +
+                  "&port=" + encodeURIComponent(portEl.value.trim()), { method: "POST", body: "{}" }).catch(function () {});
+          }
+          video.pause();
+          video.srcObject = null;
+          video.style.display = "none";
           lastSrc = "";
           img.removeAttribute("src");
+          img.src = "about:blank";
           img.style.display = "none";
           ph.style.display = "block";
           ph.textContent = "Эфир остановлен";
@@ -201,6 +218,90 @@
               badge.textContent = "LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " · кадров: " + frameCount;
             }
           }, 1000);
+        });
+
+        card.querySelector(".act-webrtc").addEventListener("click", function () {
+          stop();
+          rtcStarted = true;
+          ph.textContent = "Согласование WebRTC (ICE + DTLS)…";
+          ph.style.display = "block";
+          video.style.display = "block";
+          badge.hidden = false;
+          badge.textContent = "WebRTC: подключение…";
+          setStatus("WebRTC: сбор кандидатов…");
+
+          // В локальной сети STUN не нужен: обмениваемся прямыми host-кандидатами.
+          pc = new RTCPeerConnection({ iceServers: [] });
+          card._pc = pc;
+          var localPc = pc;
+          var lines = [];
+          pc.addTransceiver("video", { direction: "recvonly" });
+          pc.addTransceiver("audio", { direction: "recvonly" });
+          if (RTCRtpSender.getCapabilities) {
+            var caps = RTCRtpSender.getCapabilities("video");
+            var h264 = caps.codecs.filter(function (c) { return /H264/i.test(c.mimeType); });
+            var rest = caps.codecs.filter(function (c) { return !/H264/i.test(c.mimeType); });
+            try { pc.getTransceivers()[0].setCodecPreferences(h264.concat(rest)); } catch (e) {}
+          }
+          pc.oniceconnectionstatechange = function () {
+            lines.push("ICE: " + localPc.iceConnectionState + " (" + new Date().toLocaleTimeString() + ")");
+            log.textContent = lines.join("\n");
+            setStatus("WebRTC ICE: " + localPc.iceConnectionState, localPc.iceConnectionState === "connected" ? "ok" : "");
+          };
+          pc.ontrack = function (ev) {
+            if (ev.streams && ev.streams[0]) {
+              video.srcObject = ev.streams[0];
+              ph.style.display = "none";
+            }
+          };
+          var frames = 0, lastFrames = 0, lastFpsAt = Date.now();
+          if (video.requestVideoFrameCallback) {
+            var onFrame = function () {
+              frames++;
+              if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(onFrame);
+            };
+            video.requestVideoFrameCallback(onFrame);
+          }
+          timer = setInterval(function () {
+            var now = Date.now();
+            var fps = Math.round((frames - lastFrames) * 1000 / (now - lastFpsAt));
+            lastFrames = frames; lastFpsAt = now;
+            badge.textContent = "WebRTC · " + video.videoWidth + "×" + video.videoHeight + " · " + fps + " к/с · кадров: " + frames;
+          }, 1000);
+
+          pc.createOffer().then(function (offer) {
+            return localPc.setLocalDescription(offer);
+          }).then(function () {
+            return new Promise(function (resolve) {
+              if (localPc.iceGatheringState === "complete") return resolve();
+              localPc.onicegatheringstatechange = function () {
+                if (localPc.iceGatheringState === "complete") resolve();
+              };
+              setTimeout(resolve, 2000);
+            });
+          }).then(function () {
+            setStatus("WebRTC: обмен SDP с телефоном…");
+            var offerSdp = localPc.localDescription.sdp;
+            lines.push("Локальных ICE-кандидатов: " + (offerSdp.match(/a=candidate:/g) || []).length);
+            return fetch("/api/webrtc?host=" + encodeURIComponent(hostEl.value.trim()) +
+                         "&port=" + encodeURIComponent(portEl.value.trim()), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ type: "offer", sdp: offerSdp })
+            }).then(function (r) { return r.json(); });
+          }).then(function (ans) {
+            if (!ans.ok) throw new Error(ans.error || "Телефон отклонил offer");
+            var remoteCands = ans.sdp.match(/a=candidate:[^\r\n]+/g) || [];
+            lines.push("SDP answer получен, кандидатов на телефоне: " + remoteCands.length);
+            remoteCands.slice(0, 6).forEach(function (c) { lines.push("  " + c); });
+            if (!remoteCands.length) lines.push("Фрагмент SDP: " + ans.sdp.substring(0, 500).replace(/\r/g, " "));
+            log.textContent = lines.join("\n");
+            return localPc.setRemoteDescription(new RTCSessionDescription(ans));
+          }).catch(function (err) {
+            setStatus("WebRTC ошибка: " + err.message, "err");
+            lines.push("❌ " + err.message);
+            log.textContent = lines.join("\n");
+          });
         });
       });
     })();

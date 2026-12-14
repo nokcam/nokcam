@@ -169,6 +169,51 @@ class LabHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(404, "Not found")
 
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path in ("/api/webrtc", "/api/webrtc_stop"):
+            params = urllib.parse.parse_qs(parsed.query)
+            host = params.get("host", ["127.0.0.1"])[0]
+            port = int(params.get("port", ["47833"])[0])
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(min(length, 200_000))
+            target = "/lab/webrtc" if parsed.path == "/api/webrtc" else "/lab/webrtc/stop"
+            if parsed.path == "/api/webrtc":
+                try:
+                    payload_in = json.loads(body.decode("utf-8"))
+                    # Chrome скрывает локальный IP за mDNS .local, который Android WebRTC без Bonjour не резолвит.
+                    # В диагностическом SDP подставляем реальный LAN-IP компьютера, с которого идёт соединение.
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                        probe.connect((host, port))
+                        pc_ip = probe.getsockname()[0]
+                    sdp = payload_in.get("sdp", "")
+                    import re
+                    sdp, n_sub = re.subn(r"[0-9a-fA-F-]{36}\.local", pc_ip, sdp)
+                    payload_in["sdp"] = sdp
+                    body = json.dumps(payload_in).encode("utf-8")
+                    self.log_message("SDP lab rewrite: %s candidates -> %s", n_sub, pc_ip)
+                except (ValueError, OSError) as exc:
+                    self.log_message("SDP lab rewrite skipped: %s", exc)
+            try:
+                req = urllib.request.Request(
+                    f"http://{host}:{port}{target}",
+                    data=body if parsed.path == "/api/webrtc" else b"{}",
+                    headers={"Content-Type": "application/json", "Connection": "close"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15.0) as resp:
+                    payload = resp.read()
+                self.send_response(200)
+            except (OSError, urllib.error.URLError) as exc:
+                payload = json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}).encode("utf-8")
+                self.send_response(502)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        else:
+            self.send_error(404, "Not found")
+
     def _send_file(self, path: Path, content_type: str) -> None:
         try:
             data = path.read_bytes()
