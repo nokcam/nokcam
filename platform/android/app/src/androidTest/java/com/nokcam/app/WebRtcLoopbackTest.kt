@@ -42,6 +42,8 @@ class WebRtcLoopbackTest {
         WebRtcSession.setIceServersJson(iceJson)
         WebRtcSession.setForceRelay(forceRelay)
 
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        TestPermissions.grantCameraAndMicrophone(ctx)
         if (role == "camera") {
             runCameraSide(forceRelay)
         } else {
@@ -62,6 +64,7 @@ class WebRtcLoopbackTest {
             val offerSdp = input.readUTF()
             Log.i(tag, "Offer кандидаты: " + offerSdp.lines().filter { it.startsWith("a=candidate") }.joinToString(" | "))
             val answer = JSONObject(WebRtcSession.handleOffer(ctx, offerSdp))
+            Log.i(tag, "Answer m-lines: " + answer.optString("sdp").lines().filter { it.startsWith("m=") || it.startsWith("a=mid") }.joinToString(" | "))
             Log.i(tag, "Answer кандидаты: " + answer.optString("sdp").lines().filter { it.startsWith("a=candidate") }.joinToString(" | "))
             output.writeUTF(answer.toString())
             output.flush()
@@ -70,7 +73,11 @@ class WebRtcLoopbackTest {
             while (frames < 120 && !isCameraIceConnected()) {
                 sendTestFrame(frames++)
             }
-            Thread.sleep(1500)
+            // После установки ICE продолжаем слать кадры ~30 к/с, чтобы зритель реально получил RTP-поток.
+            repeat(75) {
+                sendTestFrame(frames++)
+                Thread.sleep(33)
+            }
             Log.i(tag, "Камера: ICE активен=${isCameraIceConnected()} candidate=${WebRtcSession.lastLocalCandidateType}")
             if (forceRelay) {
                 assertEquals("relay", WebRtcSession.lastLocalCandidateType)
@@ -120,12 +127,16 @@ class WebRtcLoopbackTest {
         val connected = waitForIceConnected(20_000)
         sender.join(2_000)
         Thread.sleep(800)
+        val hasAudio = WebRtcSession.hasViewerAudioTrack()
+        val frames = WebRtcSession.viewerFramesReceived
         val candidate = WebRtcSession.lastLocalCandidateType
         Log.i(tag, "Зритель: ICE connected=$connected candidate=$candidate error=$error")
         WebRtcSession.stopOutgoing()
         WebRtcSession.stopViewer()
         WebRtcSession.setForceRelay(false)
         assertTrue("WebRTC не подключился через TURN за 20 с (error=$error)", connected && error == null)
+        assertTrue("Зритель не получил звуковую дорожку камеры", hasAudio)
+        assertTrue("Зритель не получил ни одного видеокадра", frames > 0)
         if (forceRelay && candidate.isNotEmpty()) {
             assertEquals("relay", candidate)
         }
