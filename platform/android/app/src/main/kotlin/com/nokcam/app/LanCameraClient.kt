@@ -24,6 +24,7 @@ object LanCameraClient {
         deviceName: String,
         p2pAddrJson: String? = null,
         role: String = "Camera",
+        zone: String = "Основная",
     ): JSONObject {
         // Поднимаем P2P-клиент заранее, чтобы передать «мозгу» наш настоящий публичный ключ.
         val p2pPort = p2pAddrJson?.let { raw ->
@@ -38,7 +39,7 @@ object LanCameraClient {
             .put("name", deviceName)
             .put("public_key", ownKey)
             .put("p2p_addr", P2pTransport.peerAddrJson() ?: "")
-            .put("profile", DeviceCapabilities.collect(ctx).put("role", role).toString())
+            .put("profile", DeviceCapabilities.collect(ctx).put("role", role).put("zone", zone).toString())
 
         var res = if (hubIp.isNotBlank()) {
             postJson("http://$hubIp:${LanHubServer.PORT}/pair", body, null, timeoutMs = 1_800)
@@ -61,6 +62,7 @@ object LanCameraClient {
                     .putString("hub_ip", hubIp)
                     .putString("device_id", device.optString("id"))
                     .putString("local_role", device.optString("role", role))
+                    .putString("local_zone", device.optString("zone", zone))
                     .remove("shared_secret")
                     .putLong("epoch", ticket.optLong("epoch", 1L))
                     .putLong("hub_last_seen_ms", System.currentTimeMillis())

@@ -45,8 +45,11 @@
       '<div class="chips"><button class="chip ' + (state.pairTab !== "join" ? "active" : "") + '" onclick="NokcamUI.setPairTab(\'host\')">' + (lang === "ru" ? "Показать QR" : "Show QR") + '</button>' +
       '<button class="chip ' + (state.pairTab === "join" ? "active" : "") + '" onclick="NokcamUI.setPairTab(\'join\')">' + (lang === "ru" ? "Подключиться к системе" : "Join system") + "</button></div>" +
       (state.pairTab === "join"
-        ? '<button class="btn secondary" onclick="NokcamUI.scanQr()">' + ic("camera", true) + (lang === "ru" ? "Сканировать QR-код" : "Scan QR code") + '</button>' +
+        ? '<div class="chips"><button class="chip ' + (state.pairRole !== "Console" ? "active" : "") + '" onclick="NokcamUI.setPairRole(\'Camera\')">' + (lang === "ru" ? "Камера" : "Camera") + '</button>' +
+          '<button class="chip ' + (state.pairRole === "Console" ? "active" : "") + '" onclick="NokcamUI.setPairRole(\'Console\')">' + (lang === "ru" ? "Пульт (без камеры)" : "Console (no camera)") + '</button></div>' +
+          '<button class="btn secondary" onclick="NokcamUI.scanQr()">' + ic("camera", true) + (lang === "ru" ? "Сканировать QR-код" : "Scan QR code") + '</button>' +
           '<label class="field-label">' + (lang === "ru" ? "Адрес головного устройства" : "Hub IP address") + '</label><input type="text" id="pairIp" placeholder="192.168.1.10" inputmode="decimal">' +
+          '<label class="field-label">' + (lang === "ru" ? "Зона / группа" : "Zone / group") + '</label><input type="text" id="pairZone" placeholder="' + (lang === "ru" ? "Крыльцо, Гараж..." : "Porch, Garage...") + '" value="' + esc(state.pairZone || (lang === "ru" ? "Основная" : "Main")) + '">' +
           '<label class="field-label">' + (lang === "ru" ? "6-значный код" : "6-digit code") + '</label><input type="password" id="pairCode" maxlength="6" inputmode="numeric" placeholder="••••••">' +
           '<button class="btn" onclick="NokcamUI.submitManualPair()">' + (lang === "ru" ? "Подключить" : "Connect") + "</button>"
         : qrBlock) +

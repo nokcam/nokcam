@@ -169,6 +169,7 @@ async fn pair(
             p2p_addr: req.p2p_addr,
             profile: None,
             role: req.role.unwrap_or_default(),
+            zone: "Основная".to_string(),
         },
         now,
     ) {
