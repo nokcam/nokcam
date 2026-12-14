@@ -494,6 +494,25 @@
         '<iframe src="' + esc(res.proxy_url) + '" style="display:block;width:100%;aspect-ratio:16/9;height:220px;border:0;border-radius:12px;background:#0b1220" title="live"></iframe>' +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + '</button>');
     },
+    checkCamLink: function (id) {
+      var lang = state.lang;
+      NK.openSheet('<h2>📶 ' + (lang === "ru" ? "Диагностика связи" : "Connection diagnostics") + '</h2>' +
+        '<p class="muted"><span class="spinner"></span> ' + (lang === "ru" ? "Измеряем задержку и проверяем туннель…" : "Measuring latency and checking tunnel…") + '</p>');
+      setTimeout(function () {
+        var d = {};
+        try { d = JSON.parse(bridge.getCameraDiagnostics(id)); } catch (e) {}
+        var levelText = d.level === "good" ? "🟢 " + (lang === "ru" ? "Отличная" : "Good") : d.level === "fair" ? "🟡 " + (lang === "ru" ? "Средняя" : "Fair") : d.level === "offline" ? "🔴 " + (lang === "ru" ? "Нет связи" : "Offline") : "🟠 " + (lang === "ru" ? "Слабая" : "Poor");
+        var pathText = d.has_lan ? (lang === "ru" ? "Локальная Wi-Fi сеть" : "Local Wi-Fi network") : d.has_p2p ? (lang === "ru" ? "Зашифрованный P2P-туннель (4G/интернет)" : "Encrypted P2P tunnel (4G/internet)") : "—";
+        NK.openSheet('<h2>📶 ' + (lang === "ru" ? "Диагностика связи" : "Connection diagnostics") + '</h2>' +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Состояние" : "Status") + '</span><span class="value">' + levelText + '</span></div>' +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Задержка ответа" : "Response latency") + '</span><span class="value">' + (d.rtt_ms >= 0 ? d.rtt_ms + " мс" : "—") + '</span></div>' +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Путь соединения" : "Connection path") + '</span><span class="value" style="font-size:13px">' + pathText + '</span></div>' +
+          (d.rssi_dbm ? '<div class="row"><span class="label">Wi-Fi RSSI</span><span class="value">' + d.rssi_dbm + ' дБм</span></div>' : "") +
+          (!d.reachable ? '<p class="warn-text" style="margin-top:8px">' + esc(d.error || (lang === "ru" ? "Камера не ответила на запрос" : "Camera did not respond")) + '</p>' : "") +
+          '<button class="btn" onclick="NokcamUI.checkCamLink(\'' + esc(id) + '\')">' + (lang === "ru" ? "Проверить снова" : "Check again") + '</button>' +
+          '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("close") + '</button>');
+      }, 80);
+    },
     remoteCamVoice: function (id) {
       var ru = state.lang === "ru";
       if (!state.voiceRecording) {
