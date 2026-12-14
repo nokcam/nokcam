@@ -37,6 +37,26 @@
         '<span class="standby-conn local"><i></i>' + (lang === "ru" ? "Это устройство" : "This device") + "</span></div></div>"
       );
     }
+    // Если это устройство сопряжено с головным хабом — показываем плитку камеры хаба (обратный просмотр).
+    if (bridge && bridge.getPairedHubInfo) {
+      try {
+        var hubInfo = JSON.parse(bridge.getPairedHubInfo());
+        if (hubInfo.paired) {
+          var hubExpanded = state.expandedCam === "hub-cam";
+          var hubActions = hubExpanded
+            ? '<div class="cam-tile-actions">' +
+              '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.hubCamLive()">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button></div>'
+            : "";
+          pushZone(localZone);
+          groups[localZone].push(
+            '<div class="cam-tile' + (hubExpanded ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'hub-cam\')">' +
+            '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Камера хаба" : "Hub camera") + "</span></div>" +
+            '<div class="cam-tile-meta"><b>' + esc(hubInfo.name || (lang === "ru" ? "Головное устройство" : "Hub")) + '</b>' +
+            '<span class="standby-conn local"><i></i>' + (lang === "ru" ? "Головное устройство" : "Hub device") + "</span></div>" + hubActions + "</div>"
+          );
+        }
+      } catch (e) {}
+    }
     for (var i = 0; i < devices.length; i++) {
       var d = devices[i];
       pushZone(d.zone || (lang === "ru" ? "Основная" : "Main"));

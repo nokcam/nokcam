@@ -457,6 +457,16 @@
       } else if (bridge && bridge.armNow) bridge.armNow();
       NK.render();
     },
+    hubCamLive: function () {
+      var lang = state.lang;
+      if (bridge && bridge.startHubCameraLive) {
+        if (bridge.startHubCameraLive()) {
+          NK.toast(lang === "ru" ? "H.264 · камера головного устройства" : "H.264 · hub camera");
+          return;
+        }
+      }
+      NK.toast(lang === "ru" ? "Хаб недоступен по сети" : "Hub unreachable");
+    },
     remoteCamLive: function (id) {
       var lang = state.lang;
       state.lastLiveCamId = id;
