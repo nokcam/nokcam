@@ -103,19 +103,22 @@ class MainActivity : FragmentActivity() {
         com.journeyapps.barcodescanner.ScanContract()
     ) { result ->
         val contents = result.contents ?: return@registerForActivityResult
-        try {
-            val json = org.json.JSONObject(contents)
-            val p2p = json.optString("p2p", "").takeIf { it.isNotBlank() }
-            val res = LanCameraClient.pair(
-                this, json.optString("ip"), json.optString("code"), android.os.Build.MODEL, p2p,
-            )
-            webView.evaluateJavascript("window.onLanPaired && window.onLanPaired($res)", null)
-        } catch (e: Exception) {
-            Log.e("nokcam", "Некорректный QR-код сопряжения", e)
-            webView.evaluateJavascript(
-                "window.onLanPaired && window.onLanPaired({\"ok\":false,\"error\":\"Некорректный QR-код\"})", null,
-            )
-        }
+        // Сопряжение выполняет сетевые запросы и пробитие P2P — только в фоновом потоке, иначе ANR.
+        Thread {
+            val res = try {
+                val json = org.json.JSONObject(contents)
+                val p2p = json.optString("p2p", "").takeIf { it.isNotBlank() }
+                LanCameraClient.pair(
+                    this, json.optString("ip"), json.optString("code"), android.os.Build.MODEL, p2p,
+                )
+            } catch (e: Exception) {
+                Log.e("nokcam", "Некорректный QR-код сопряжения", e)
+                org.json.JSONObject().put("ok", false).put("error", "Некорректный QR-код")
+            }
+            runOnUiThread {
+                webView.evaluateJavascript("window.onLanPaired && window.onLanPaired($res)", null)
+            }
+        }.start()
     }
 
     @SuppressLint("SetJavaScriptEnabled")

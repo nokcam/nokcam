@@ -338,7 +338,11 @@
       if (z) state.pairZone = z.value;
       state.pairRole = role; NK.openPairSheet();
     },
-    scanQr: function () { if (bridge && bridge.startQrScan) bridge.startQrScan(); },
+    scanQr: function () {
+      state.pairBusy = true;
+      NK.openPairSheet();
+      if (bridge && bridge.startQrScan) bridge.startQrScan();
+    },
     submitManualPair: function () {
       var ip = document.getElementById("pairIp");
       var code = document.getElementById("pairCode");
