@@ -766,9 +766,25 @@ class MainActivity : FragmentActivity() {
             val settings = try { org.json.JSONObject(NativeBridge.homeStateJson()).optJSONObject("settings") } catch (e: Exception) { null }
             val checks = org.json.JSONArray()
             val camPerm = GuardEngine.hasCameraPermission()
-            val stJson = try { org.json.JSONObject(NativeBridge.statusJson()) } catch (e: Exception) { org.json.JSONObject() }
-            val lastFrame = stJson.optLong("last_frame_at_ms", 0L)
-            val camFresh = lastFrame > System.currentTimeMillis() - 3_000L
+            var stJson = try { org.json.JSONObject(NativeBridge.statusJson()) } catch (e: Exception) { org.json.JSONObject() }
+            var lastFrame = stJson.optLong("last_frame_at_ms", 0L)
+            var camFresh = lastFrame > System.currentTimeMillis() - 3_000L
+            // Если камера была выключена в фоне, даём ей до 2,5 с подняться и отдать свежий кадр,
+            // а не сообщаем о поломке CAM-02 мгновенно по старому таймстампу.
+            if (camPerm && !camFresh) {
+                val sinceMs = System.currentTimeMillis()
+                GuardEngine.startCamera()
+                val deadline = sinceMs + 2_500L
+                while (System.currentTimeMillis() < deadline) {
+                    Thread.sleep(200)
+                    stJson = try { org.json.JSONObject(NativeBridge.statusJson()) } catch (e: Exception) { org.json.JSONObject() }
+                    lastFrame = stJson.optLong("last_frame_at_ms", 0L)
+                    if (lastFrame >= sinceMs) {
+                        camFresh = true
+                        break
+                    }
+                }
+            }
             checks.put(org.json.JSONObject().put("id", "camera").put("title", if (ru) "Камера" else "Camera").put("required", true)
                 .put("ok", camPerm && camFresh).put("code", if (!camPerm) "PERM-01" else if (!camFresh) "CAM-02" else "")
                 .put("detail", when {
