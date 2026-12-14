@@ -46,8 +46,10 @@ object GuardWatchdog {
 
     /** Регистрирует персистентную задачу: система сама запустит процесс при подключении зарядки. */
     fun ensureWakeOnChargeJob(ctx: Context) {
-        val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
-        if (bm.isCharging) return // Уже на питании — задача сработает сразу и завершится; ждём следующего отключения света.
+        val bat = ctx.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if ((bat?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0) {
+            return // Кабель уже подключён — ждём следующего отключения питания.
+        }
         val js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
         if (js.getPendingJob(WAKE_ON_CHARGE_JOB_ID) != null) return
         val info = JobInfo.Builder(

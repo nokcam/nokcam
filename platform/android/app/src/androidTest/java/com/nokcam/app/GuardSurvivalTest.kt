@@ -24,8 +24,9 @@ class GuardSurvivalTest {
         }
         SystemClock.sleep(1500)
         val js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
-        val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
-        if (!bm.isCharging) {
+        val bat = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+        val plugged = (bat?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        if (!plugged) {
             val job = js.getPendingJob(4177)
             assertNotNull("Персистентная задача пробуждения по зарядке не зарегистрирована", job)
             assertTrue("Задача должна требовать зарядку", job!!.isRequireCharging)
