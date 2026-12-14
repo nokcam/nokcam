@@ -1342,6 +1342,7 @@ class MainActivity : FragmentActivity() {
                 .put("paired", true)
                 .put("name", prefs.getString("hub_place_name", "Головное устройство"))
                 .put("lastSeenMs", prefs.getLong("hub_last_seen_ms", 0L))
+                .put("on_wifi", GuardEngine.isOnWifi(applicationContext))
                 .toString()
         }
 

@@ -504,6 +504,27 @@
         '<iframe src="' + esc(res.proxy_url) + '" style="display:block;width:100%;aspect-ratio:16/9;height:220px;border:0;border-radius:12px;background:#0b1220" title="live"></iframe>' +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + '</button>');
     },
+    checkHubLink: function () {
+      var lang = state.lang;
+      var t0 = Date.now();
+      NK.openSheet('<h2>📶 ' + (lang === "ru" ? "Связь с хабом" : "Hub connection") + '</h2>' +
+        '<p class="muted"><span class="spinner"></span> ' + (lang === "ru" ? "Проверяем соединение…" : "Checking connection…") + '</p>');
+      setTimeout(function () {
+        var st = {};
+        try { st = JSON.parse(bridge.getRemoteHubState()); } catch (e) {}
+        var rtt = Date.now() - t0;
+        var ok = st && st.initialized && st.console_error !== "hub_unreachable";
+        var info = {};
+        try { info = JSON.parse(bridge.getPairedHubInfo()); } catch (e) {}
+        var path = info.on_wifi ? (lang === "ru" ? "Локальная Wi-Fi сеть" : "Local Wi-Fi network") : (lang === "ru" ? "P2P-туннель (4G/интернет)" : "P2P tunnel (4G/internet)");
+        NK.openSheet('<h2>📶 ' + (lang === "ru" ? "Связь с хабом" : "Hub connection") + '</h2>' +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Состояние" : "Status") + '</span><span class="value">' + (ok ? "🟢 " + (lang === "ru" ? "Хаб на связи" : "Hub online") : "🔴 " + (lang === "ru" ? "Хаб недоступен" : "Hub unreachable")) + '</span></div>' +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Задержка ответа" : "Response latency") + '</span><span class="value">' + (ok ? rtt + " мс" : "—") + '</span></div>' +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Путь соединения" : "Connection path") + '</span><span class="value" style="font-size:13px">' + path + '</span></div>' +
+          '<button class="btn" onclick="NokcamUI.checkHubLink()">' + (lang === "ru" ? "Проверить снова" : "Check again") + '</button>' +
+          '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("close") + '</button>');
+      }, 80);
+    },
     checkCamLink: function (id) {
       var lang = state.lang;
       NK.openSheet('<h2>📶 ' + (lang === "ru" ? "Диагностика связи" : "Connection diagnostics") + '</h2>' +
