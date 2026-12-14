@@ -15,6 +15,12 @@
     return Math.floor(hours / 24) + " " + (lang === "ru" ? "дн назад" : "d ago");
   }
 
+  function displayPlace(raw, lang) {
+    var name = raw || state.place || "";
+    if (!name || name === "Камера 1" || name === "Camera 1") return lang === "en" ? "Camera 1" : "Камера 1";
+    return name;
+  }
+
   function cameraGridHtml(core) {
     var lang = state.lang;
     var devices = (core.devices || []).filter(function (d) { return d.role !== "Console"; });
@@ -27,8 +33,8 @@
       groups[localZone].push(
         '<div class="cam-tile' + (state.expandedCam === "local" ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'local\')">' +
         NK.gridHtml() +
-        '<div class="cam-tile-meta"><b>' + esc(core.place_name || state.place) + '</b>' +
-        '<span class="standby-conn local"><i></i>🟢 ' + (lang === "ru" ? "Это устройство" : "This device") + "</span></div></div>"
+        '<div class="cam-tile-meta"><b>' + esc(displayPlace(core.place_name, lang)) + '</b>' +
+        '<span class="standby-conn local"><i></i>' + (lang === "ru" ? "Это устройство" : "This device") + "</span></div></div>"
       );
     }
     for (var i = 0; i < devices.length; i++) {
@@ -121,7 +127,7 @@
     var lang = state.lang;
     var guard = core.guard || "off";
     var alerts = core.active_alerts || [];
-    var place = core.place_name || state.place || (lang === "en" ? "Camera 1" : "Камера 1");
+    var place = displayPlace(core.place_name, lang);
     var last = core.last_event;
 
     var hero = "";

@@ -95,6 +95,9 @@ svg.ic-sm { width: 18px; height: 18px; }
 .back-btn svg { transform: rotate(180deg); width: 18px; height: 18px; }
 
 main { max-width: 640px; margin: 0 auto; padding: 4px 16px 96px; }
+@supports (padding-top: env(safe-area-inset-top)) {
+  main { padding-top: calc(4px + env(safe-area-inset-top)); }
+}
 @supports (padding-bottom: env(safe-area-inset-bottom)) {
   main { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
 }
@@ -210,6 +213,15 @@ input[type="range"] { width: 100%; accent-color: var(--primary); margin: 10px 0 
   background: rgba(11, 15, 18, 0.62); color: #fff; padding: 0;
 }
 .preview-flip-btn svg { width: 22px; height: 22px; }
+.zoom-bar {
+  position: absolute; right: 10px; bottom: 10px; z-index: 3;
+  display: flex; align-items: center; border-radius: 999px;
+  background: rgba(11, 15, 18, 0.68); border: 1px solid rgba(255,255,255,0.22);
+  color: #fff; padding: 0 2px;
+}
+.zoom-bar button { width: 32px; height: 30px; color: #fff; font-size: 18px; font-weight: 500; line-height: 1; padding: 0; }
+.zoom-bar button:active { opacity: 0.6; }
+.zoom-bar span { min-width: 38px; text-align: center; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .preview-wrap .grid { z-index: 1; }
 .preview-wrap.switching::after {
   content: "Переключаем камеру…"; position: absolute; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 4;

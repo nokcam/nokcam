@@ -572,6 +572,12 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun getZoomState(): String = GuardEngine.getZoomState()
+
+        @JavascriptInterface
+        fun setZoom(ratio: Float): String = GuardEngine.setZoom(ratio)
+
+        @JavascriptInterface
         fun requestMicrophonePermission() {
             runOnUiThread {
                 if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
