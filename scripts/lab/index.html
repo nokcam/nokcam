@@ -670,10 +670,11 @@
                 headerSent = true;
                 var cfg = JSON.stringify({ codec: "avc1.42E01F", width: 640, height: 360, rotation: 0, fps: 15, bitrate: 600000 });
                 var cfgBytes = new TextEncoder().encode(cfg);
-                var head = new Uint8Array(10 + cfgBytes.length);
-                head.set([78, 79, 75, 72, 1, 1], 0); // NOKH, v1, type=1
-                new DataView(head.buffer).setUint32(6, cfgBytes.length, false);
-                head.set(cfgBytes, 10);
+                var head = new Uint8Array(19 + cfgBytes.length);
+                head.set([78, 79, 75, 72, 1, 1, 0], 0); // NOKH, v1, type=1, flags=0
+                new DataView(head.buffer).setBigUint64(7, 0n, false);
+                new DataView(head.buffer).setUint32(15, cfgBytes.length, false);
+                head.set(cfgBytes, 19);
                 sendPacket("/peer/push_header", head);
               }
               if (!headerSent) return;
