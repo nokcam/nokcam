@@ -200,6 +200,11 @@ object LanCameraClient {
         val app = ctx.applicationContext
         val prefs = app.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         if (!isPaired(app)) return false
+        // Во время активного эфира сам видеопоток подтверждает живость канала — не мешаем ему лишними пингами.
+        if (H264StreamSession.active) {
+            prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
+            return true
+        }
         val hubIp = prefs.getString("hub_ip", "").orEmpty()
         val deviceId = prefs.getString("device_id", "").orEmpty()
         val secret = SecretStore(app).getSecret("hub_shared_secret")

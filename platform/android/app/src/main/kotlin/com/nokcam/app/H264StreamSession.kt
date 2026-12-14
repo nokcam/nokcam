@@ -36,7 +36,7 @@ object H264StreamSession {
     private const val TAG = "nokcam"
     private const val WIDTH = 1280
     private const val HEIGHT = 720
-    private const val BITRATE = 1_200_000
+    private const val BITRATE = 1_000_000
     private const val FPS = 30
 
     @Volatile var active: Boolean = false
@@ -167,7 +167,7 @@ object H264StreamSession {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
                     // На Snapdragon 865 без явного режима VBR/CBR кодек игнорирует лимит и жмёт в ~2,5 Мбит/с.
-                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
                     setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                     if (withExtras) {
