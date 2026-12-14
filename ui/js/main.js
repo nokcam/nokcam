@@ -50,6 +50,7 @@
           ? '<div class="cam-tile-actions">' +
             '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamLive(\'' + esc(dev.id) + '\')">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button>' +
             '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamSnapshot(\'' + esc(dev.id) + '\')">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + '</button>' +
+            '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamVoice(\'' + esc(dev.id) + '\')">🎤 ' + (lang === "ru" ? "Голосовое" : "Voice") + '</button>' +
             '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.remoteCamRemove(\'' + esc(dev.id) + '\')">' + (lang === "ru" ? "Удалить" : "Remove") + '</button></div>'
           : "";
         var dot = dev.online ? "🟢" : "🔴";

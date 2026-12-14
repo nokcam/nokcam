@@ -68,9 +68,29 @@ class MultiCameraControlTest {
         GuardEngine.onLiveSessionChanged(false)
         assertTrue("В потоке нет JPEG-кадров (прочитано $total байт)", sawJpeg)
 
+        // Проверяем приём удалённого голосового сообщения (0,5 с WAV PCM 8 кГц).
+        val wav = buildTestWav()
+        val voiceRes = postRaw(
+            "/remote/voice",
+            JSONObject().put("audio_b64", android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)),
+            secret,
+        ).second
+        assertTrue("Камера не приняла голосовое сообщение: $voiceRes", voiceRes.optBoolean("ok"))
+
         val disarmed = postRaw("/remote/guard", JSONObject().put("armed", false), secret)
         assertTrue(disarmed.second.optBoolean("ok"))
         assertEquals("off", JSONObject(NativeBridge.homeStateJson()).optString("guard"))
+    }
+
+    private fun buildTestWav(): ByteArray {
+        val samples = ShortArray(4_000) { i -> (kotlin.math.sin(2 * Math.PI * 440 * i / 8_000) * 8_000).toInt().toShort() }
+        val dataSize = samples.size * 2
+        val buf = java.nio.ByteBuffer.allocate(44 + dataSize).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray()).putInt(36 + dataSize).put("WAVEfmt ".toByteArray())
+            .putInt(16).putShort(1).putShort(1).putInt(8_000).putInt(16_000).putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(dataSize)
+        samples.forEach { buf.putShort(it) }
+        return buf.array()
     }
 
     private fun postRaw(path: String, body: JSONObject, token: String): Pair<Int, JSONObject> {
