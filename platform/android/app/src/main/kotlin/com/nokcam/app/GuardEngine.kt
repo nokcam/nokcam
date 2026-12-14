@@ -572,7 +572,10 @@ object GuardEngine {
                     if (pending != null) {
                         val state = org.json.JSONObject(NativeBridge.homeStateJson())
                         val place = state.optString("place_name", "Камера")
-                        val caption = "🚨 Движение · $place"
+                        val zone = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                            .getString("local_zone", "").orEmpty()
+                        val zonePrefix = if (zone.isNotBlank() && zone != "Основная") "$zone · " else ""
+                        val caption = "🚨 Движение · $zonePrefix$place"
                         val sent = NativeBridge.sendTelegramAlert(token, ownerId, pending.id, caption, pending.thumb, pending.path)
                         if (sent) removeUnsentAlert(ctx, pending.id) else noteOutageStart(ctx)
                     }
