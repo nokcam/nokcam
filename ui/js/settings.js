@@ -219,7 +219,7 @@
 
     top.style.display = inWizard ? "flex" : "none";
     tabs.style.display = inWizard ? "none" : "flex";
-    app.style.paddingTop = inWizard ? "4px" : "max(30px, env(safe-area-inset-top))";
+    app.style.paddingTop = "4px";
     for (var b in NK.STR.ru) {
       var nodes = document.querySelectorAll('[data-i18n="' + b + '"]');
       for (var i = 0; i < nodes.length; i++) nodes[i].textContent = t(b);
