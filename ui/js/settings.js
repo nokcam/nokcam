@@ -570,6 +570,13 @@
       var res = JSON.parse(bridge.hubCameraRequest("snapshot", id, false, 0));
       NK.toast(res.ok ? (state.lang === "ru" ? "Снимок запрошен — появится на плитке" : "Snapshot requested") : (res.error || "Error"));
     },
+    remoteCamSwitch: function (id) {
+      var lang = state.lang;
+      var res = JSON.parse(bridge.hubCameraRequest("switch", id, false, 0));
+      NK.toast(res.ok
+        ? (lang === "ru" ? "Объектив переключён: " + (res.facing === 1 ? "фронтальный" : "задний") : "Lens switched")
+        : (res.error || (lang === "ru" ? "Не удалось переключить камеру" : "Switch failed")));
+    },
     renameRemoteCam: function (id) {
       var lang = state.lang;
       var dev = ((state.core && state.core.devices) || []).filter(function (d) { return d.id === id; })[0] || {};

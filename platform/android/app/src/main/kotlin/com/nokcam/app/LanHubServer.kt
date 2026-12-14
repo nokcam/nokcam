@@ -342,6 +342,21 @@ object LanHubServer {
                                 }
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
                             }
+                            "/remote/switch_camera" -> {
+                                if (WebRtcSession.isOutgoingActive() || H264StreamSession.active) {
+                                    respond(s.getOutputStream(), 200, JSONObject().put("ok", false).put("error", "Идёт прямой эфир — переключение недоступно"))
+                                } else {
+                                    val cameras = GuardEngine.listCameras()
+                                    val currentId = GuardEngine.selectedCameraId()
+                                    val next = cameras.firstOrNull { it.id != currentId } ?: cameras.firstOrNull()
+                                    if (next == null) {
+                                        respond(s.getOutputStream(), 200, JSONObject().put("ok", false).put("error", "Нет доступной камеры"))
+                                    } else {
+                                        GuardEngine.switchCamera(next.id)
+                                        respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("camera_id", next.id).put("facing", next.facing))
+                                    }
+                                }
+                            }
                             "/remote/webrtc" -> {
                                 GuardEngine.startCamera()
                                 val res = JSONObject(WebRtcSession.handleOffer(ctx, JSONObject(body).optString("sdp")))
@@ -391,6 +406,14 @@ object LanHubServer {
                         val device = findDevice(id)
                         val res = if (device != null) {
                             LanCameraClient.callCamera(ctx, device, "/remote/snapshot", JSONObject(), sharedSecret)
+                        } else JSONObject().put("ok", false).put("error", "Камера не найдена")
+                        respond(s.getOutputStream(), 200, res)
+                    }
+                    method == "POST" && path == "/hub/camera/switch" -> {
+                        val id = JSONObject(body).optString("device_id")
+                        val device = findDevice(id)
+                        val res = if (device != null) {
+                            LanCameraClient.callCamera(ctx, device, "/remote/switch_camera", JSONObject(), sharedSecret)
                         } else JSONObject().put("ok", false).put("error", "Камера не найдена")
                         respond(s.getOutputStream(), 200, res)
                     }
