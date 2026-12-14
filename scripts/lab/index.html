@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>nokcam — диагностика связи</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0b0f12; --card: #141a20; --line: #26313b; --fg: #e6edf3; --muted: #8b98a5; --ok: #3fb950; --err: #f85149; --accent: #58a6ff; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 20px; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    header { max-width: 1100px; margin: 0 auto 18px; }
+    h1 { font-size: 20px; margin: 0 0 6px; }
+    .notice { color: var(--muted); font-size: 13px; }
+    .grid { max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+    .card h2 { margin: 0 0 10px; font-size: 16px; }
+    .row { display: flex; gap: 8px; margin-bottom: 10px; }
+    input { background: #0d1318; border: 1px solid var(--line); color: var(--fg); border-radius: 6px; padding: 7px 9px; font: inherit; min-width: 0; }
+    input.host { flex: 1; }
+    input.port { width: 76px; }
+    button { background: #212b35; border: 1px solid var(--line); color: var(--fg); border-radius: 6px; padding: 7px 11px; font: inherit; cursor: pointer; }
+    button.primary { background: #1f6feb; border-color: #1f6feb; }
+    button:hover { filter: brightness(1.15); }
+    .screen { aspect-ratio: 16 / 10; background: #000; border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
+    .screen img { width: 100%; height: 100%; object-fit: contain; display: none; }
+    .placeholder { color: var(--muted); font-size: 13px; text-align: center; padding: 12px; }
+    .badge { position: absolute; top: 8px; left: 8px; background: rgba(0,0,0,.72); padding: 3px 8px; border-radius: 5px; font-size: 12px; }
+    .status { margin-top: 10px; font-size: 13px; }
+    pre { margin: 8px 0 0; padding: 9px; background: #0d1318; border: 1px solid var(--line); border-radius: 6px; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-word; color: var(--muted); min-height: 54px; }
+    .ok { color: var(--ok); }
+    .err { color: var(--err); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Диагностический стенд nokcam</h1>
+    <div class="notice">Поток идёт напрямую с камеры телефона на этот экран по Wi-Fi. Камера и микрофон компьютера не используются и не запрашиваются.</div>
+  </header>
+
+  <div class="grid">
+    <section class="card" data-idx="0">
+      <h2>📱 POCO F5 (головное устройство)</h2>
+      <div class="row">
+        <input class="host" value="192.168.31.106" spellcheck="false" aria-label="IP POCO F5">
+        <input class="port" value="47833" inputmode="numeric" aria-label="Порт POCO F5">
+      </div>
+      <div class="row">
+        <button class="primary act-stream">▶ Открыть эфир</button>
+        <button class="act-probe">Проверить канал</button>
+        <button class="act-stop">Остановить</button>
+      </div>
+      <div class="screen">
+        <img alt="Поток POCO F5">
+        <div class="placeholder">Эфир ещё не открыт</div>
+        <div class="badge" hidden></div>
+      </div>
+      <div class="status">Статус: <span class="st">не проверен</span></div>
+      <pre class="log">Нажмите «Проверить канал» или «Открыть эфир».</pre>
+    </section>
+
+    <section class="card" data-idx="1">
+      <h2>📷 POCO F3 (камера)</h2>
+      <div class="row">
+        <input class="host" value="192.168.31.108" spellcheck="false" aria-label="IP POCO F3">
+        <input class="port" value="47833" inputmode="numeric" aria-label="Порт POCO F3">
+      </div>
+      <div class="row">
+        <button class="primary act-stream">▶ Открыть эфир</button>
+        <button class="act-probe">Проверить канал</button>
+        <button class="act-stop">Остановить</button>
+      </div>
+      <div class="screen">
+        <img alt="Поток POCO F3">
+        <div class="placeholder">Эфир ещё не открыт</div>
+        <div class="badge" hidden></div>
+      </div>
+      <div class="status">Статус: <span class="st">не проверен</span></div>
+      <pre class="log">Нажмите «Проверить канал» или «Открыть эфир».</pre>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      var cards = document.querySelectorAll(".card");
+      Array.prototype.forEach.call(cards, function (card) {
+        var hostEl = card.querySelector(".host");
+        var portEl = card.querySelector(".port");
+        var img = card.querySelector("img");
+        var ph = card.querySelector(".placeholder");
+        var badge = card.querySelector(".badge");
+        var st = card.querySelector(".st");
+        var log = card.querySelector(".log");
+        var timer = null;
+        var lastSrc = "";
+
+        function address() {
+          return "http://" + hostEl.value.trim() + ":" + portEl.value.trim();
+        }
+
+        function setStatus(text, cls) {
+          st.textContent = text;
+          st.className = "st " + (cls || "");
+        }
+
+        function stop() {
+          if (timer) { clearInterval(timer); timer = null; }
+          lastSrc = "";
+          img.removeAttribute("src");
+          img.style.display = "none";
+          ph.style.display = "block";
+          ph.textContent = "Эфир остановлен";
+          badge.hidden = true;
+        }
+
+        card.querySelector(".act-stop").addEventListener("click", stop);
+
+        card.querySelector(".act-probe").addEventListener("click", function () {
+          setStatus("проверяю…");
+          log.textContent = "Запрос к " + address() + " …";
+          var url = "/api/probe?host=" + encodeURIComponent(hostEl.value.trim()) +
+                    "&port=" + encodeURIComponent(portEl.value.trim()) + "&seconds=3";
+          fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+            var lines = [];
+            (data.steps || []).forEach(function (s) {
+              if (s.step === "tcp") lines.push(s.ok ? "✅ TCP-соединение: " + s.ms + " мс" : "❌ TCP: " + s.error);
+              if (s.step === "ping") lines.push(s.ok ? "✅ GET /ping: " + s.ms + " мс · охрана=" + s.body.guard + " · эпоха=" + s.body.epoch : "❌ /ping: " + s.error);
+              if (s.step === "mjpeg") {
+                if (s.frames > 0) {
+                  lines.push((s.ok ? "✅" : "⚠️") + " MJPEG: " + s.frames + " кадров за " + s.seconds + " с · " + s.fps + " к/с · " + (s.resolution || "?") + " · " + s.kbps + " кбит/с");
+                  lines.push("   интервал кадров: средний " + s.avg_frame_ms + " мс, макс " + s.max_frame_ms + " мс");
+                }
+                if (s.error) lines.push("❌ Поток: " + s.error);
+              }
+            });
+            if (data.error) lines.push("❌ " + data.error);
+            log.textContent = lines.join("\n") || "Пустой ответ";
+            setStatus(data.ok ? "канал работает" : "есть сбой", data.ok ? "ok" : "err");
+          }).catch(function (err) {
+            log.textContent = "❌ Ошибка запроса к стенду: " + err.message;
+            setStatus("ошибка стенда", "err");
+          });
+        });
+
+        card.querySelector(".act-stream").addEventListener("click", function () {
+          stop();
+          ph.textContent = "Подключение к камере…";
+          ph.style.display = "block";
+          img.style.display = "block";
+          badge.hidden = false;
+          badge.textContent = "Подключение…";
+          setStatus("открываю поток…");
+          // Сервер приложения сравнивает путь целиком, без отрезания query-параметров.
+          lastSrc = address() + "/preview/stream";
+          img.src = lastSrc;
+          img.onload = function () {
+            ph.style.display = "none";
+            setStatus("эфир идёт напрямую с телефона", "ok");
+          };
+          img.onerror = function () {
+            if (lastSrc) {
+              setStatus("не удалось открыть поток", "err");
+              log.textContent = "❌ Браузер не смог загрузить " + lastSrc + "\nПроверьте, запущено ли приложение на телефоне и одна ли Wi-Fi сеть.";
+            }
+          };
+          var ticks = 0;
+          timer = setInterval(function () {
+            ticks++;
+            badge.textContent = img.naturalWidth > 0
+              ? ("LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " · " + ticks + " с")
+              : "Ожидание кадров…";
+          }, 1000);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
