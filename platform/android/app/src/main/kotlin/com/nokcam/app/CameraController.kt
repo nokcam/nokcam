@@ -53,6 +53,10 @@ class CameraController(
     @Volatile var torchDurationMs = 7_000L
     @Volatile var selectedCameraId: String? = null
     private var lastPreviewAt = 0L
+
+    /** Фактически активная камера CameraX (а не только сохранённый в настройках ID). */
+    fun currentCameraId(): String? =
+        activeCamera?.cameraInfo?.let { Camera2CameraInfo.from(it).cameraId } ?: selectedCameraId
     private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
 
     fun setRingBufferEnabled(enabled: Boolean) {
