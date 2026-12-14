@@ -275,6 +275,16 @@
         '</div>' +
         (al.status !== "confirmed" ? '<button class="hab-confirm" onclick="NokcamUI.confirmAlert(\'' + al.id + '\')">' + (lang === "ru" ? "Подтвердить угрозу — непрерывная запись" : "Confirm threat — continuous recording") + '</button>' : "") +
         '</div>';
+    } else if (guard === "arming") {
+      controlBar = '<div class="home-arming-banner">' +
+        '<div class="hab-head"><span class="hab-icon">' + ic("shield") + '</span>' +
+        '<div class="hc-text"><b>' + (lang === "ru" ? "Выходите из комнаты" : "Please leave the room") + '</b>' +
+        '<span>' + (lang === "ru" ? "Тревоги начнутся после отсчёта" : "Alerts start after countdown") + '</span></div>' +
+        '<div class="hab-timer"><span id="countdownSec">' + rem + '</span><small>' + (lang === "ru" ? "с" : "s") + '</small></div></div>' +
+        '<div class="hab-actions">' +
+          '<button class="btn sm" style="margin:0;min-height:38px" onclick="NokcamUI.armNow()">' + t("arm_now") + '</button>' +
+          '<button class="btn sm secondary" style="margin:0;min-height:38px" onclick="NokcamUI.cancelArm()">' + t("cancel") + '</button>' +
+        '</div></div>';
     } else {
       controlBar = '<div class="home-control">' +
         '<div class="hc-status"><span class="hc-icon">' + ic(armed ? "shield" : "eye") + '</span>' +
@@ -288,7 +298,7 @@
         '</div></div>';
     }
 
-    var quickBar = hasAlert ? "" : '<div class="home-quick">' +
+    var quickBar = (hasAlert || guard === "arming") ? "" : '<div class="home-quick">' +
       '<button class="hq-btn" onclick="NokcamUI.takeSnapshot()">' + ic("camera") + '<span>' + (lang === "ru" ? "Снимок" : "Snap") + '</span></button>' +
       '<button class="hq-btn" onclick="NokcamUI.startLiveView()">' + ic("eye") + '<span>' + (lang === "ru" ? "Вживую" : "Live") + '</span></button>' +
       (core.has_flash ? '<button class="hq-btn' + (state.torchOn ? " active" : "") + '" onclick="NokcamUI.toggleTorch()">' + ic("bolt") + '<span>' + (lang === "ru" ? "Свет" : "Torch") + '</span></button>' : "") +
@@ -311,7 +321,6 @@
       '<span class="standby-conn ' + (core.connection_online !== false ? "ok" : "warn") + '"><i></i>' +
       (core.connection_online !== false ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span></div>" +
       noTgWarn + bulkClear + controlBar + quickBar + camArea +
-      (guard === "arming" ? '<div class="countdown" style="text-align:center;padding:6px"><span id="countdownSec">' + rem + '</span> ' + (lang === "ru" ? "с" : "s") + '</div>' : "") +
       (!hasAlert ? lastLine : "") +
       '</div>';
   };
