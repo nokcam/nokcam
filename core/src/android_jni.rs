@@ -927,6 +927,41 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_adoptSystemTicket(
     1
 }
 
+/// Синхронизация от вышестоящего хаба: возвращает true, если этот узел должен уступить роль координатора.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_syncFromHub(
+    mut env: JNIEnv,
+    _class: JClass,
+    local_device_id: JString,
+    from_device_id: JString,
+    epoch: jlong,
+    order_json: JString,
+    now_ms: jlong,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return 0;
+    };
+    let (Ok(local_id), Ok(from_id), Ok(order_raw)) = (
+        env.get_string(&local_device_id).map(String::from),
+        env.get_string(&from_device_id).map(String::from),
+        env.get_string(&order_json).map(String::from),
+    ) else {
+        return 0;
+    };
+    let order: Vec<String> = serde_json::from_str(&order_raw).unwrap_or_default();
+    if rt
+        .devices
+        .sync_from_hub(&local_id, &from_id, epoch as u64, order, now_ms)
+    {
+        let _ = rt.persist();
+        return 1;
+    }
+    0
+}
+
 fn replace_p2p_node(
     cell: &'static Mutex<Option<crate::p2p::P2pNode>>,
     node: crate::p2p::P2pNode,

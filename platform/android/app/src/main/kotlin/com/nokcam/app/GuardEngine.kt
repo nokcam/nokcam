@@ -329,6 +329,40 @@ object GuardEngine {
     /** Текущий кадр PreviewView для лёгкой обложки на главной (вызывать из главного потока). */
     fun currentPreviewBitmap(): android.graphics.Bitmap? = previewView?.bitmap
 
+    /** Преемник уступил роль вышестоящему хабу: переключаем настройки и возвращаем клиентский туннель. */
+    fun onSteppedDownToCamera(ctx: Context) {
+        ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .edit().putString("local_role", "Camera").putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
+        P2pTransport.stop()
+        P2pTransport.restoreIfNeeded(ctx)
+        webView?.post {
+            webView?.evaluateJavascript("window.onHubRoleChanged && window.onHubRoleChanged()", null)
+        }
+    }
+
+    /** Оживший хаб уведомляет известные камеры о своём присутствии для разрешения иерархии по эпохам и рангам. */
+    private fun announceHubPresence(ctx: Context) {
+        val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
+        val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
+        val secret = LanHubServer.sharedSecret
+        for (i in 0 until devices.length()) {
+            val d = devices.optJSONObject(i) ?: continue
+            if (d.optString("role") == "Console") continue
+            try {
+                LanCameraClient.callCamera(
+                    ctx, d, "/remote/hub_claim",
+                    org.json.JSONObject()
+                        .put("device_id", "hub")
+                        .put("epoch", sync.optLong("epoch", 1L))
+                        .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
+                    secret,
+                )
+            } catch (e: Exception) {
+                Log.w("nokcam", "Не удалось уведомить камеру ${d.optString("id")} о хабе: ${e.message}")
+            }
+        }
+    }
+
     fun listCameras(): List<CameraController.CameraOption> {
         initRequired()
         return cameraController?.listCameras() ?: emptyList()
@@ -551,7 +585,10 @@ object GuardEngine {
                 ioExecutor.execute {
                     try {
                         if (!P2pTransport.status().optBoolean("running")) {
-                            if (hasCameras) P2pTransport.ensureHub(ctx)
+                            if (hasCameras) {
+                                P2pTransport.ensureHub(ctx)
+                                announceHubPresence(ctx)
+                            }
                             if (paired) P2pTransport.restoreIfNeeded(ctx)
                         }
                     } catch (e: Exception) {
