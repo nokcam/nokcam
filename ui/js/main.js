@@ -336,8 +336,7 @@
       (guard === "armed" ? '<button class="hq-btn" onclick="NokcamUI.lockScreen()">' + ic("lock") + '<span>' + (lang === "ru" ? "Блок" : "Lock") + '</span></button>' : "") +
       '</div>';
 
-    var camCount = devicesCount(core);
-    var showCamCard = (camCount > 0 || (bridge && bridge.getPairedHubInfo && JSON.parse(bridge.getPairedHubInfo()).paired)) && !hasAlert;
+    var showCamCard = !hasAlert;
     var camArea = showCamCard
       ? '<div class="home-cam-area">' + cameraGridHtml(core) +
         '<div class="home-sys-strip">' +
@@ -345,7 +344,7 @@
           '<div class="hs-item"><span class="hs-k">' + (lang === "ru" ? "Место" : "Storage") + '</span><b id="hsStorage">…</b></div>' +
           '<div class="hs-item"><span class="hs-k">P2P</span><b id="hsP2p">…</b></div>' +
         '</div></div>'
-      : (!hasAlert ? '<div class="home-cam-area single">' + NK.gridHtml() + '</div>' : "");
+      : "";
 
     return '<div class="home-screen">' +
       '<div class="home-top"><b>' + esc(place) + '</b>' +
