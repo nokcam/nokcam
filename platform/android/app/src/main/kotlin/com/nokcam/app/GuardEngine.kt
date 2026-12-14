@@ -977,7 +977,11 @@ object GuardEngine {
                 prefs.edit().putLong("plugged_since", now).putInt("start_level", pct).apply()
             } else if (now - since >= 5 * 60_000L) {
                 val startLevel = prefs.getInt("start_level", pct)
-                if (pct < startLevel - 1) {
+                if (pct > startLevel + 1 && insufficient) {
+                    // Заряд восстановился — снимаем ранее выставленное предупреждение о слабом кабеле.
+                    insufficient = false
+                    prefs.edit().putBoolean("insufficient", false).putLong("plugged_since", now).putInt("start_level", pct).apply()
+                } else if (pct < startLevel - 1) {
                     insufficient = true
                     prefs.edit().putBoolean("insufficient", true).apply()
                 }
