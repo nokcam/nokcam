@@ -33,6 +33,7 @@ class GuardService : Service() {
         acquireLocks()
         GuardWatchdog.ensureWakeOnChargeJob(applicationContext)
         GuardWatchdog.schedule(applicationContext)
+        PerimeterManager.start(applicationContext)
         registerReceiver(powerReceiver, android.content.IntentFilter(Intent.ACTION_POWER_CONNECTED))
     }
 
@@ -67,6 +68,7 @@ class GuardService : Service() {
     }
 
     override fun onDestroy() {
+        PerimeterManager.stop(applicationContext)
         try { unregisterReceiver(powerReceiver) } catch (e: IllegalArgumentException) { android.util.Log.w("nokcam", "Ресивер питания уже снят", e) }
         wakeLock?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }
