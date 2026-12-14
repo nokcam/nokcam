@@ -153,10 +153,17 @@ fn handle_client(mut stream: TcpStream, state: Arc<LabState>) {
             );
         }
         ("GET", "/ping") => {
+            let order: Vec<Value> = state
+                .peers
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|p| p.get("id").cloned())
+                .collect();
             respond_json(
                 &mut stream,
                 200,
-                &json!({"ok": true, "guard": "off", "epoch": state.epoch, "successor_order": []}),
+                &json!({"ok": true, "guard": "off", "epoch": state.epoch, "successor_order": order}),
             );
         }
         ("POST", "/pair") => {
@@ -208,6 +215,13 @@ fn handle_client(mut stream: TcpStream, state: Arc<LabState>) {
                 .filter(|p| p.get("id") != peer.get("id"))
                 .cloned()
                 .collect();
+            let order: Vec<Value> = state
+                .peers
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|p| p.get("id").cloned())
+                .collect();
             respond_json(
                 &mut stream,
                 200,
@@ -219,6 +233,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<LabState>) {
                         "shared_secret": state.shared_secret,
                         "epoch": state.epoch,
                         "peers": other_peers,
+                        "config": { "epoch": state.epoch, "successor_order": order },
                     }
                 }),
             );

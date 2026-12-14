@@ -889,6 +889,44 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkCameraWatchdog(
     )
 }
 
+/// Принятие тикета сопряжения с хабом: фиксирует роль узла, систему, эпоху и очередь преемников.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_adoptSystemTicket(
+    mut env: JNIEnv,
+    _class: JClass,
+    role_str: JString,
+    system_id: JString,
+    shared_secret: JString,
+    epoch: jlong,
+    successor_json: JString,
+    now_ms: jlong,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return 0;
+    };
+    let (Ok(role_s), Ok(sys_id), Ok(secret), Ok(succ_raw)) = (
+        env.get_string(&role_str).map(String::from),
+        env.get_string(&system_id).map(String::from),
+        env.get_string(&shared_secret).map(String::from),
+        env.get_string(&successor_json).map(String::from),
+    ) else {
+        return 0;
+    };
+    let role = match role_s.as_str() {
+        "Hub" => crate::devices::DeviceRole::Hub,
+        "Console" => crate::devices::DeviceRole::Console,
+        _ => crate::devices::DeviceRole::Camera,
+    };
+    let order: Vec<String> = serde_json::from_str(&succ_raw).unwrap_or_default();
+    rt.devices
+        .adopt_ticket(role, sys_id, secret, epoch as u64, order, now_ms);
+    let _ = rt.persist();
+    1
+}
+
 fn replace_p2p_node(
     cell: &'static Mutex<Option<crate::p2p::P2pNode>>,
     node: crate::p2p::P2pNode,

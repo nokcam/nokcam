@@ -62,6 +62,16 @@ object LanCameraClient {
             val device = res.optJSONObject("device")
             if (ticket != null && device != null) {
                 SecretStore(ctx).putSecret("hub_shared_secret", ticket.optString("shared_secret"))
+                val orderArr = ticket.optJSONObject("config")?.optJSONArray("successor_order")
+                    ?: org.json.JSONArray()
+                NativeBridge.adoptSystemTicket(
+                    device.optString("role", role),
+                    ticket.optString("system_id"),
+                    ticket.optString("shared_secret"),
+                    ticket.optLong("epoch", 1L),
+                    orderArr.toString(),
+                    System.currentTimeMillis(),
+                )
                 val editor = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
                     .putString("hub_ip", hubIp)
                     .putString("device_id", device.optString("id"))

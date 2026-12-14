@@ -387,6 +387,26 @@ impl DeviceRegistry {
             .unwrap_or(false)
     }
 
+    /// Узел принимает тикет при сопряжении с головным устройством: переключает роль,
+    /// привязывается к системе хаба и получает начальную очередь преемников.
+    pub fn adopt_ticket(
+        &mut self,
+        role: DeviceRole,
+        system_id: String,
+        shared_secret: String,
+        epoch: u64,
+        successor_order: Vec<String>,
+        now_ms: i64,
+    ) {
+        self.local_role = role;
+        self.system_id = system_id;
+        self.shared_secret = shared_secret;
+        self.current_epoch = epoch;
+        self.successor_order = successor_order;
+        self.hub_last_seen_ms = now_ms;
+        self.pairing = None;
+    }
+
     /// Камера получила сигнал от текущего «мозга».
     pub fn note_hub_alive(&mut self, epoch: u64, now_ms: i64) -> bool {
         if epoch < self.current_epoch {
@@ -649,6 +669,27 @@ mod tests {
         ));
         assert_eq!(reg.current_epoch, 2);
         assert_eq!(reg.local_role, DeviceRole::Hub);
+    }
+
+    #[test]
+    fn adopt_ticket_switches_hub_to_camera_and_enables_failover() {
+        let mut reg = DeviceRegistry::default(); // по умолчанию узел считал себя хабом
+        assert_eq!(reg.local_role, DeviceRole::Hub);
+        reg.adopt_ticket(
+            DeviceRole::Camera,
+            "sys-hub".into(),
+            "sec-hub".into(),
+            1,
+            vec!["cam-1".into()],
+            10_000,
+        );
+        assert_eq!(reg.local_role, DeviceRole::Camera);
+        assert_eq!(reg.system_id, "sys-hub");
+        assert_eq!(reg.hub_last_seen_ms, 10_000);
+        // При молчании хаба узел теперь может принять управление.
+        assert!(reg.check_hub_failover("cam-1", 10_000 + HUB_SILENCE_TIMEOUT_MS + 1));
+        assert_eq!(reg.local_role, DeviceRole::Hub);
+        assert_eq!(reg.current_epoch, 2);
     }
 
     #[test]
