@@ -4,21 +4,40 @@
   var NK = window.NK, state = NK.state, bridge = NK.bridge;
   var t = NK.t, esc = NK.esc, ic = NK.ic;
 
-  NK.FAQ = [
-    ["Обязательно ли платить?", "Нет. Одно устройство работает бесплатно: запись и детектор движения идут на самом телефоне."],
-    ["Что будет без интернета?", "Охрана продолжит писать локально, а при возврате связи пришлёт сводку пропущенных событий."],
-    ["Кто видит мои записи?", "Только вы. Код открытый, записи лежат на вашем устройстве, а ключ бота хранится в защищённом хранилище Android."],
-    ["Безопасно ли держать на зарядке 24/7?", "Осматривайте батарею раз в полгода: при вздутии экрана или задней крышки замените батарею."],
-    ["Куда лучше направить камеру?", "Высота 1,5–2 м, без прямого попадания уличных фар в объектив. Окна и вентиляторы можно закрыть зонами «не следить»."]
-  ];
-  NK.ERRORS = [
-    ["NET", "Нет связи или слабый сигнал", "Записи сохраняются на устройстве, уведомления досылаются при появлении сети."],
-    ["PERM", "Отозвано разрешение камеры", "Охрана слепая: откройте системные настройки и верните доступ к камере."],
-    ["PWR", "Нет зарядки или перегрев", "Проверьте кабель и уберите устройство с прямого солнца."],
-    ["MEM", "Память почти заполнена", "Старые ролики стираются по кругу, снимки событий хранятся дольше."],
-    ["TG", "Бот не отвечает или заблокирован", "Проверьте ключ бота и нажмите /start в диалоге с ботом."],
-    ["TIME", "Часы устройства расходятся", "Включите автоматическое время и часовой пояс в настройках Android."]
-  ];
+  NK.FAQ = {
+    ru: [
+      ["Обязательно ли платить?", "Нет. Одно устройство работает бесплатно: запись и детектор движения идут на самом телефоне."],
+      ["Что будет без интернета?", "Охрана продолжит писать локально, а при возврате связи пришлёт сводку пропущенных событий."],
+      ["Кто видит мои записи?", "Только вы. Код открытый, записи лежат на вашем устройстве, а ключ бота хранится в защищённом хранилище Android."],
+      ["Безопасно ли держать на зарядке 24/7?", "Осматривайте батарею раз в полгода: при вздутии экрана или задней крышки замените батарею."],
+      ["Куда лучше направить камеру?", "Высота 1,5–2 м, без прямого попадания уличных фар в объектив. Окна и вентиляторы можно закрыть зонами «не следить»."]
+    ],
+    en: [
+      ["Do I have to pay?", "No. A single device is free: recording and motion detection run right on the phone."],
+      ["What happens without internet?", "Guard mode keeps recording locally and sends a summary of missed events once connectivity returns."],
+      ["Who can see my recordings?", "Only you. The code is open source, recordings stay on your device, and the bot token is stored in Android Keystore."],
+      ["Is it safe to keep plugged in 24/7?", "Check the battery every six months: replace it if the screen or back cover starts to bulge."],
+      ["Where should I point the camera?", "Mount at 1.5–2 m, away from direct streetlight glare. Windows and fans can be masked out with ignored zones."]
+    ]
+  };
+  NK.ERRORS = {
+    ru: [
+      ["NET", "Нет связи или слабый сигнал", "Записи сохраняются на устройстве, уведомления досылаются при появлении сети."],
+      ["PERM", "Отозвано разрешение камеры", "Охрана слепая: откройте системные настройки и верните доступ к камере."],
+      ["PWR", "Нет зарядки или перегрев", "Проверьте кабель и уберите устройство с прямого солнца."],
+      ["MEM", "Память почти заполнена", "Старые ролики стираются по кругу, снимки событий хранятся дольше."],
+      ["TG", "Бот не отвечает или заблокирован", "Проверьте ключ бота и нажмите /start в диалоге с ботом."],
+      ["TIME", "Часы устройства расходятся", "Включите автоматическое время и часовой пояс в настройках Android."]
+    ],
+    en: [
+      ["NET", "No connection or weak signal", "Recordings stay on the device; notifications are sent once the network is back."],
+      ["PERM", "Camera permission revoked", "Guard mode is blind: open system settings and grant camera access again."],
+      ["PWR", "Not charging or overheating", "Check the cable and move the device out of direct sunlight."],
+      ["MEM", "Storage almost full", "Old clips are overwritten in a loop; event snapshots are kept longer."],
+      ["TG", "Bot is not responding or blocked", "Check the bot token and tap /start in the chat with your bot."],
+      ["TIME", "Device clock is out of sync", "Enable automatic date, time and time zone in Android settings."]
+    ]
+  };
 
   var WIZARD_STEPS = ["welcome", "permissions", "dest", "place", "test", "summary"];
   function stepIndex(step) {
@@ -81,7 +100,9 @@
       h = '<div class="card"><h1>' + t("dest_no") + "</h1><p>" + (lang === "ru" ? "Тревоги никто не получит. Снимки и ролики останутся на этом устройстве — заберёте их лично." : "Nobody will receive alerts. Snapshots and clips stay on this device.") + "</p>" +
         '<button class="btn" onclick="NokcamUI.go(\'place\')">' + t("next") + "</button></div>";
     } else if (state.step === "place") {
-      var presets = state.placeKind === "inside" ? ["Прихожая", "Входная дверь", "Гостиная", "Детская"] : ["Двор", "Крыльцо", "Балкон", "Ворота"];
+      var presets = state.placeKind === "inside"
+        ? (lang === "ru" ? ["Прихожая", "Входная дверь", "Гостиная", "Детская"] : ["Hallway", "Front door", "Living room", "Nursery"])
+        : (lang === "ru" ? ["Двор", "Крыльцо", "Балкон", "Ворота"] : ["Yard", "Porch", "Balcony", "Gate"]);
       h = '<div class="card"><h1>' + t("place_title") + "</h1>" + NK.gridHtml(true) +
         '<div class="row"><span class="label">Wi-Fi</span><span class="value" id="wifiVal">' + esc(state.wifiDetail || state.wifiText || "…") + '</span></div>' +
         '<div class="chips"><button class="chip ' + (state.placeKind === "inside" ? "active" : "") + '" onclick="NokcamUI.setKind(\'inside\')">' + t("inside") + '</button>' +

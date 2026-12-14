@@ -195,8 +195,8 @@
         return '<div class="row"><span class="label">' + esc(l.kind) + '<span class="sub">' + esc(l.detail) + '</span></span>' + action + "</div>";
       }).join("");
     }
-    var faq = NK.FAQ.map(function (f) { return accItem("faq", f[0], "<p>" + f[1] + "</p>"); }).join("");
-    var errs = NK.ERRORS.map(function (e) { return accItem("err", "<b>" + e[0] + "</b> · " + e[1], "<p>" + e[2] + "</p>"); }).join("");
+    var faq = (NK.FAQ[lang] || NK.FAQ.ru).map(function (f) { return accItem("faq", f[0], "<p>" + f[1] + "</p>"); }).join("");
+    var errs = (NK.ERRORS[lang] || NK.ERRORS.ru).map(function (e) { return accItem("err", "<b>" + e[0] + "</b> · " + e[1], "<p>" + e[2] + "</p>"); }).join("");
     return '<h1 style="margin:0 0 10px">' + t("nav_help") + '</h1>' + capabilitiesHtml() +
       '<div class="card"><h2>' + (lang === "ru" ? "Самодиагностика" : "Self-diagnostics") + '</h2>' +
       (healthHtml || '<p class="muted">' + (lang === "ru" ? "Проверим камеру, память, сеть, Telegram и туннель." : "Checks camera, storage, network, Telegram and tunnel.") + "</p>") +
@@ -371,7 +371,7 @@
     startPreFlight: function () {
       if (!bridge || !bridge.runPreFlightCheck) { NokcamUI.confirmArm(); return; }
       state.armScheduled = false;
-      try { state.preFlight = JSON.parse(bridge.runPreFlightCheck()); } catch (e) { state.preFlight = { checks: [] }; }
+      try { state.preFlight = JSON.parse(bridge.runPreFlightCheck(state.lang)); } catch (e) { state.preFlight = { checks: [] }; }
       NK.renderPreFlight();
     },
     enableNotif: function () { if (bridge && bridge.requestNotificationPermission) bridge.requestNotificationPermission(); else { state.notificationsGranted = true; NK.persist(); NK.render(); } },
