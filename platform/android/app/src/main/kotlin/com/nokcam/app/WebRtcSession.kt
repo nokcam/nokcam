@@ -47,6 +47,8 @@ object WebRtcSession {
         if (!initialized.get()) {
             PeerConnectionFactory.initialize(
                 PeerConnectionFactory.InitializationOptions.builder(ctx.applicationContext)
+                    // Прямые локальные IP вместо .local mDNS, который не резолвится между эмуляторами.
+                    .setFieldTrials("WebRTC-DisableMdnsObfuscation/Enabled,")
                     .createInitializationOptions(),
             )
             initialized.set(true)
@@ -58,10 +60,55 @@ object WebRtcSession {
             .also { factory = it }
     }
 
-    private val iceServers = listOf(
-        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-    )
+    @Volatile private var customIceServers: List<PeerConnection.IceServer>? = null
+    @Volatile private var forceRelayOnly = false
+
+    /** Принудительно пускать медиа только через TURN (диагностика и изолированные сети). */
+    fun setForceRelay(enabled: Boolean) {
+        forceRelayOnly = enabled
+    }
+
+    private fun buildRtcConfig(): PeerConnection.RTCConfiguration =
+        PeerConnection.RTCConfiguration(iceServers).apply {
+            if (forceRelayOnly) {
+                iceTransportsType = PeerConnection.IceTransportsType.RELAY
+            }
+        }
+
+    /** Задать STUN/TURN-серверы из JSON SystemConfig.ice_servers. */
+    fun setIceServersJson(raw: String?) {
+        if (raw.isNullOrBlank()) {
+            customIceServers = null
+            return
+        }
+        try {
+            val arr = org.json.JSONArray(raw)
+            val list = mutableListOf<PeerConnection.IceServer>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val urlsArr = obj.optJSONArray("urls") ?: continue
+                val urls = (0 until urlsArr.length()).map { urlsArr.optString(it) }.filter { it.isNotBlank() }
+                if (urls.isEmpty()) continue
+                val user = obj.optString("username", "")
+                val pass = obj.optString("credential", "")
+                val builder = PeerConnection.IceServer.builder(urls)
+                if (user.isNotBlank() && pass.isNotBlank()) {
+                    builder.setUsername(user).setPassword(pass)
+                }
+                list.add(builder.createIceServer())
+            }
+            customIceServers = list
+            Log.i(TAG, "WebRTC ICE-серверов настроено: ${list.size}")
+        } catch (e: Exception) {
+            Log.w(TAG, "Не удалось разобрать ice_servers: ${e.message}")
+        }
+    }
+
+    private val iceServers: List<PeerConnection.IceServer>
+        get() = customIceServers ?: listOf(
+            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+        )
 
     /** Прогрев нативной фабрики WebRTC в фоне при старте приложения, чтобы не тормозить первый сеанс. */
     fun warmUp(ctx: Context) {
@@ -82,15 +129,44 @@ object WebRtcSession {
         override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
             Log.i(TAG, "WebRTC ICE state: $state")
+            if (state == PeerConnection.IceConnectionState.CONNECTED) {
+                viewerIceConnected = true
+                (peerForStats as? PeerConnection)?.let { logSelectedCandidate(it) }
+            } else if (state == PeerConnection.IceConnectionState.DISCONNECTED || state == PeerConnection.IceConnectionState.FAILED) {
+                viewerIceConnected = false
+            }
         }
         override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
-        override fun onIceCandidate(candidate: IceCandidate?) = Unit
+        override fun onIceCandidate(candidate: IceCandidate?) {
+            if (candidate?.sdp?.contains("typ relay") == true) {
+                Log.i(TAG, "WebRTC TURN-кандидат: ${candidate.sdp}")
+            }
+        }
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
         override fun onAddStream(stream: MediaStream?) = Unit
         override fun onRemoveStream(stream: MediaStream?) = Unit
         override fun onDataChannel(channel: org.webrtc.DataChannel?) = Unit
         override fun onRenegotiationNeeded() = Unit
         override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) = Unit
+    }
+
+    @Volatile private var peerForStats: PeerConnection? = null
+    @Volatile private var viewerIceConnected = false
+    @Volatile var lastLocalCandidateType: String = ""
+        private set
+    fun isViewerConnected(): Boolean = viewerIceConnected
+
+    private fun logSelectedCandidate(pc: PeerConnection) {
+        pc.getStats { report ->
+            val stats = report.statsMap
+            val pair = stats.values.firstOrNull { it.type == "candidate-pair" && it.members["state"] == "succeeded" }
+            if (pair != null) {
+                val local = stats[pair.members["localCandidateId"] as? String]?.members
+                val remote = stats[pair.members["remoteCandidateId"] as? String]?.members
+                lastLocalCandidateType = local?.get("candidateType") as? String ?: ""
+                Log.i(TAG, "WebRTC активная пара: local=$lastLocalCandidateType (${local?.get("ip")}:${local?.get("port")}) -> remote=${remote?.get("candidateType")} (${remote?.get("ip")}:${remote?.get("port")})")
+            }
+        }
     }
 
     /** Камера: принять SDP offer от зрителя и вернуть answer с собранными ICE-кандидатами. */
@@ -105,22 +181,33 @@ object WebRtcSession {
             val f = ensureFactory(ctx)
             Log.i(TAG, "WebRTC handleOffer: factory за ${System.currentTimeMillis() - startedAt} мс")
             val gate = CountDownLatch(1)
-            val pc = f.createPeerConnection(iceServers, IceGate(gate))
+            val pc = f.createPeerConnection(buildRtcConfig(), IceGate(gate))
                 ?: return JSONObject().put("ok", false).put("error", "Не удалось создать PeerConnection").toString()
             val source = f.createVideoSource(false)
             val track = f.createVideoTrack("nokcam-h264", source)
             pc.addTransceiver(track, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY))
             outPeer = pc
             outSource = source
+            peerForStats = pc
 
             val offerLatch = CountDownLatch(1)
+            var offerError: String? = null
             pc.setRemoteDescription(object : org.webrtc.SdpObserver {
                 override fun onCreateSuccess(sdp: SessionDescription?) = Unit
-                override fun onCreateFailure(error: String?) { offerLatch.countDown() }
+                override fun onCreateFailure(error: String?) {
+                    offerError = error
+                    offerLatch.countDown()
+                }
                 override fun onSetSuccess() { offerLatch.countDown() }
-                override fun onSetFailure(error: String?) { offerLatch.countDown() }
+                override fun onSetFailure(error: String?) {
+                    offerError = error
+                    offerLatch.countDown()
+                }
             }, SessionDescription(SessionDescription.Type.OFFER, offerSdp))
             offerLatch.await(3, TimeUnit.SECONDS)
+            if (offerError != null) {
+                return JSONObject().put("ok", false).put("error", "setRemoteDescription: $offerError").toString()
+            }
             Log.i(TAG, "WebRTC handleOffer: remote set за ${System.currentTimeMillis() - startedAt} мс")
 
             val answerLatch = CountDownLatch(1)
@@ -130,15 +217,25 @@ object WebRtcSession {
                     if (sdp != null) {
                         answerSdp = sdp.description
                         pc.setLocalDescription(this, sdp)
-                    } else answerLatch.countDown()
+                    } else {
+                        Log.w(TAG, "WebRTC createAnswer вернул null")
+                        answerLatch.countDown()
+                    }
                 }
                 override fun onSetSuccess() { answerLatch.countDown() }
-                override fun onCreateFailure(error: String?) { answerLatch.countDown() }
-                override fun onSetFailure(error: String?) { answerLatch.countDown() }
+                override fun onCreateFailure(error: String?) {
+                    Log.w(TAG, "WebRTC createAnswer ошибка: $error")
+                    answerLatch.countDown()
+                }
+                override fun onSetFailure(error: String?) {
+                    Log.w(TAG, "WebRTC setLocalDescription ошибка: $error")
+                    answerLatch.countDown()
+                }
             }, MediaConstraints())
-            answerLatch.await(3, TimeUnit.SECONDS)
-            gate.await(2, TimeUnit.SECONDS)
+            val answered = answerLatch.await(3, TimeUnit.SECONDS)
+            val gathered = gate.await(3, TimeUnit.SECONDS)
             val local = pc.localDescription?.description ?: answerSdp
+            Log.i(TAG, "WebRTC answer: answered=$answered gathered=$gathered sdpLen=${local.length}")
             if (local.isEmpty()) {
                 JSONObject().put("ok", false).put("error", "Пустой SDP answer").toString()
             } else {
@@ -229,7 +326,7 @@ object WebRtcSession {
                 viewerRenderer = renderer
 
                 val gate = CountDownLatch(1)
-                val pc = f.createPeerConnection(iceServers, object : IceGate(gate) {
+                val pc = f.createPeerConnection(buildRtcConfig(), object : IceGate(gate) {
                     override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                         val track = receiver?.track() as? VideoTrack
                         main.post { track?.addSink(renderer) }
@@ -240,6 +337,7 @@ object WebRtcSession {
                     RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
                 )
                 viewerPeer = pc
+                peerForStats = pc
 
                 Thread {
                     try {
@@ -284,6 +382,8 @@ object WebRtcSession {
     }
 
     fun stopViewer() {
+        viewerIceConnected = false
+        lastLocalCandidateType = ""
         val pc = viewerPeer
         val renderer = viewerRenderer
         viewerPeer = null

@@ -819,6 +819,8 @@ class MainActivity : FragmentActivity() {
                 .firstOrNull { it.optString("id") == deviceId }
                 ?: return "{\"ok\":false,\"error\":\"Камера не найдена\"}"
             val secret = LanHubServer.sharedSecret
+            val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            WebRtcSession.setIceServersJson(prefs.getString("ice_servers_json", null))
             val closeBtn = android.widget.TextView(this@MainActivity).apply {
                 text = "✕"
                 textSize = 22f
@@ -858,6 +860,13 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun stopWebRtcLive() {
             WebRtcSession.stopViewer()
+        }
+
+        @JavascriptInterface
+        fun setWebRtcIceServers(json: String) {
+            getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                .edit().putString("ice_servers_json", json).apply()
+            WebRtcSession.setIceServersJson(json)
         }
 
         @JavascriptInterface
