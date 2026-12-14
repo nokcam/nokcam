@@ -377,6 +377,11 @@ object GuardEngine {
         audioController?.stopSiren()
     }
 
+    /** Проигрывание голосового сообщения, присланного из приложения по LAN/P2P-туннелю. */
+    fun playRemoteVoice(file: java.io.File) {
+        mainHandler.post { audioController?.playVoiceFile(file) }
+    }
+
     private fun initRequired() {
         check(started) { "GuardEngine не инициализирован" }
     }

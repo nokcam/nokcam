@@ -275,6 +275,19 @@ object LanHubServer {
                                 val res = JSONObject(WebRtcSession.handleOffer(ctx, JSONObject(body).optString("sdp")))
                                 respond(s.getOutputStream(), 200, res)
                             }
+                            "/remote/voice" -> {
+                                val b64 = JSONObject(body).optString("audio_b64", "")
+                                val bytes = try { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) } catch (_: Exception) { ByteArray(0) }
+                                if (bytes.isEmpty() || bytes.size > 1_048_576) {
+                                    respond(s.getOutputStream(), 400, JSONObject().put("ok", false).put("error", "Некорректный размер голосового"))
+                                } else {
+                                    val file = File(ctx.cacheDir, "remote_voice_${System.currentTimeMillis()}.m4a")
+                                    file.writeBytes(bytes)
+                                    GuardEngine.playRemoteVoice(file)
+                                    Log.i("nokcam", "Воспроизведено удалённое голосовое (${bytes.size} байт)")
+                                    respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                                }
+                            }
                             else -> respond(s.getOutputStream(), 404, JSONObject().put("ok", false))
                         }
                     }
@@ -296,6 +309,19 @@ object LanHubServer {
                         val device = findDevice(id)
                         val res = if (device != null) {
                             LanCameraClient.callCamera(device, "/remote/snapshot", JSONObject(), sharedSecret)
+                        } else JSONObject().put("ok", false).put("error", "Камера не найдена")
+                        respond(s.getOutputStream(), 200, res)
+                    }
+                    method == "POST" && path == "/hub/camera/voice" -> {
+                        val json = JSONObject(body)
+                        val device = findDevice(json.optString("device_id"))
+                        val res = if (device != null) {
+                            LanCameraClient.callCamera(
+                                device,
+                                "/remote/voice",
+                                JSONObject().put("audio_b64", json.optString("audio_b64", "")),
+                                sharedSecret,
+                            )
                         } else JSONObject().put("ok", false).put("error", "Камера не найдена")
                         respond(s.getOutputStream(), 200, res)
                     }
