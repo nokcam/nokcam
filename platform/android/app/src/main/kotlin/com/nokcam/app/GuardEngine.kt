@@ -565,7 +565,9 @@ object GuardEngine {
         val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
         val ownerId = prefs.getLong("owner_chat_id", 0L)
         if (token == null) {
-            NativeBridge.setConnectionState(false, readUnsentAlerts(ctx).size)
+            // Без Telegram устройство всё равно «на связи», если у него есть интернет или живой P2P-туннель до «мозга».
+            val linked = EmergencyCellular.hasInternet(ctx) || P2pTransport.clientStatus().optBoolean("running")
+            NativeBridge.setConnectionState(linked, readUnsentAlerts(ctx).size)
             return
         }
         val offset = prefs.getLong("update_offset", 0L)

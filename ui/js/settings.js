@@ -258,12 +258,16 @@
     else if (state.tab === "settings") { NK.refreshStorage(); app.innerHTML = '<div class="screen">' + NK.renderSettings(state.core || {}) + "</div>"; }
     else if (state.tab === "help") app.innerHTML = '<div class="screen">' + NK.renderHelp() + "</div>";
     else {
-      // Сохраняем живой MJPEG-iframe между перерисовками, чтобы поток не перезапускался.
-      var liveFrame = document.getElementById("homePreviewFrame");
-      if (liveFrame && liveFrame.parentNode) liveFrame.parentNode.removeChild(liveFrame);
+      var structKey = NK.homeStructureKey(state.core || {});
+      // Если структура главной не изменилась, обновляем только текст: пересоздание DOM
+      // перезагружает MJPEG-iframe и превращает локальное превью в слайд-шоу.
+      if (state.lastHomeStructKey === structKey && document.getElementById("homePreviewFrame")) {
+        NK.patchHomeDynamic(state.core || {});
+        NK.updateRecBadge();
+        return;
+      }
+      state.lastHomeStructKey = structKey;
       app.innerHTML = '<div class="screen">' + NK.renderHome(state.core || {}) + "</div>";
-      var slot = document.querySelector(".preview-wrap");
-      if (slot && liveFrame && !slot.querySelector("#homePreviewFrame")) slot.insertBefore(liveFrame, slot.firstChild);
       NK.startPreview();
       NK.refreshWifi();
       NK.updateRecBadge();
