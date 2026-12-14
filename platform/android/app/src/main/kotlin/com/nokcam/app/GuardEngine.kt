@@ -52,6 +52,7 @@ object GuardEngine {
     @Volatile private var localPreviewWanted = false
     @Volatile private var homePreviewActive = false
     @Volatile private var smoothLoopRunning = false
+    private val p2pCheckRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private val previewExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var lowPowerTier = false
 
@@ -77,20 +78,24 @@ object GuardEngine {
     }
 
     private fun updateSmoothLoop() {
-        val shouldRun = (homePreviewActive || liveSessionActive || WebRtcSession.isOutgoingActive()) && hasCameraPermission()
+        // При аппаратном захвате WebRTC кадры идут напрямую из CameraX в GPU, без чтения Bitmap в UI-потоке.
+        val rtcNeedsCpuFallback = WebRtcSession.isOutgoingActive() && !WebRtcSession.isHardwareCaptureActive()
+        val shouldRun = (homePreviewActive || liveSessionActive || rtcNeedsCpuFallback) && hasCameraPermission()
         if (!shouldRun || smoothLoopRunning) return
         smoothLoopRunning = true
         previewExecutor.execute {
             try {
-                while (homePreviewActive || liveSessionActive || WebRtcSession.isOutgoingActive()) {
+                while (homePreviewActive || liveSessionActive ||
+                    (WebRtcSession.isOutgoingActive() && !WebRtcSession.isHardwareCaptureActive())
+                ) {
                     val start = System.currentTimeMillis()
-                    val webrtc = WebRtcSession.isOutgoingActive()
+                    val webrtc = WebRtcSession.isOutgoingActive() && !WebRtcSession.isHardwareCaptureActive()
                     try {
                         val task = java.util.concurrent.FutureTask<android.graphics.Bitmap?> { previewView?.bitmap }
                         mainHandler.post(task)
                         val bmp = task.get(500, java.util.concurrent.TimeUnit.MILLISECONDS)
                         if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-                            val maxW = if (webrtc) 960 else if (lowPowerTier) 320 else 640
+                            val maxW = if (webrtc) 480 else if (lowPowerTier) 320 else 640
                             val scaled = if (bmp.width > maxW) {
                                 val h = (bmp.height * maxW.toFloat() / bmp.width).toInt()
                                 android.graphics.Bitmap.createScaledBitmap(bmp, maxW, h, true)
@@ -107,7 +112,7 @@ object GuardEngine {
                     } catch (e: Exception) {
                         Log.w("nokcam", "Не удалось снять кадр превью", e)
                     }
-                    val budget = if (webrtc) 33L else if (lowPowerTier) 160L else 50L
+                    val budget = if (webrtc) 100L else if (lowPowerTier) 160L else 50L
                     val elapsed = System.currentTimeMillis() - start
                     if (elapsed < budget) Thread.sleep(budget - elapsed)
                 }
@@ -331,6 +336,8 @@ object GuardEngine {
 
     fun getZoomState(): String = cameraController?.zoomInfo() ?: "{\"ok\":false}"
 
+    fun selectedCameraId(): String? = cameraController?.selectedCameraId
+
     fun setZoom(ratio: Float): String = cameraController?.setZoom(ratio) ?: "{\"ok\":false}"
 
     fun switchCamera(cameraId: String?) {
@@ -529,14 +536,23 @@ object GuardEngine {
                 lastClockCheckAt = System.currentTimeMillis()
                 ioExecutor.execute { checkClockSkew(ctx) }
             }
-            // Поддерживаем P2P-канал без VPS: «мозг» принимает камеры из других сетей,
-            // а сопряжённая камера держит туннель к своему «мозгу» (ТЗ, 5.5).
-            if (!P2pTransport.status().optBoolean("running") &&
-                (guardMode == "armed" || LanCameraClient.isPaired(ctx))
-            ) {
+            // Поддерживаем P2P-канал без VPS: статус iroh опрашиваем только в фоне,
+            // чтобы синхронный JNI-вызов никогда не блокировал главный поток UI и съём кадров.
+            if ((guardMode == "armed" || LanCameraClient.isPaired(ctx)) && p2pCheckRunning.compareAndSet(false, true)) {
                 val hasCameras = state.optJSONArray("devices")?.length()?.let { it > 0 } == true
-                if (hasCameras) ioExecutor.execute { P2pTransport.ensureHub(ctx) }
-                if (LanCameraClient.isPaired(ctx)) ioExecutor.execute { P2pTransport.restoreIfNeeded(ctx) }
+                val paired = LanCameraClient.isPaired(ctx)
+                ioExecutor.execute {
+                    try {
+                        if (!P2pTransport.status().optBoolean("running")) {
+                            if (hasCameras) P2pTransport.ensureHub(ctx)
+                            if (paired) P2pTransport.restoreIfNeeded(ctx)
+                        }
+                    } catch (e: Exception) {
+                        Log.w("nokcam", "Ошибка фоновой проверки P2P-канала", e)
+                    } finally {
+                        p2pCheckRunning.set(false)
+                    }
+                }
             }
             // Проверка живости «мозга» раз в 10 с для цепного переключения.
             if (LanCameraClient.isPaired(ctx) && System.currentTimeMillis() % 10_000L < 2_100L) {

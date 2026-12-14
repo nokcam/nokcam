@@ -115,7 +115,7 @@ object LanHubServer {
                 val parts = requestLine.split(" ")
                 if (parts.size < 2) return
                 val method = parts[0]
-                val path = parts[1]
+                val path = parts[1].substringBefore('?')
                 var contentLength = 0
                 var chunked = false
                 var token = ""
@@ -313,6 +313,16 @@ object LanHubServer {
                             }
                             else -> respond(s.getOutputStream(), 404, JSONObject().put("ok", false))
                         }
+                    }
+                    method == "POST" && path == "/lab/webrtc" && BuildConfig.DEBUG -> {
+                        // Только debug-сборка: диагностический WebRTC-сеанс со стенда в локальной сети.
+                        GuardEngine.startCamera()
+                        val res = JSONObject(WebRtcSession.handleOffer(ctx, JSONObject(body).optString("sdp")))
+                        respond(s.getOutputStream(), 200, res)
+                    }
+                    method == "POST" && path == "/lab/webrtc/stop" && BuildConfig.DEBUG -> {
+                        WebRtcSession.stopOutgoing()
+                        respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
                     }
                     method == "POST" && path == "/hub/camera/live" -> {
                         val id = JSONObject(body).optString("device_id")
