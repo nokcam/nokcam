@@ -574,7 +574,7 @@
       var lang = state.lang;
       var res = JSON.parse(bridge.hubCameraRequest("switch", id, false, 0));
       NK.toast(res.ok
-        ? (lang === "ru" ? "Объектив переключён: " + (res.facing === 1 ? "фронтальный" : "задний") : "Lens switched")
+        ? (lang === "ru" ? "Объектив переключён: " + (res.facing === 0 ? "фронтальный" : "задний") : "Lens switched")
         : (res.error || (lang === "ru" ? "Не удалось переключить камеру" : "Switch failed")));
     },
     renameRemoteCam: function (id) {
