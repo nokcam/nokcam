@@ -926,7 +926,7 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
-        fun pairWithCode(ip: String, code: String, p2pAddr: String): String {
+        fun pairWithCode(ip: String, code: String, p2pAddr: String, role: String = "Camera"): String {
             return try {
                 LanCameraClient.pair(
                     this@MainActivity,
@@ -934,12 +934,20 @@ class MainActivity : FragmentActivity() {
                     code.trim(),
                     android.os.Build.MODEL,
                     p2pAddr.trim().takeIf { it.isNotEmpty() },
+                    role,
                 ).toString()
             } catch (e: Exception) {
                 Log.e("nokcam", "Ошибка сопряжения с хабом", e)
                 "{\"ok\":false,\"error\":\"Ошибка сопряжения\"}"
             }
         }
+
+        @JavascriptInterface
+        fun getLocalRole(): String =
+            getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("local_role", "Hub") ?: "Hub"
+
+        @JavascriptInterface
+        fun getRemoteHubState(): String = LanCameraClient.fetchHubState(this@MainActivity).toString()
 
         @JavascriptInterface
         fun hubCameraRequest(action: String, deviceId: String, armed: Boolean, delaySecs: Int): String {

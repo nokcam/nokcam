@@ -49,6 +49,8 @@ struct PairRequest {
     public_key: String,
     #[serde(default)]
     p2p_addr: Option<String>,
+    #[serde(default)]
+    role: Option<nokcam_core::devices::DeviceRole>,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +168,7 @@ async fn pair(
             address: Some(ip.clone()),
             p2p_addr: req.p2p_addr,
             profile: None,
+            role: req.role.unwrap_or_default(),
         },
         now,
     ) {

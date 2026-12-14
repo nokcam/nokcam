@@ -201,6 +201,7 @@ object LanHubServer {
                             thumbPath = file.absolutePath
                         }
                         NativeBridge.ingestPeerEvent(deviceId, kind, thumbPath)
+                        forwardEventToConsoles(ctx, json, token)
                         val sync = JSONObject(NativeBridge.getHubSyncJson())
                         respond(
                             s.getOutputStream(),
@@ -217,6 +218,24 @@ object LanHubServer {
                             return
                         }
                         when (path) {
+                            "/remote/event" -> {
+                                val json = JSONObject(body)
+                                val deviceId = json.optString("device_id")
+                                val kind = json.optString("kind", "motion")
+                                val b64 = json.optString("thumb_b64")
+                                var thumbPath = ""
+                                if (b64.isNotEmpty()) {
+                                    val file = File(ctx.cacheDir, "console_${deviceId.hashCode()}.jpg")
+                                    file.writeBytes(Base64.decode(b64, Base64.DEFAULT))
+                                    thumbPath = file.absolutePath
+                                }
+                                NativeBridge.ingestPeerEvent(deviceId, kind, thumbPath)
+                                Log.i("nokcam", "Пульт получил событие $kind от $deviceId")
+                                respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                            }
+                            "/remote/hub_state" -> {
+                                respond(s.getOutputStream(), 200, JSONObject(NativeBridge.homeStateJson()))
+                            }
                             "/remote/guard" -> {
                                 val armed = JSONObject(body).optBoolean("armed", false)
                                 if (armed) {
@@ -463,6 +482,21 @@ object LanHubServer {
         )
         out.write(bytes)
         out.flush()
+    }
+
+    /** Рассылает событие камеры всем сопряжённым пультам управления (роль Console) по LAN или P2P. */
+    private fun forwardEventToConsoles(ctx: Context, eventJson: JSONObject, token: String) {
+        val devices = JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
+        for (i in 0 until devices.length()) {
+            val d = devices.optJSONObject(i) ?: continue
+            if (d.optString("role") != "Console" || !d.optBoolean("online", true)) continue
+            Thread {
+                runCatching {
+                    val res = LanCameraClient.callCamera(d, "/remote/event", eventJson, token)
+                    if (!res.optBoolean("ok")) Log.w("nokcam", "Пульт ${d.optString("id")} не принял событие: ${res.optString("error")}")
+                }.onFailure { Log.w("nokcam", "Ошибка отправки события на пульт: ${it.message}") }
+            }.start()
+        }
     }
 
     private fun findDevice(deviceId: String): JSONObject? {
