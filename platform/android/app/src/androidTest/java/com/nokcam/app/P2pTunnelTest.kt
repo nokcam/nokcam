@@ -16,6 +16,10 @@ class P2pTunnelTest {
     @Test
     fun cameraPairsAndSendsEventsThroughP2pTunnel() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        // Сбрасываем сохранённое сопряжение прошлых прогонов, чтобы фоновый restoreIfNeeded
+        // не пересоздал клиентский туннель на старый адрес «мозга» посреди сопряжения.
+        ctx.getSharedPreferences(P2pTransport.PREFS, android.content.Context.MODE_PRIVATE)
+            .edit().clear().commit()
         InstrumentationRegistry.getInstrumentation().runOnMainSync { GuardEngine.init(ctx) }
         val root = File(ctx.cacheDir, "p2p_test_root").apply {
             deleteRecursively()
@@ -33,7 +37,7 @@ class P2pTunnelTest {
         val offer = JSONObject(NativeBridge.createPairingOffer())
         val pair = LanCameraClient.pair(ctx, "192.0.2.1", offer.optString("code"), "P2P-камера", hubAddr)
         assertTrue(
-            "Сопряжение через P2P не удалось: $pair | статус: ${P2pTransport.status()}",
+            "Сопряжение через P2P не удалось: $pair | hub: ${P2pTransport.status()} | client: ${P2pTransport.clientStatus()}",
             pair.optBoolean("ok"),
         )
 
