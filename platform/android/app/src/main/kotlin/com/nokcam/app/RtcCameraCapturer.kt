@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * SurfaceTextureHelper, минуя Bitmap и попиксельную конвертацию цвета на процессоре.
  * Конвейер CameraX -> SurfaceTextureHelper -> MediaCodec (H.264) работает на графическом ядре.
  */
+@androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
 class RtcCameraCapturer(
     private val context: Context,
     private val preferredCameraId: String?,

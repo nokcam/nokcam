@@ -248,7 +248,8 @@ object BluetoothRelay {
                     System.arraycopy(payload, offset, buf, 4, len)
                     offset += len
                     val ok = if (Build.VERSION.SDK_INT >= 33) {
-                        gatt.writeCharacteristic(ch, buf, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS
+                        gatt.writeCharacteristic(ch, buf, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
+                            android.bluetooth.BluetoothStatusCodes.SUCCESS
                     } else {
                         @Suppress("DEPRECATION")
                         ch.value = buf

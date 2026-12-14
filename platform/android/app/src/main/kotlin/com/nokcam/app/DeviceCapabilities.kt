@@ -30,7 +30,7 @@ object DeviceCapabilities {
             android.util.Log.w("nokcam", "Не удалось перечислить медиакодеки", e)
         }
         val webviewVersion = try {
-            WebView.getCurrentWebViewPackage()?.versionName ?: ""
+            if (Build.VERSION.SDK_INT >= 26) WebView.getCurrentWebViewPackage()?.versionName ?: "" else ""
         } catch (e: Exception) {
             ""
         }
