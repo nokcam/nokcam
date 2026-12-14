@@ -16,6 +16,7 @@ class P2pTunnelTest {
     @Test
     fun cameraPairsAndSendsEventsThroughP2pTunnel() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { GuardEngine.init(ctx) }
         val root = File(ctx.cacheDir, "p2p_test_root").apply {
             deleteRecursively()
             mkdirs()

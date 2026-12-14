@@ -18,6 +18,7 @@ class MultiCameraControlTest {
     @Test
     fun remoteGuardAndLiveStreamWorkWithHubSecret() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        TestPermissions.grantCameraAndMicrophone(ctx)
         val root = File(ctx.cacheDir, "multicam_test_root").apply {
             deleteRecursively()
             mkdirs()

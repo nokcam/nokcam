@@ -19,6 +19,7 @@ class MediaPipelineTest {
     @Test
     fun mp4MergerConcatenatesRealCameraXClipsWithoutFrameLoss() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        TestPermissions.grantCameraAndMicrophone(ctx)
         val dir = File(ctx.cacheDir, "test_merge").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
         val parts = listOf(File(dir, "part_0.mp4"), File(dir, "part_1.mp4"))
         val owner = object : androidx.lifecycle.LifecycleOwner {

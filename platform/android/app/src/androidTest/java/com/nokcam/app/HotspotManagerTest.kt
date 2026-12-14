@@ -24,6 +24,7 @@ class HotspotManagerTest {
     @Test
     fun startsHotspotWithoutAnyUserInteraction() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        TestPermissions.grantNearbyWifi(ctx)
         val wifi = ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager
         Log.i(tag, "SDK=${Build.VERSION.SDK_INT}, wifiEnabled=${wifi.isWifiEnabled}")
 

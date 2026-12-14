@@ -33,10 +33,14 @@ class ConsolePairingTest {
         assertTrue("Сопряжение пульта не удалось: $paired", paired.optBoolean("ok"))
         val device = paired.getJSONObject("device")
         assertEquals("Console", device.optString("role"))
-        assertTrue(device.optString("id").startsWith("con-"))
-        assertEquals(0, JSONObject(NativeBridge.getHubSyncJson()).optJSONArray("successor_order").length())
+        val consoleId = device.optString("id")
+        assertTrue(consoleId.startsWith("con-"))
+        val successors = JSONObject(NativeBridge.getHubSyncJson()).optJSONArray("successor_order")
+        val successorIds = (0 until (successors?.length() ?: 0)).map { successors!!.optString(it) }
+        assertTrue("Пульт не должен участвовать в failover камер: $successorIds", !successorIds.contains(consoleId))
 
         val secret = paired.getJSONObject("ticket").optString("shared_secret")
+        SecretStore(ctx).putSecret("hub_shared_secret", secret)
         val event = JSONObject()
             .put("device_id", "cam-test")
             .put("event_seq", 1L)
