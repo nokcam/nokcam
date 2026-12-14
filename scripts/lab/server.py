@@ -179,7 +179,7 @@ class LabHandler(BaseHTTPRequestHandler):
         """Проксирует бинарный H.264-поток (NOKH) с телефона или локального порта iroh-моста."""
         try:
             req = urllib.request.Request(f"http://{host}:{port}/preview/h264", headers={"Connection": "close"})
-            resp = urllib.request.urlopen(req, timeout=6.0)
+            resp = urllib.request.urlopen(req, timeout=15.0)
         except (OSError, urllib.error.URLError) as exc:
             payload = json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}).encode("utf-8")
             self.send_response(502)

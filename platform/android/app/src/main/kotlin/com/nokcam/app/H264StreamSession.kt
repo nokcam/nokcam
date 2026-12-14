@@ -49,11 +49,15 @@ object H264StreamSession {
     private val running = AtomicBoolean(false)
     private val sessionCounter = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var currentSessionId: Long = 0L
-    private val frameQueue = LinkedBlockingQueue<ByteArray>(12)
+    private val frameQueue = LinkedBlockingQueue<ByteArray>(60)
     @Volatile private var encoder: MediaCodec? = null
     @Volatile private var inputSurface: Surface? = null
     @Volatile private var provider: ProcessCameraProvider? = null
     @Volatile private var preview: Preview? = null
+    @Volatile private var audioRecord: android.media.AudioRecord? = null
+    @Volatile private var audioEncoder: MediaCodec? = null
+    @Volatile private var audioConfig: ByteArray? = null
+    @Volatile private var sentAudioFrames: Long = 0L
     private val lifecycleOwner = StreamLifecycleOwner()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -81,11 +85,19 @@ object H264StreamSession {
         currentSessionId = mySessionId
         sentFrames = 0L
         droppedFrames = 0L
+        sentAudioFrames = 0L
+        audioConfig = null
         frameQueue.clear()
         active = true
         try {
             GuardEngine.startCamera()
             startEncoderAndCamera(ctx.applicationContext)
+            val audioThread = startAudio(ctx.applicationContext, mySessionId)
+            // Даём AAC-кодеку до 500 мс выдать AudioSpecificConfig для заголовка потока.
+            val cfgDeadline = System.currentTimeMillis() + 500L
+            while (audioConfig == null && audioThread != null && System.currentTimeMillis() < cfgDeadline) {
+                Thread.sleep(25)
+            }
             val out = DataOutputStream(output)
             writeHeader(out)
             val drainThread = Thread({ drainEncoder() }, "nokcam-h264-drain").apply { start() }
@@ -99,6 +111,7 @@ object H264StreamSession {
                 }
             } finally {
                 drainThread.interrupt()
+                audioThread?.interrupt()
             }
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -124,6 +137,16 @@ object H264StreamSession {
             .put("rotation", sensorRotationDegrees)
             .put("fps", FPS)
             .put("bitrate", BITRATE)
+            .apply {
+                val ac = audioConfig
+                if (ac != null && ac.size >= 2) {
+                    put("audio", JSONObject()
+                        .put("codec", "mp4a.40.2")
+                        .put("sampleRate", 48_000)
+                        .put("channels", 1)
+                        .put("config", org.json.JSONArray().put(ac[0].toInt() and 0xFF).put(ac[1].toInt() and 0xFF)))
+                }
+            }
             .toString()
             .toByteArray(Charsets.UTF_8)
         out.writeByte(1) // тип: конфигурация
@@ -319,10 +342,85 @@ object H264StreamSession {
         }
     }
 
-    private fun encodePacket(frame: EncodedFrame): ByteArray {
+    /** Запускает захват микрофона и аппаратный AAC-LC 48 кГц моно (пакеты типа 3 в потоке NOKH). */
+    private fun startAudio(ctx: Context, mySessionId: Long): Thread? {
+        val granted = ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            Log.w(TAG, "H.264 без звука: нет разрешения RECORD_AUDIO")
+            return null
+        }
+        return try {
+            val sampleRate = 48_000
+            val minBuf = android.media.AudioRecord.getMinBufferSize(
+                sampleRate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT,
+            )
+            val recorder = android.media.AudioRecord(
+                android.media.MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                android.media.AudioFormat.CHANNEL_IN_MONO,
+                android.media.AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuf * 2, 4096),
+            )
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1).apply {
+                setInteger(MediaFormat.KEY_BIT_RATE, 64_000)
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4096)
+            }
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            recorder.startRecording()
+            codec.start()
+            audioRecord = recorder
+            audioEncoder = codec
+            Thread({
+                val pcm = ByteArray(2048)
+                val info = MediaCodec.BufferInfo()
+                try {
+                    while (running.get() && currentSessionId == mySessionId) {
+                        val read = recorder.read(pcm, 0, pcm.size)
+                        if (read > 0) {
+                            val inIdx = codec.dequeueInputBuffer(10_000L)
+                            if (inIdx >= 0) {
+                                val inBuf = codec.getInputBuffer(inIdx)!!
+                                inBuf.clear()
+                                inBuf.put(pcm, 0, read)
+                                codec.queueInputBuffer(inIdx, 0, read, System.nanoTime() / 1000L, 0)
+                            }
+                        }
+                        var outIdx = codec.dequeueOutputBuffer(info, 0L)
+                        while (outIdx >= 0) {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && info.size > 0) {
+                                val bytes = ByteArray(info.size)
+                                outBuf.position(info.offset)
+                                outBuf.limit(info.offset + info.size)
+                                outBuf.get(bytes)
+                                if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                    audioConfig = bytes
+                                } else {
+                                    val packet = encodePacket(EncodedFrame(bytes, info.presentationTimeUs, 0), 3)
+                                    if (frameQueue.offer(packet)) sentAudioFrames++
+                                }
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            outIdx = codec.dequeueOutputBuffer(info, 0L)
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (running.get()) Log.w(TAG, "H.264: ошибка AAC-захвата: ${e.message}", e)
+                }
+            }, "nokcam-h264-audio").apply { start() }
+        } catch (e: Exception) {
+            Log.w(TAG, "Не удалось запустить AAC-звук: ${e.message}", e)
+            null
+        }
+    }
+
+    private fun encodePacket(frame: EncodedFrame, type: Int = 2): ByteArray {
         val out = java.io.ByteArrayOutputStream(14 + frame.data.size)
         val data = DataOutputStream(out)
-        data.writeByte(2) // тип: видеокадр
+        data.writeByte(type) // 2 — видеокадр H.264, 3 — звуковой кадр AAC
         data.writeByte(frame.flags)
         data.writeLong(frame.ptsUs)
         data.writeInt(frame.data.size)
@@ -379,8 +477,14 @@ object H264StreamSession {
             try { encoder?.stop() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка stop кодека", e) }
             try { encoder?.release() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка release кодека", e) }
             encoder = null
+            try { audioRecord?.stop() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка stop AudioRecord", e) }
+            try { audioRecord?.release() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка release AudioRecord", e) }
+            audioRecord = null
+            try { audioEncoder?.stop() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка stop AAC", e) }
+            try { audioEncoder?.release() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка release AAC", e) }
+            audioEncoder = null
             active = false
-            Log.i(TAG, "H.264 аппаратный захват остановлен (отправлено=$sentFrames, сброшено=$droppedFrames)")
+            Log.i(TAG, "H.264 аппаратный захват остановлен (видео=$sentFrames, звук=$sentAudioFrames, сброшено=$droppedFrames)")
         }
         if (Looper.myLooper() == Looper.getMainLooper()) finish.run() else mainHandler.post(finish)
     }
