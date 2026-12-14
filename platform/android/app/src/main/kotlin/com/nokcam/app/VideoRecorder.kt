@@ -84,7 +84,22 @@ class VideoRecorder(
             .apply { viewPort?.let { setViewPort(it) } }
             .build()
         provider.unbindAll()
-        return provider.bindToLifecycle(lifecycleOwner, cameraSelector, group)
+        return try {
+            provider.bindToLifecycle(lifecycleOwner, cameraSelector, group)
+        } catch (e: IllegalArgumentException) {
+            // Слабые HAL камер (например, планшеты на 2 ГБ ОЗУ) не тянут 4 потока одновременно —
+            // отключаем кольцевой буфер и оставляем предпросмотр, снимок и детектор движения.
+            Log.w("nokcam", "HAL камеры не поддерживает 4 потока (${e.message}) — отключаем кольцевой буфер")
+            videoCapture = null
+            provider.unbindAll()
+            val basicGroup = UseCaseGroup.Builder()
+                .addUseCase(preview)
+                .addUseCase(imageCapture)
+                .addUseCase(analysis)
+                .apply { viewPort?.let { setViewPort(it) } }
+                .build()
+            provider.bindToLifecycle(lifecycleOwner, cameraSelector, basicGroup)
+        }
     }
 
     @Synchronized
