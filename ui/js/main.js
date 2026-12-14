@@ -127,23 +127,33 @@
       (state.pairTab === "join"
         ? '<div class="chips"><button class="chip ' + (state.pairRole !== "Console" ? "active" : "") + '" onclick="NokcamUI.setPairRole(\'Camera\')">' + (lang === "ru" ? "Камера" : "Camera") + '</button>' +
           '<button class="chip ' + (state.pairRole === "Console" ? "active" : "") + '" onclick="NokcamUI.setPairRole(\'Console\')">' + (lang === "ru" ? "Пульт (без камеры)" : "Console (no camera)") + '</button></div>' +
-          '<button class="btn secondary" onclick="NokcamUI.scanQr()">' + ic("camera", true) + (lang === "ru" ? "Сканировать QR-код" : "Scan QR code") + '</button>' +
-          '<label class="field-label">' + (lang === "ru" ? "Адрес головного устройства" : "Hub IP address") + '</label><input type="text" id="pairIp" placeholder="192.168.1.10" inputmode="decimal">' +
-          '<label class="field-label">' + (lang === "ru" ? "Зона / группа" : "Zone / group") + '</label><input type="text" id="pairZone" placeholder="' + (lang === "ru" ? "Крыльцо, Гараж..." : "Porch, Garage...") + '" value="' + esc(state.pairZone || (lang === "ru" ? "Основная" : "Main")) + '">' +
-          '<label class="field-label">' + (lang === "ru" ? "6-значный код" : "6-digit code") + '</label><input type="password" id="pairCode" maxlength="6" inputmode="numeric" placeholder="••••••">' +
-          '<button class="btn" onclick="NokcamUI.submitManualPair()">' + (lang === "ru" ? "Подключить" : "Connect") + "</button>"
+          '<button class="btn" onclick="NokcamUI.scanQr()">' + ic("camera", true) + (lang === "ru" ? "Сканировать QR-код" : "Scan QR code") + '</button>' +
+          (state.pairBusy ? '<p class="muted" style="text-align:center;margin-top:10px"><span class="spinner"></span> ' + (lang === "ru" ? "Подключаемся… Через мобильную сеть это может занять до 15 секунд." : "Connecting… Over mobile data this can take up to 15 seconds.") + '</p>' : "") +
+          '<button class="btn ghost" style="min-height:34px;font-size:13px" onclick="NokcamUI.togglePairManual()">' + (state.pairManual ? (lang === "ru" ? "Скрыть ручной ввод" : "Hide manual entry") : (lang === "ru" ? "Ввести код вручную" : "Enter code manually")) + '</button>' +
+          (state.pairManual
+            ? '<label class="field-label">' + (lang === "ru" ? "Адрес головного устройства (в одной Wi-Fi)" : "Hub IP address (same Wi-Fi)") + '</label><input type="text" id="pairIp" placeholder="192.168.1.10" inputmode="decimal">' +
+              '<label class="field-label">' + (lang === "ru" ? "Зона / группа" : "Zone / group") + '</label><input type="text" id="pairZone" placeholder="' + (lang === "ru" ? "Крыльцо, Гараж..." : "Porch, Garage...") + '" value="' + esc(state.pairZone || (lang === "ru" ? "Основная" : "Main")) + '">' +
+              '<label class="field-label">' + (lang === "ru" ? "6-значный код" : "6-digit code") + '</label><input type="text" id="pairCode" maxlength="6" inputmode="numeric" placeholder="123456">' +
+              '<button class="btn secondary" onclick="NokcamUI.submitManualPair()">' + (lang === "ru" ? "Подключить" : "Connect") + "</button>"
+            : "")
         : qrBlock) +
       '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + "</button>");
   }
   NK.openPairSheet = openPairSheet;
 
   window.onLanPaired = function (res) {
+    state.pairBusy = false;
     if (res && res.ok) {
       NK.closeSheet();
+      state.step = "main";
+      state.tab = "home";
+      state.onboarded = true;
+      NK.persist();
       NK.toast(state.lang === "ru" ? "Устройство подключено к системе" : "Device joined the system");
       NK.render();
     } else {
-      NK.toast((res && res.error) || (state.lang === "ru" ? "Не удалось подключиться" : "Pairing failed"));
+      if (state.pairTab === "join") NK.openPairSheet();
+      NK.toast((res && res.error) || (state.lang === "ru" ? "Не удалось подключиться. Проверьте, что головное устройство в сети" : "Pairing failed. Check that the hub is online"));
     }
   };
 

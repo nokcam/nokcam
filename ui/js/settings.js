@@ -330,6 +330,8 @@
 
   window.NokcamUI = {
     openPairSheet: function () { state.pairTab = "host"; NK.openPairSheet(); },
+    openJoinSheet: function () { state.pairTab = "join"; state.pairBusy = false; NK.openPairSheet(); },
+    togglePairManual: function () { state.pairManual = !state.pairManual; NK.openPairSheet(); },
     setPairTab: function (tab) { state.pairTab = tab; NK.openPairSheet(); },
     setPairRole: function (role) {
       var z = document.getElementById("pairZone");
@@ -342,10 +344,14 @@
       var code = document.getElementById("pairCode");
       var zone = document.getElementById("pairZone");
       if (!ip || !ip.value.trim() || !code || !code.value.trim()) { NK.toast(state.lang === "ru" ? "Введите адрес и код" : "Enter IP and code"); return; }
-      if (bridge && bridge.pairWithCode) window.onLanPaired(JSON.parse(bridge.pairWithCode(
-        ip.value.trim(), code.value.trim(), state.qrP2pAddr || "",
-        state.pairRole || "Camera", zone && zone.value.trim() ? zone.value.trim() : "Основная"
-      )));
+      state.pairBusy = true;
+      NK.openPairSheet();
+      setTimeout(function () {
+        if (bridge && bridge.pairWithCode) window.onLanPaired(JSON.parse(bridge.pairWithCode(
+          ip.value.trim(), code.value.trim(), state.qrP2pAddr || "",
+          state.pairRole || "Camera", zone && zone.value.trim() ? zone.value.trim() : "Основная"
+        )));
+      }, 60);
     },
     toggleCamTile: function (id) { state.expandedCam = state.expandedCam === id ? null : id; NK.render(); },
     zoomStep: function (dir) {
