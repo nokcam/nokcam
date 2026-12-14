@@ -37,6 +37,43 @@
     } catch (e) { return ""; }
   }
 
+  function autonomyCardHtml(lang) {
+    if (!bridge || !bridge.getDeviceAdvice) return "";
+    var ru = lang === "ru";
+    try {
+      var adv = JSON.parse(bridge.getDeviceAdvice());
+      var em = bridge.getEmergencyConfig ? JSON.parse(bridge.getEmergencyConfig()) : {};
+      var statusIcon = adv.backgroundProtected ? '<span class="ok-text">🟢</span>' : '<span class="warn-text">🟡</span>';
+      var statusText = adv.backgroundProtected
+        ? (ru ? "Базовая защита фона включена" : "Basic background protection is on")
+        : (ru ? "Проверьте автозапуск и батарею" : "Check autostart and battery settings");
+      var emBody = '<div class="row"><span class="label">' + (ru ? "Аварийные SMS и звонок" : "Emergency SMS & call") + '<span class="sub">' +
+        (ru ? "Если нет интернета, но есть сотовая сеть. Не чаще 1 раза в 15 мин." : "When internet is down but cellular works. Max once per 15 min.") + '</span></span>' +
+        toggleHtml(!!em.enabled, "NokcamUI.toggleEmergency()") + '</div>' +
+        (em.enabled
+          ? '<label class="field-label">' + (ru ? "Номера для SMS (через запятую)" : "SMS numbers (comma-separated)") + '</label>' +
+            '<input type="text" id="emSmsNumbers" value="' + esc(em.smsNumbers || "") + '" placeholder="+375..." onchange="NokcamUI.saveEmergency()">' +
+            '<label class="field-label">' + (ru ? "Номер для автозвонка" : "Auto-call number") + '</label>' +
+            '<input type="text" id="emCallNumber" value="' + esc(em.callNumber || "") + '" onchange="NokcamUI.saveEmergency()">' +
+            '<label class="field-label">' + (ru ? "Доверенные номера для SMS-команд" : "Trusted numbers for SMS commands") + '</label>' +
+            '<input type="text" id="emTrustedNumbers" value="' + esc(em.trustedNumbers || "") + '" onchange="NokcamUI.saveEmergency()">' +
+            '<p class="muted" style="margin:6px 0 0">' + (ru
+              ? "Команды по SMS: NOKCAM STATUS, NOKCAM ARM, NOKCAM DISARM <пин>. Для работы разрешите отправку и чтение SMS в настройках Android."
+              : "SMS commands: NOKCAM STATUS, NOKCAM ARM, NOKCAM DISARM <pin>. Grant SMS permissions in Android settings.") + '</p>'
+          : "");
+      return '<div class="card"><h2>' + (ru ? "Автономность и фоновая работа" : "Autonomy & background") + '</h2>' +
+        '<div class="row"><span class="label">' + statusIcon + ' ' + statusText + '<span class="sub">' + esc(adv.manufacturer + " " + adv.model) +
+        (adv.knownModel ? " · " + (ru ? "в базе" : "known") : "") + (adv.rooted ? " · root" : "") + '</span></span></div>' +
+        '<p class="muted" style="margin:4px 0 8px">' + esc(adv.family === "generic"
+          ? (ru ? "Стандартные настройки Android: отключите оптимизацию батареи для nokcam." : "Standard Android settings: exclude nokcam from battery optimization.")
+          : adv.notes) + '</p>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          '<button class="btn sm secondary" onclick="NokcamUI.requestBattery()">' + (ru ? "Без ограничений батареи" : "Unrestricted battery") + '</button>' +
+          (adv.autostartRequired ? '<button class="btn sm secondary" onclick="NokcamUI.openOem(\'autostart\')">' + (ru ? "Открыть автозапуск" : "Open autostart") + '</button>' : "") +
+        '</div>' + accItem("em", ru ? "Резерв без интернета: SMS и звонок" : "Offline fallback: SMS & call", emBody) + '</div>';
+    } catch (e) { return ""; }
+  }
+
   window.onCloudOAuthResult = function (res) {
     if (res && res.ok) {
       NK.closeSheet();
@@ -109,6 +146,8 @@
       '<div class="row"><span class="label">' + (lang === "ru" ? "Ролик события" : "Event clip length") + '<span class="sub">' + (lang === "ru" ? "Короткий ролик сразу открывается в Telegram" : "Short clip plays right in Telegram") + '</span></span><div class="chips" style="margin:0">' +
         [10, 15, 30].map(function (s) { var cur = st.event_clip_secs || 15; return '<button class="chip ' + (cur === s ? "active" : "") + '" onclick="NokcamUI.setEventClip(' + s + ')">' + s + " " + (lang === "ru" ? "с" : "s") + "</button>"; }).join("") + "</div></div>" +
       '<button class="btn secondary" onclick="NokcamUI.testSiren()">' + (lang === "ru" ? "Проверить тихо (3 с)" : "Quiet test (3 s)") + '</button></div>' +
+
+      autonomyCardHtml(lang) +
 
       '<div class="card"><h2>' + (lang === "ru" ? "Хранение" : "Storage") + '</h2>' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Занято записей" : "Used by recordings") + '</span><span class="value">' + usedMb + " / " + quota + " " + (lang === "ru" ? "МБ" : "MB") + '</span></div>' +
@@ -842,6 +881,29 @@
     shareDiag: function () {
       if (bridge && bridge.shareDiagnostic) bridge.shareDiagnostic();
       else NK.toast(state.lang === "ru" ? "Отчёт формируется в приложении на устройстве" : "Report is built in the device app");
+    },
+    requestBattery: function () {
+      if (bridge && bridge.requestBatteryExemption) bridge.requestBatteryExemption();
+    },
+    openOem: function (kind) {
+      if (bridge && bridge.openDeviceSetting) bridge.openDeviceSetting(kind);
+    },
+    toggleEmergency: function () {
+      var em = bridge && bridge.getEmergencyConfig ? JSON.parse(bridge.getEmergencyConfig()) : {};
+      if (bridge && bridge.saveEmergencyConfig) {
+        bridge.saveEmergencyConfig(!em.enabled, em.smsNumbers || "", em.callNumber || "", em.trustedNumbers || "");
+      }
+      NK.render();
+    },
+    saveEmergency: function () {
+      var em = bridge && bridge.getEmergencyConfig ? JSON.parse(bridge.getEmergencyConfig()) : {};
+      var sms = document.getElementById("emSmsNumbers");
+      var call = document.getElementById("emCallNumber");
+      var trusted = document.getElementById("emTrustedNumbers");
+      if (bridge && bridge.saveEmergencyConfig) {
+        bridge.saveEmergencyConfig(!!em.enabled, sms ? sms.value : "", call ? call.value : "", trusted ? trusted.value : "");
+        NK.toast(t("save"));
+      }
     }
   };
 
