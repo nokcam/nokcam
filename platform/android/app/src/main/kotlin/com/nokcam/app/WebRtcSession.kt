@@ -17,6 +17,7 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
@@ -39,6 +40,10 @@ object WebRtcSession {
     @Volatile private var outPeer: PeerConnection? = null
     @Volatile private var outSource: VideoSource? = null
     @Volatile private var outAudioSource: org.webrtc.AudioSource? = null
+    @Volatile private var outCapturer: RtcCameraCapturer? = null
+    @Volatile private var outSurfaceHelper: SurfaceTextureHelper? = null
+    @Volatile private var outIceConnected = false
+    @Volatile private var hardwareCaptureActive = false
     @Volatile private var viewerPeer: PeerConnection? = null
     @Volatile private var viewerRenderer: SurfaceViewRenderer? = null
     @Volatile private var viewerAudioTrack: org.webrtc.AudioTrack? = null
@@ -128,8 +133,14 @@ object WebRtcSession {
         override fun onSetFailure(error: String?) { onDone(null) }
     }
 
-    private open class IceGate(private val latch: CountDownLatch) : PeerConnection.Observer {
+    private open class IceGate(
+        private val latch: CountDownLatch,
+        private val isOutgoing: Boolean = false,
+    ) : PeerConnection.Observer {
         var onIceFailed: (() -> Unit)? = null
+        var onOutgoingDead: (() -> Unit)? = null
+        @Volatile var candidatesSeen = 0
+            private set
         @Volatile private var relaySeen = false
         private val requiresRelay: Boolean
             get() = forceRelayOnly || customIceServers?.isNotEmpty() == true
@@ -141,7 +152,18 @@ object WebRtcSession {
         }
         override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
-            Log.i(TAG, "WebRTC ICE state: $state")
+            Log.i(TAG, "WebRTC ICE state (${if (isOutgoing) "camera" else "viewer"}): $state")
+            if (isOutgoing) {
+                outIceConnected = state == PeerConnection.IceConnectionState.CONNECTED ||
+                    state == PeerConnection.IceConnectionState.COMPLETED
+                if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) {
+                    (peerForStats as? PeerConnection)?.let { logSelectedCandidate(it) }
+                }
+                if (state == PeerConnection.IceConnectionState.FAILED || state == PeerConnection.IceConnectionState.CLOSED) {
+                    onOutgoingDead?.invoke()
+                }
+                return
+            }
             if (state == PeerConnection.IceConnectionState.CONNECTED) {
                 viewerIceConnected = true
                 (peerForStats as? PeerConnection)?.let { logSelectedCandidate(it) }
@@ -154,6 +176,7 @@ object WebRtcSession {
         }
         override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
         override fun onIceCandidate(candidate: IceCandidate?) {
+            if (candidate != null) candidatesSeen++
             if (candidate?.sdp?.contains("typ relay") == true) {
                 relaySeen = true
                 latch.countDown()
@@ -200,37 +223,48 @@ object WebRtcSession {
             val f = ensureFactory(ctx)
             Log.i(TAG, "WebRTC handleOffer: factory за ${System.currentTimeMillis() - startedAt} мс")
             val gate = CountDownLatch(1)
-            val pc = f.createPeerConnection(buildRtcConfig(), IceGate(gate))
+            lateinit var pcRef: PeerConnection
+            val outGate = IceGate(gate, isOutgoing = true).apply {
+                onOutgoingDead = {
+                    Log.w(TAG, "WebRTC камера: ICE оборвался — закрываем сессию захвата")
+                    if (outPeer === pcRef) stopOutgoing()
+                }
+            }
+            val pc = f.createPeerConnection(buildRtcConfig(), outGate)
                 ?: return JSONObject().put("ok", false).put("error", "Не удалось создать PeerConnection").toString()
+            pcRef = pc
             val source = f.createVideoSource(false)
             val track = f.createVideoTrack("nokcam-h264", source)
-            pc.addTransceiver(track, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY))
             // Односторонний звук: с микрофона камеры в динамик зрителя (если выдано разрешение RECORD_AUDIO).
             val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
                 ctx, android.Manifest.permission.RECORD_AUDIO,
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            var audioTrack: org.webrtc.AudioTrack? = null
             if (micGranted) {
                 try {
                     val audioSource = f.createAudioSource(MediaConstraints())
-                    val audioTrack = f.createAudioTrack("nokcam-audio", audioSource)
-                    pc.addTransceiver(audioTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY))
+                    audioTrack = f.createAudioTrack("nokcam-audio", audioSource)
                     outAudioSource = audioSource
                 } catch (e: Exception) {
-                    Log.w(TAG, "Не удалось добавить звук в WebRTC: ${e.message}", e)
+                    Log.w(TAG, "Не удалось создать звук в WebRTC: ${e.message}", e)
                 }
             } else {
                 Log.w(TAG, "WebRTC без звука: нет разрешения RECORD_AUDIO")
             }
-            // Приём голоса зрителя («рупор» push-to-talk): звук выводится через динамик/Bluetooth-колонку камеры.
-            if (micGranted) {
-                pc.addTransceiver(
-                    org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
-                    RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
-                )
-            }
             outPeer = pc
             outSource = source
             peerForStats = pc
+            outIceConnected = false
+            GuardEngine.startCamera()
+            // Аппаратный захват: кадры идут CameraX -> GPU-текстура -> H.264 без попиксельной обработки на CPU.
+            hardwareCaptureActive = false
+            val helper = SurfaceTextureHelper.create("nokcam-rtc-capture", eglBase.eglBaseContext)
+            val capturer = RtcCameraCapturer(ctx.applicationContext, GuardEngine.selectedCameraId())
+            outSurfaceHelper = helper
+            outCapturer = capturer
+            capturer.initialize(helper, ctx.applicationContext, source.capturerObserver)
+            capturer.startCapture(1280, 720, 25)
+            hardwareCaptureActive = true
 
             val offerLatch = CountDownLatch(1)
             var offerError: String? = null
@@ -251,6 +285,32 @@ object WebRtcSession {
                 return JSONObject().put("ok", false).put("error", "setRemoteDescription: $offerError").toString()
             }
             Log.i(TAG, "WebRTC handleOffer: remote set за ${System.currentTimeMillis() - startedAt} мс")
+            // Привязываем треки к трансиверам, созданным входящим offer (unified plan), иначе m-line уходит в inactive.
+            pc.addTrack(track, listOf("nokcam"))
+            audioTrack?.let { pc.addTrack(it, listOf("nokcam")) }
+            pc.transceivers.forEach { tr ->
+                if (tr.mediaType == org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) {
+                    tr.direction = RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+                    try {
+                        // Отдаём приоритет аппаратному H.264 и задаём стартовый битрейт без даунскейла 720p.
+                        val senderParams = tr.sender.parameters
+                        val caps = f.getRtpSenderCapabilities(org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+                        val h264 = caps.codecs.filter { it.name.equals("H264", ignoreCase = true) }
+                        if (h264.isNotEmpty()) {
+                            tr.setCodecPreferences(h264 + caps.codecs.filter { !it.name.equals("H264", ignoreCase = true) })
+                        }
+                        if (senderParams.encodings.isNotEmpty()) {
+                            val enc = senderParams.encodings[0]
+                            enc.minBitrateBps = 600_000
+                            enc.maxBitrateBps = 2_500_000
+                            enc.scaleResolutionDownBy = 1.0
+                            tr.sender.setParameters(senderParams)
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Не удалось настроить H.264/битрейт WebRTC: ${e.message}")
+                    }
+                }
+            }
 
             val answerLatch = CountDownLatch(1)
             var answerSdp = ""
@@ -276,12 +336,25 @@ object WebRtcSession {
             }, MediaConstraints())
             val answered = answerLatch.await(3, TimeUnit.SECONDS)
             val gathered = gate.await(4, TimeUnit.SECONDS)
+            // NetworkMonitor стартует асинхронно: если COMPLETE пришёл с нулём кандидатов,
+            // даём до 1,5 с на перечисление интерфейсов и получение host-кандидата.
+            val candDeadline = System.currentTimeMillis() + 1_500L
+            while (outGate.candidatesSeen == 0 && System.currentTimeMillis() < candDeadline) {
+                Thread.sleep(50)
+            }
             val local = pc.localDescription?.description ?: answerSdp
             Log.i(TAG, "WebRTC answer: answered=$answered gathered=$gathered sdpLen=${local.length}")
             if (local.isEmpty()) {
                 JSONObject().put("ok", false).put("error", "Пустой SDP answer").toString()
             } else {
                 lastError = ""
+                // Сторож «зомби»-сессии: если зритель не поднял ICE за 20 с, освобождаем камеру и энкодер.
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    if (outPeer === pc && !outIceConnected) {
+                        Log.w(TAG, "WebRTC камера: зритель не подключился за 20 с — автозакрытие сессии")
+                        stopOutgoing()
+                    }
+                }, 20_000L)
                 Log.i(TAG, "WebRTC answer готов за ${System.currentTimeMillis() - startedAt} мс, offer=${offerSdp.length} answer=${local.length}")
                 JSONObject().put("ok", true).put("type", "answer").put("sdp", local).toString()
             }
@@ -292,8 +365,9 @@ object WebRtcSession {
         }
     }
 
-    /** Передача цветного кадра из превью CameraX в аппаратный H.264-кодировщик WebRTC. */
+    /** Запасной путь, если аппаратный захват CameraX не смог подняться: компактный кадр 640×360. */
     fun pushFrame(bmp: Bitmap) {
+        if (hardwareCaptureActive) return
         val source = outSource ?: return
         if (bmp.width <= 0 || bmp.height <= 0) return
         try {
@@ -336,6 +410,7 @@ object WebRtcSession {
     }
 
     fun isOutgoingActive(): Boolean = outPeer != null
+    fun isHardwareCaptureActive(): Boolean = hardwareCaptureActive && outPeer != null
 
     private val webrtcExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     @Volatile private var pushedFrames = 0L
@@ -345,10 +420,19 @@ object WebRtcSession {
         val pc = outPeer
         val src = outSource
         val audioSrc = outAudioSource
+        val capturer = outCapturer
+        val helper = outSurfaceHelper
         outPeer = null
         outSource = null
         outAudioSource = null
+        outCapturer = null
+        outSurfaceHelper = null
+        outIceConnected = false
+        hardwareCaptureActive = false
         pushedFrames = 0L
+        try { capturer?.stopCapture() } catch (e: Exception) { Log.w(TAG, "Ошибка остановки захвата WebRTC", e) }
+        try { capturer?.dispose() } catch (e: Exception) { Log.w(TAG, "Ошибка dispose захвата WebRTC", e) }
+        try { helper?.dispose() } catch (e: Exception) { Log.w(TAG, "Ошибка dispose SurfaceTextureHelper", e) }
         webrtcExecutor.execute {
             try { pc?.close() } catch (_: Exception) {}
             try { src?.dispose() } catch (_: Exception) {}
