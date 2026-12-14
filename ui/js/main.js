@@ -273,6 +273,7 @@
         '<div class="hab-actions">' +
           '<button class="btn sm" style="margin:0;min-height:40px" onclick="NokcamUI.markFalse(\'' + al.id + '\')">' + ic("check", true) + (lang === "ru" ? "Всё в порядке" : "All clear") + '</button>' +
           '<button class="btn sm secondary" style="margin:0;min-height:40px" onclick="NokcamUI.startLiveView()">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button>' +
+          '<button class="hc-siren" style="background:rgba(255,255,255,0.25);color:inherit" title="' + t("siren") + '" onclick="NokcamUI.openSirenSheet()">' + ic("alert") + '</button>' +
         '</div>' +
         (al.status !== "confirmed" ? '<button class="hab-confirm" onclick="NokcamUI.confirmAlert(\'' + al.id + '\')">' + (lang === "ru" ? "Подтвердить угрозу — непрерывная запись" : "Confirm threat — continuous recording") + '</button>' : "") +
         '</div>';
