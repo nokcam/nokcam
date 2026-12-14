@@ -261,7 +261,7 @@
       var structKey = NK.homeStructureKey(state.core || {});
       // Если структура главной не изменилась, обновляем только текст: пересоздание DOM
       // перезагружает MJPEG-iframe и превращает локальное превью в слайд-шоу.
-      if (state.lastHomeStructKey === structKey && document.getElementById("homePreviewFrame")) {
+      if (state.lastHomeStructKey === structKey && document.querySelector(".home-screen")) {
         NK.patchHomeDynamic(state.core || {});
         NK.updateRecBadge();
         return;
