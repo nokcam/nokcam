@@ -1,0 +1,224 @@
+package com.nokcam.app
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiConfiguration
+import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSpecifier
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import org.json.JSONObject
+import java.net.Socket
+
+/** Управление аварийной точкой доступа: подъём преемником и подключение остальных камер. */
+object HotspotManager {
+    private const val TAG = "nokcam"
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lock = Any()
+
+    @Volatile private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
+    @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var boundNetwork: Network? = null
+    @Volatile var activeSsid: String = ""
+        private set
+    @Volatile var activeBssid: String = ""
+        private set
+
+    fun isHosting(): Boolean = reservation != null || (Build.VERSION.SDK_INT < 26 && activeSsid.isNotEmpty())
+
+    /** Поднять локальную точку доступа без диалогов. Пароль на Android 7 генерируется из ключа системы. */
+    @SuppressLint("MissingPermission")
+    fun startHosting(ctx: Context, fallbackSsid: String, fallbackPass: String, onCredentials: (JSONObject) -> Unit) {
+        synchronized(lock) {
+            if (isHosting()) return
+            val app = ctx.applicationContext
+            val wifi = app.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    wifi.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
+                        override fun onStarted(res: WifiManager.LocalOnlyHotspotReservation) {
+                            synchronized(lock) {
+                                reservation = res
+                                val cfg = res.softApConfiguration
+                                val ssid = if (Build.VERSION.SDK_INT >= 33) {
+                                    cfg.wifiSsid?.toString()?.trim('"') ?: ""
+                                } else {
+                                    @Suppress("DEPRECATION") cfg.ssid?.trim('"') ?: ""
+                                }
+                                val pass = cfg.passphrase ?: ""
+                                activeSsid = ssid
+                                saveCredentials(app, ssid, pass)
+                                val info = JSONObject().put("ssid", ssid).put("password", pass).put("port", LanHubServer.PORT)
+                                Log.i(TAG, "Аварийная точка доступа поднята: $ssid")
+                                onCredentials(info)
+                            }
+                        }
+
+                        override fun onStopped() {
+                            Log.i(TAG, "Аварийная точка доступа остановлена системой")
+                            synchronized(lock) {
+                                reservation = null
+                                activeSsid = ""
+                                activeBssid = ""
+                            }
+                        }
+
+                        override fun onFailed(reason: Int) {
+                            Log.w(TAG, "Не удалось поднять точку доступа, код $reason")
+                            synchronized(lock) { reservation = null }
+                        }
+                    }, mainHandler)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Ошибка запуска LocalOnlyHotspot: ${e.message}", e)
+                }
+            } else {
+                startLegacyAp(app, wifi, fallbackSsid, fallbackPass, onCredentials)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startLegacyAp(ctx: Context, wifi: WifiManager, ssid: String, pass: String, onCredentials: (JSONObject) -> Unit) {
+        try {
+            val config = WifiConfiguration().apply {
+                SSID = "\"$ssid\""
+                preSharedKey = "\"$pass\""
+                allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_PSK)
+            }
+            val method = WifiManager::class.java.getDeclaredMethod(
+                "setWifiApEnabled",
+                WifiConfiguration::class.java,
+                Boolean::class.javaPrimitiveType,
+            )
+            method.isAccessible = true
+            val ok = method.invoke(wifi, config, true) as Boolean
+            if (ok) {
+                activeSsid = ssid
+                saveCredentials(ctx, ssid, pass)
+                onCredentials(JSONObject().put("ssid", ssid).put("password", pass).put("port", LanHubServer.PORT))
+            } else {
+                Log.w(TAG, "setWifiApEnabled вернул false")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Ошибка включения точки доступа на Android 7: ${e.message}", e)
+        }
+    }
+
+    private fun saveCredentials(ctx: Context, ssid: String, pass: String) {
+        ctx.getSharedPreferences("nokcam_hotspot", Context.MODE_PRIVATE).edit().putString("active_ssid", ssid).apply()
+        SecretStore(ctx).putSecret("hotspot_pass", pass)
+    }
+
+    /** Подключиться к точке доступа соседнего узла по данным из BLE-пакета. */
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    fun join(ctx: Context, info: JSONObject) {
+        val ssid = info.optString("ssid")
+        val pass = info.optString("password")
+        val bssid = info.optString("bssid")
+        if (ssid.isBlank() || pass.length < 8) {
+            Log.w(TAG, "Некорректные параметры аварийной сети")
+            return
+        }
+        synchronized(lock) {
+            if (boundNetwork != null) return
+            val app = ctx.applicationContext
+            saveCredentials(app, ssid, pass)
+            activeSsid = ssid
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val builder = WifiNetworkSpecifier.Builder().setSsid(ssid).setWpa2Passphrase(pass)
+                if (bssid.isNotBlank()) {
+                    try {
+                        builder.setBssid(android.net.MacAddress.fromString(bssid))
+                        activeBssid = bssid
+                    } catch (e: IllegalArgumentException) {
+                        Log.w(TAG, "Неверный формат BSSID $bssid", e)
+                    }
+                }
+                val request = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .setNetworkSpecifier(builder.build())
+                    .build()
+                val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        boundNetwork = network
+                        Log.i(TAG, "Подключились к аварийной сети $ssid")
+                    }
+
+                    override fun onLost(network: Network) {
+                        boundNetwork = null
+                        Log.w(TAG, "Связь с аварийной сетью $ssid потеряна")
+                    }
+                }
+                networkCallback = cb
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    cm.requestNetwork(request, cb, mainHandler)
+                } else {
+                    @Suppress("DEPRECATION")
+                    cm.requestNetwork(request, cb)
+                }
+            } else {
+                val wifi = app.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                if (!wifi.isWifiEnabled) wifi.isWifiEnabled = true
+                val conf = WifiConfiguration().apply {
+                    SSID = "\"$ssid\""
+                    preSharedKey = "\"$pass\""
+                    allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_PSK)
+                }
+                val id = wifi.addNetwork(conf)
+                if (id >= 0) wifi.enableNetwork(id, true)
+            }
+        }
+    }
+
+    /** Привязка локального сокета к аварийной Wi-Fi-сети без перехвата мобильного интернета. */
+    fun bindLocalSocket(socket: Socket): Boolean {
+        val net = boundNetwork ?: return false
+        return try {
+            net.bindSocket(socket)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Не удалось привязать сокет к аварийной сети: ${e.message}", e)
+            false
+        }
+    }
+
+    fun stop(ctx: Context) {
+        synchronized(lock) {
+            reservation?.let {
+                try { it.close() } catch (e: Exception) { Log.w(TAG, "Ошибка закрытия точки доступа", e) }
+            }
+            reservation = null
+            if (Build.VERSION.SDK_INT < 26 && activeSsid.isNotEmpty()) {
+                try {
+                    val wifi = ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                    val method = WifiManager::class.java.getDeclaredMethod(
+                        "setWifiApEnabled",
+                        WifiConfiguration::class.java,
+                        Boolean::class.javaPrimitiveType,
+                    )
+                    method.isAccessible = true
+                    method.invoke(wifi, null, false)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Ошибка остановки точки доступа на Android 7: ${e.message}", e)
+                }
+            }
+            networkCallback?.let { cb ->
+                val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                try { cm.unregisterNetworkCallback(cb) } catch (e: IllegalArgumentException) { Log.w(TAG, "Callback уже снят", e) }
+            }
+            networkCallback = null
+            boundNetwork = null
+            activeSsid = ""
+            activeBssid = ""
+        }
+    }
+}

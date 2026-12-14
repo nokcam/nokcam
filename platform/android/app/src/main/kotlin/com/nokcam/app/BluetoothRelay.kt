@@ -172,6 +172,12 @@ object BluetoothRelay {
             val origin = verified.optString("origin")
             val kind = verified.optString("kind", "motion")
             val b64 = verified.optString("thumb_b64", "")
+            if (kind == "hotspot_cfg" && b64.isNotEmpty()) {
+                val cfg = JSONObject(String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8))
+                appContext?.let { HotspotManager.join(it, cfg) }
+                receivedCount++
+                return
+            }
             var thumbPath = ""
             if (b64.isNotEmpty()) {
                 val file = java.io.File(appContext?.cacheDir, "relay_${origin.hashCode()}.jpg")

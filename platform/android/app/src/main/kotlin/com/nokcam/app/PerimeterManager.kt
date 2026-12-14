@@ -1,0 +1,106 @@
+package com.nokcam.app
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import org.json.JSONObject
+
+/** Следит за роутером: после 10 минут устойчивого молчания поднимает аварийную сеть первым преемником. */
+object PerimeterManager {
+    private const val TAG = "nokcam"
+    const val ROUTER_GRACE_MS = 10 * 60_000L
+    private val handler = Handler(Looper.getMainLooper())
+    private var callback: ConnectivityManager.NetworkCallback? = null
+    private var routerLostAtMs = 0L
+    private var internetAvailable = false
+
+    private val failoverCheck = object : Runnable {
+        override fun run() {
+            val ctx = appContext ?: return
+            if (internetAvailable) return
+            val armed = ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("guard_armed", false)
+            if (!armed) return
+            val lostFor = System.currentTimeMillis() - routerLostAtMs
+            if (lostFor < ROUTER_GRACE_MS) {
+                handler.postDelayed(this, ROUTER_GRACE_MS - lostFor)
+                return
+            }
+            if (HotspotManager.isHosting()) return
+            if (amFirstSuccessor(ctx)) {
+                Log.i(TAG, "Роутер молчит более 10 минут — поднимаем аварийную точку доступа")
+                val sys = runCatching { JSONObject(NativeBridge.getHubSyncJson()).optString("system_id") }.getOrDefault("nokcam")
+                val pass = SecretStore(ctx).getSecret("perimeter_ap_pass")
+                    ?: java.util.UUID.randomUUID().toString().replace("-", "").take(16).also {
+                        SecretStore(ctx).putSecret("perimeter_ap_pass", it)
+                    }
+                val ssid = "NOKCAM-" + sys.takeLast(4).uppercase()
+                HotspotManager.startHosting(ctx, ssid, pass) { creds ->
+                    Log.i(TAG, "Аварийная сеть ${creds.optString("ssid")} готова, ожидаем камеры")
+                }
+            } else {
+                Log.i(TAG, "Роутер молчит, но подъём сети закреплён за первым живым преемником")
+            }
+        }
+    }
+
+    fun start(ctx: Context) {
+        if (callback != null) return
+        appContext = ctx.applicationContext
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                internetAvailable = true
+                if (routerLostAtMs > 0L) {
+                    Log.i(TAG, "Роутер вернулся в сеть после ${(System.currentTimeMillis() - routerLostAtMs) / 1000} с")
+                }
+                routerLostAtMs = 0L
+                handler.removeCallbacks(failoverCheck)
+            }
+
+            override fun onLost(network: Network) {
+                internetAvailable = false
+                if (routerLostAtMs == 0L) {
+                    routerLostAtMs = System.currentTimeMillis()
+                    Log.w(TAG, "Wi-Fi роутер пропал — начинаем 10-минутную паузу (тревоги страхует Bluetooth)")
+                    handler.postDelayed(failoverCheck, ROUTER_GRACE_MS)
+                }
+            }
+        }
+        callback = cb
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            cm.registerNetworkCallback(req, cb, handler)
+        } else {
+            @Suppress("DEPRECATION")
+            cm.registerNetworkCallback(req, cb)
+        }
+    }
+
+    fun stop(ctx: Context) {
+        handler.removeCallbacks(failoverCheck)
+        callback?.let { cb ->
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            runCatching { cm.unregisterNetworkCallback(cb) }
+        }
+        callback = null
+        HotspotManager.stop(ctx)
+    }
+
+    private fun amFirstSuccessor(ctx: Context): Boolean {
+        val sync = runCatching { JSONObject(NativeBridge.getHubSyncJson()) }.getOrNull() ?: return false
+        val order = sync.optJSONArray("successor_order") ?: return false
+        if (order.length() == 0) return true // Мы единственный/головной узел
+        val myId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("device_id", null)
+        return myId != null && order.optString(0) == myId
+    }
+
+    @Volatile private var appContext: Context? = null
+}
