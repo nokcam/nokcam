@@ -1145,6 +1145,21 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pClientStatus(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopP2pClient(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(mut guard) = p2p_client_cell().lock() {
+        if let Some(node) = guard.take() {
+            node.shutdown();
+        }
+    }
+    if let Ok(mut target) = p2p_client_target().write() {
+        target.clear();
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopP2p(_env: JNIEnv, _class: JClass) {
     for cell in [p2p_hub_cell(), p2p_client_cell()] {
         if let Ok(mut guard) = cell.lock() {

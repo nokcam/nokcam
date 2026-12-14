@@ -213,11 +213,18 @@ object LanCameraClient {
             syncJson = it; true
         } ?: false
         if (!ok) {
+            val savedHubP2p = prefs.getString("hub_p2p", null)
             val port = P2pTransport.restoreIfNeeded(app)
             if (port > 0) {
                 ok = pingBase("http://127.0.0.1:$port", 12_000)?.let {
                     syncJson = it; true
                 } ?: false
+                if (!ok && !savedHubP2p.isNullOrBlank()) {
+                    // Таймаут по локальному порту означает мёртвый QUIC/релей после смены сети —
+                    // пересоздаём клиентский узел, чтобы следующий пинг пошёл по живому туннелю.
+                    Log.w(TAG, "P2P-пинг завис — пересоздаём клиентский туннель")
+                    P2pTransport.resetClient(app, savedHubP2p)
+                }
             }
         }
         if (ok) {

@@ -115,11 +115,28 @@ object P2pTransport {
             Log.w(TAG, "Не удалось открыть туннель к камере $deviceId", e)
             JSONObject().put("ok", false)
         }
+        if (!res.optBoolean("ok")) {
+            Log.w(TAG, "Туннель к камере $deviceId не открыт: ${res.optString("error")}")
+        }
         return if (res.optBoolean("ok")) res.optInt("port", 0) else 0
     }
 
     fun stopPeerTunnel(deviceId: String) {
         try { NativeBridge.stopPeerTunnel(deviceId) } catch (_: Exception) {}
+    }
+
+    /** Пересоздать клиентский туннель после потери сети (Wi-Fi/4G), когда старый QUIC-сокет завис. */
+    fun resetClient(ctx: Context, hubAddrJson: String): JSONObject {
+        synchronized(this) {
+            clientHubJson = null
+            clientPort = 0
+            try {
+                NativeBridge.stopP2pClient()
+            } catch (e: Exception) {
+                Log.w(TAG, "Ошибка остановки зависшего P2P-клиента", e)
+            }
+        }
+        return ensureClient(ctx, hubAddrJson)
     }
 
     fun stop() {
