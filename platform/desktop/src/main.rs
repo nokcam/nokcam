@@ -1,9 +1,11 @@
 //! Серверный узел nokcam без экрана (VPS / NAS / Docker) и настольный стенд ядра (ТЗ, п. 4.4, 5.2).
 //! Хранит реестр системы, принимает сопряжение и события камер по LAN и P2P, отдаёт веб-интерфейс.
 
+mod turn_server;
+
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use tower_http::services::ServeDir;
 
 static P2P_ADDR_JSON: OnceLock<String> = OnceLock::new();
+static TURN_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 struct AppState {
     registry: Mutex<DeviceRegistry>,
@@ -36,6 +39,7 @@ struct StatusResponse {
     device_count: usize,
     pairing_active: bool,
     p2p_running: bool,
+    turn_running: bool,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +105,7 @@ async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> 
         device_count: reg.devices.len(),
         pairing_active: reg.pairing_active(now_ms()),
         p2p_running: P2P_ADDR_JSON.get().is_some(),
+        turn_running: TURN_RUNNING.load(std::sync::atomic::Ordering::Relaxed),
     })
 }
 
@@ -251,6 +256,7 @@ async fn recent_events(State(state): State<Arc<AppState>>) -> Response {
 
 #[tokio::main]
 async fn main() {
+    let _ = env_logger::try_init();
     let args: Vec<String> = std::env::args().collect();
     let port: u16 = args
         .windows(2)
@@ -270,6 +276,42 @@ async fn main() {
             .unwrap_or_else(|| "../../ui".to_string()),
     );
     std::fs::create_dir_all(&data_dir).expect("каталог данных доступен для записи");
+
+    let turn_secret = args
+        .windows(2)
+        .find(|w| w[0] == "--turn-secret")
+        .map(|w| w[1].clone())
+        .or_else(|| std::env::var("NOKCAM_TURN_SECRET").ok())
+        .filter(|s| !s.trim().is_empty());
+    let _turn_handle = if let Some(secret) = turn_secret {
+        let turn_port = args
+            .windows(2)
+            .find(|w| w[0] == "--turn-port")
+            .and_then(|w| w[1].parse().ok())
+            .unwrap_or(3478);
+        let public_ip = args
+            .windows(2)
+            .find(|w| w[0] == "--turn-public-ip")
+            .and_then(|w| w[1].parse().ok())
+            .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        let turn_user = args
+            .windows(2)
+            .find(|w| w[0] == "--turn-user")
+            .map(|w| w[1].clone())
+            .unwrap_or_else(|| "nokcam".to_string());
+        match turn_server::start_turn_server(turn_port, public_ip, turn_user, secret).await {
+            Ok(server) => {
+                TURN_RUNNING.store(true, std::sync::atomic::Ordering::Relaxed);
+                Some(server)
+            }
+            Err(e) => {
+                eprintln!("Встроенный TURN не запущен: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let state = Arc::new(AppState {
         registry: Mutex::new(load_registry(&data_dir)),

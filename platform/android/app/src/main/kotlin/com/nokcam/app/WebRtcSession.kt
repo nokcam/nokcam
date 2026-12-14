@@ -123,8 +123,14 @@ object WebRtcSession {
     }
 
     private open class IceGate(private val latch: CountDownLatch) : PeerConnection.Observer {
+        @Volatile private var relaySeen = false
+        private val requiresRelay: Boolean
+            get() = forceRelayOnly || customIceServers?.isNotEmpty() == true
+
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
-            if (state == PeerConnection.IceGatheringState.COMPLETE) latch.countDown()
+            if (state == PeerConnection.IceGatheringState.COMPLETE && (!requiresRelay || relaySeen)) {
+                latch.countDown()
+            }
         }
         override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
@@ -139,7 +145,9 @@ object WebRtcSession {
         override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
         override fun onIceCandidate(candidate: IceCandidate?) {
             if (candidate?.sdp?.contains("typ relay") == true) {
-                Log.i(TAG, "WebRTC TURN-кандидат: ${candidate.sdp}")
+                relaySeen = true
+                latch.countDown()
+                Log.i(TAG, "WebRTC TURN-кандидат получен")
             }
         }
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
@@ -233,7 +241,7 @@ object WebRtcSession {
                 }
             }, MediaConstraints())
             val answered = answerLatch.await(3, TimeUnit.SECONDS)
-            val gathered = gate.await(3, TimeUnit.SECONDS)
+            val gathered = gate.await(4, TimeUnit.SECONDS)
             val local = pc.localDescription?.description ?: answerSdp
             Log.i(TAG, "WebRTC answer: answered=$answered gathered=$gathered sdpLen=${local.length}")
             if (local.isEmpty()) {
@@ -359,7 +367,7 @@ object WebRtcSession {
                             override fun onSetFailure(error: String?) { offerLatch.countDown() }
                         }, constraints)
                         offerLatch.await(3, TimeUnit.SECONDS)
-                        gate.await(2, TimeUnit.SECONDS)
+                        gate.await(4, TimeUnit.SECONDS)
                         val localOffer = pc.localDescription?.description ?: offerSdp
                         val answer = exchange(JSONObject().put("type", "offer").put("sdp", localOffer).toString())
                         if (!answer.optBoolean("ok")) throw IllegalStateException(answer.optString("error"))
