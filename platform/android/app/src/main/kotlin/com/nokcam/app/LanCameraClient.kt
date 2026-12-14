@@ -23,6 +23,7 @@ object LanCameraClient {
         code: String,
         deviceName: String,
         p2pAddrJson: String? = null,
+        role: String = "Camera",
     ): JSONObject {
         // Поднимаем P2P-клиент заранее, чтобы передать «мозгу» наш настоящий публичный ключ.
         val p2pPort = p2pAddrJson?.let { raw ->
@@ -37,7 +38,7 @@ object LanCameraClient {
             .put("name", deviceName)
             .put("public_key", ownKey)
             .put("p2p_addr", P2pTransport.peerAddrJson() ?: "")
-            .put("profile", DeviceCapabilities.collect(ctx).toString())
+            .put("profile", DeviceCapabilities.collect(ctx).put("role", role).toString())
 
         var res = if (hubIp.isNotBlank()) {
             postJson("http://$hubIp:${LanHubServer.PORT}/pair", body, null, timeoutMs = 1_800)
@@ -59,6 +60,7 @@ object LanCameraClient {
                 val editor = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
                     .putString("hub_ip", hubIp)
                     .putString("device_id", device.optString("id"))
+                    .putString("local_role", device.optString("role", role))
                     .remove("shared_secret")
                     .putLong("epoch", ticket.optLong("epoch", 1L))
                     .putLong("hub_last_seen_ms", System.currentTimeMillis())
@@ -84,6 +86,17 @@ object LanCameraClient {
     fun isPaired(ctx: Context): Boolean =
         ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             .getString("hub_ip", null) != null
+
+    /** Для роли Console: получить состояние и список камер с головного устройства по LAN или P2P. */
+    fun fetchHubState(ctx: Context): JSONObject {
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        val hub = JSONObject()
+            .put("id", "hub")
+            .put("address", prefs.getString("hub_ip", "") ?: "")
+            .put("p2p_addr", prefs.getString("hub_p2p", "") ?: "")
+        val secret = SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
+        return callCamera(hub, "/remote/hub_state", JSONObject(), secret)
+    }
 
     fun unpair(ctx: Context) {
         SecretStore(ctx).putSecret("hub_shared_secret", "")

@@ -5,18 +5,22 @@ use serde::{Deserialize, Serialize};
 pub const PAIRING_TTL_MS: i64 = 5 * 60 * 1_000;
 pub const HUB_SILENCE_TIMEOUT_MS: i64 = 45_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeviceRole {
     /// Головное устройство («мозг»): хранит реестр, принимает события камер.
     Hub,
     /// Камера («глаза»): снимает, детектирует движение, шлёт события на «мозг».
+    #[default]
     Camera,
+    /// Пульт управления без камеры: получает события и управляет системой из приложения.
+    Console,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerDevice {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub role: DeviceRole,
     pub address: Option<String>,
     pub public_key: String,
@@ -42,6 +46,7 @@ pub struct PairingRequest<'a> {
     pub address: Option<String>,
     pub p2p_addr: Option<String>,
     pub profile: Option<DeviceProfile>,
+    pub role: DeviceRole,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,14 +214,23 @@ impl DeviceRegistry {
             return Err("Код сопряжения неверен или истёк".to_string());
         }
         self.pairing = None; // код сгорает после первого использования
+        let is_console = req.role == DeviceRole::Console;
         let peer = PeerDevice {
-            id: format!("cam-{}", random_hex(4)),
+            id: format!(
+                "{}-{}",
+                if is_console { "con" } else { "cam" },
+                random_hex(4)
+            ),
             name: if req.device_name.trim().is_empty() {
-                "Новая камера".to_string()
+                if is_console {
+                    "Пульт управления".to_string()
+                } else {
+                    "Новая камера".to_string()
+                }
             } else {
                 req.device_name.trim().to_string()
             },
-            role: DeviceRole::Camera,
+            role: req.role,
             address: req.address,
             public_key: req.public_key.to_string(),
             p2p_addr: req.p2p_addr.filter(|s| !s.trim().is_empty()),
@@ -226,7 +240,8 @@ impl DeviceRegistry {
         };
         self.devices.retain(|d| d.id != peer.id);
         self.devices.push(peer.clone());
-        if !self.successor_order.contains(&peer.id) {
+        // Пульт не участвует в цепочке автозамены камер по умолчанию.
+        if !is_console && !self.successor_order.contains(&peer.id) {
             self.successor_order.push(peer.id.clone());
         }
         let config = req.profile.map(|p| {
@@ -366,6 +381,7 @@ mod tests {
             address: None,
             p2p_addr: None,
             profile: None,
+            role: DeviceRole::Camera,
         }
     }
 
@@ -492,5 +508,17 @@ mod tests {
         let cfg2 = SystemConfig::for_device(2, vec![], &strong);
         assert!(cfg2.prefer_webrtc);
         assert_eq!(cfg2.clip_secs, 15);
+    }
+
+    #[test]
+    fn console_pairing_skips_camera_failover() {
+        let mut reg = DeviceRegistry::default();
+        let offer = reg.create_pairing_offer(1_000);
+        let mut console_req = req(&offer.code, "Телефон владельца", "pk-console");
+        console_req.role = DeviceRole::Console;
+        let (peer, _) = reg.accept_pairing(console_req, 1_100).unwrap();
+        assert_eq!(peer.role, DeviceRole::Console);
+        assert!(peer.id.starts_with("con-"));
+        assert!(reg.successor_order.is_empty());
     }
 }

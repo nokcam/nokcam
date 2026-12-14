@@ -1168,6 +1168,12 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_acceptPairing(
         .map(Into::into)
         .unwrap_or_default();
     let profile = serde_json::from_str::<crate::devices::DeviceProfile>(&profile_raw).ok();
+    let role = serde_json::from_str::<serde_json::Value>(&profile_raw)
+        .ok()
+        .and_then(|v| v.get("role").and_then(|r| r.as_str()).map(str::to_owned))
+        .filter(|r| r == "Console")
+        .map(|_| crate::devices::DeviceRole::Console)
+        .unwrap_or_default();
     let addr: String = a.into();
     let p2p: String = pa.into();
     let code_str: String = c.into();
@@ -1181,6 +1187,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_acceptPairing(
             address: if addr.is_empty() { None } else { Some(addr) },
             p2p_addr: if p2p.is_empty() { None } else { Some(p2p) },
             profile,
+            role,
         },
         now_ms(),
     );
