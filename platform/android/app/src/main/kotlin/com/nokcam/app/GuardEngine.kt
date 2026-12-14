@@ -382,6 +382,50 @@ object GuardEngine {
     }
 
     @Volatile private var lastCoverRefreshMs = 0L
+    @Volatile private var ambientLux = -1f
+    @Volatile private var blackSinceMs = 0L
+    @Volatile private var lastLensWarnMs = 0L
+
+    /** Детектор закрытого объектива (LENS-01): в освещённом помещении кадр не должен быть полностью чёрным. */
+    private fun checkLensCover(ctx: Context) {
+        if (ambientLux < 0f) {
+            val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+            sm.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT)?.let { sensor ->
+                sm.registerListener(object : android.hardware.SensorEventListener {
+                    override fun onSensorChanged(event: android.hardware.SensorEvent?) {
+                        if (event != null) ambientLux = event.values[0]
+                    }
+                    override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
+                }, sensor, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+            } ?: run { ambientLux = -2f } // Датчика света нет — не делаем ложных выводов о темноте.
+        }
+        if (ambientLux < 20f) {
+            blackSinceMs = 0L
+            return
+        }
+        val meanLuma = runCatching { org.json.JSONObject(NativeBridge.statusJson()).optDouble("mean_luma", 255.0) }.getOrDefault(255.0)
+        if (meanLuma in 0.0..3.0) {
+            val now = System.currentTimeMillis()
+            if (blackSinceMs == 0L) blackSinceMs = now
+            if (now - blackSinceMs > 60_000L && now - lastLensWarnMs > 60 * 60_000L) {
+                lastLensWarnMs = now
+                Log.w("nokcam", "LENS-01: при освещении ${ambientLux} лк камера видит чёрный кадр (luma=$meanLuma) более минуты")
+                val token = SecretStore(ctx).getToken()
+                val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+                if (token != null && ownerId != 0L) {
+                    ioExecutor.execute {
+                        NativeBridge.sendTelegramMessage(
+                            token,
+                            ownerId,
+                            "📷 LENS-01: в помещении светло, но камера видит полную темноту уже больше минуты. Проверьте, не закрыт ли объектив или не сместилась ли камера.",
+                        )
+                    }
+                }
+            }
+        } else {
+            blackSinceMs = 0L
+        }
+    }
 
     private fun requestStandbyCovers(ctx: Context) {
         val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
@@ -454,6 +498,7 @@ object GuardEngine {
             val needHearing = guardMode == "armed" && micGranted && settings?.optBoolean("night_hearing", false) == true
             if (needHearing) soundMonitor.start() else soundMonitor.stop()
             if (guardMode == "armed") motionMonitor?.start() else motionMonitor?.stop()
+            if (guardMode == "armed" && cameraRunning) checkLensCover(ctx)
             // Сторож зависшей камеры (ТЗ, п. 5.10 CAM-01): нет кадров > 12 с при активной охране.
             if (guardMode == "armed" && cameraRunning) {
                 val lastFrame = cameraController?.lastAnalysisAtMs ?: 0L
