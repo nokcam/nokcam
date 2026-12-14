@@ -72,14 +72,22 @@ fn handle_h264_stream(stream: &mut TcpStream, state: &Arc<LabState>) {
         }
     };
     if header.is_empty() {
-        respond_json(stream, 503, &json!({"ok": false, "error": "Источник видео ещё не передал заголовок"}));
+        respond_json(
+            stream,
+            503,
+            &json!({"ok": false, "error": "Источник видео ещё не передал заголовок"}),
+        );
         return;
     }
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
     );
-    if stream.write_all(&header).and_then(|_| stream.flush()).is_err() {
+    if stream
+        .write_all(&header)
+        .and_then(|_| stream.flush())
+        .is_err()
+    {
         return;
     }
     loop {
