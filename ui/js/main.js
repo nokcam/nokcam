@@ -136,7 +136,7 @@
           (state.pairBusy ? '<p class="muted" style="text-align:center;margin-top:10px"><span class="spinner"></span> ' + (lang === "ru" ? "Подключаемся… Через мобильную сеть это может занять до 15 секунд." : "Connecting… Over mobile data this can take up to 15 seconds.") + '</p>' : "") +
           '<button class="btn ghost" style="min-height:34px;font-size:13px" onclick="NokcamUI.togglePairManual()">' + (state.pairManual ? (lang === "ru" ? "Скрыть ручной ввод" : "Hide manual entry") : (lang === "ru" ? "Ввести код вручную" : "Enter code manually")) + '</button>' +
           (state.pairManual
-            ? '<label class="field-label">' + (lang === "ru" ? "Адрес головного устройства (в одной Wi-Fi)" : "Hub IP address (same Wi-Fi)") + '</label><input type="text" id="pairIp" placeholder="192.168.1.10" inputmode="decimal">' +
+            ? '<label class="field-label">' + (lang === "ru" ? "Адрес хаба (пусто — поиск в Wi-Fi)" : "Hub IP (empty — find on Wi-Fi)") + '</label><input type="text" id="pairIp" placeholder="192.168.1.10" inputmode="decimal">' +
               '<label class="field-label">' + (lang === "ru" ? "Зона / группа" : "Zone / group") + '</label><input type="text" id="pairZone" placeholder="' + (lang === "ru" ? "Крыльцо, Гараж..." : "Porch, Garage...") + '" value="' + esc(state.pairZone || (lang === "ru" ? "Основная" : "Main")) + '">' +
               '<label class="field-label">' + (lang === "ru" ? "6-значный код" : "6-digit code") + '</label><input type="text" id="pairCode" maxlength="6" inputmode="numeric" placeholder="123456">' +
               '<button class="btn secondary" onclick="NokcamUI.submitManualPair()">' + (lang === "ru" ? "Подключить" : "Connect") + "</button>"
