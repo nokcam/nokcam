@@ -121,6 +121,8 @@ class MainActivity : FragmentActivity() {
         }.start()
     }
 
+    private var jsBridge: NokcamJsBridge? = null
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -145,12 +147,35 @@ class MainActivity : FragmentActivity() {
                 return true
             }
         }
-        webView.addJavascriptInterface(NokcamJsBridge(), "NokcamBridge")
+        jsBridge = NokcamJsBridge()
+        webView.addJavascriptInterface(jsBridge!!, "NokcamBridge")
 
         val root = FrameLayout(this)
         rootLayout = root
         setContentView(root)
         GuardEngine.attachUi(this, root, webView)
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val bridge = jsBridge
+                if (bridge != null && bridge.hasActiveLiveOverlay()) {
+                    bridge.stopWebRtcLive()
+                    return
+                }
+                if (::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "(function(){if(document.querySelector('.sheet-backdrop')){NokcamUI.closeSheet();return 'closed';}return 'root';})()",
+                    ) { res ->
+                        if (res?.contains("closed") != true) {
+                            isEnabled = false
+                            onBackPressedDispatcher.onBackPressed()
+                        }
+                    }
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
         root.addView(webView, FrameLayout.LayoutParams(-1, -1))
         webView.loadUrl("file:///android_asset/index.html")
         webView.postDelayed({ handleOAuthIntent(intent) }, 600)
@@ -196,6 +221,13 @@ class MainActivity : FragmentActivity() {
         } catch (e: Exception) {
             Log.w("nokcam", "Не удалось синхронизировать состояние охраны", e)
         }
+    }
+
+    override fun onPause() {
+        // При сворачивании или уходе в другое приложение останавливаем живой просмотр,
+        // чтобы декодер и сетевой поток не продолжали работать в фоне.
+        jsBridge?.stopWebRtcLive()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -304,6 +336,7 @@ class MainActivity : FragmentActivity() {
     @Volatile private var lastConsoleState: String = ""
 
     inner class NokcamJsBridge {
+        fun hasActiveLiveOverlay(): Boolean = h264Player != null || liveOverlay != null
         @JavascriptInterface
         fun status(): String = try {
             NativeBridge.statusJson()
