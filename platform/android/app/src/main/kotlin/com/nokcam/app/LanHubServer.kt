@@ -266,6 +266,23 @@ object LanHubServer {
                             "/remote/hub_state" -> {
                                 respond(s.getOutputStream(), 200, JSONObject(NativeBridge.homeStateJson()))
                             }
+                            "/remote/hub_claim" -> {
+                                val req = JSONObject(body)
+                                val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                                val localId = prefs.getString("device_id", "").orEmpty()
+                                val steppedDown = NativeBridge.syncFromHub(
+                                    localId,
+                                    req.optString("device_id", ""),
+                                    req.optLong("epoch", 1L),
+                                    req.optJSONArray("successor_order")?.toString() ?: "[]",
+                                    System.currentTimeMillis(),
+                                )
+                                if (steppedDown) {
+                                    Log.w("nokcam", "Получен вышестоящий хаб — уступаем роль координатора")
+                                    GuardEngine.onSteppedDownToCamera(ctx)
+                                }
+                                respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("stepped_down", steppedDown))
+                            }
                             "/remote/guard" -> {
                                 val armed = JSONObject(body).optBoolean("armed", false)
                                 if (armed) {

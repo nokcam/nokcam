@@ -430,6 +430,7 @@ impl DeviceRegistry {
     /// Возвращает `true`, если этот узел уступил роль координатора (`step_down`).
     pub fn sync_from_hub(
         &mut self,
+        local_device_id: &str,
         from_device_id: &str,
         epoch: u64,
         order: Vec<String>,
@@ -452,10 +453,9 @@ impl DeviceRegistry {
                 .iter()
                 .position(|id| id == from_device_id);
             let local_rank = self
-                .devices
+                .successor_order
                 .iter()
-                .find(|d| d.role == DeviceRole::Hub)
-                .and_then(|d| self.successor_order.iter().position(|id| id == &d.id));
+                .position(|id| id == local_device_id);
             if let (Some(r), Some(l)) = (remote_rank, local_rank) {
                 if r < l {
                     self.local_role = DeviceRole::Camera;
@@ -744,9 +744,36 @@ mod tests {
         camera.set_successor_order(vec!["cam-2".into(), "cam-1".into()]);
 
         // Вернувшийся старый хаб с эпохой 1 уступает управление узлу с эпохой 2.
-        assert!(old_hub.sync_from_hub("cam-2", 2, vec!["cam-2".into(), "cam-1".into()], 50_000));
+        assert!(old_hub.sync_from_hub(
+            "cam-1",
+            "cam-2",
+            2,
+            vec!["cam-2".into(), "cam-1".into()],
+            50_000
+        ));
         assert_eq!(old_hub.local_role, DeviceRole::Camera);
         assert_eq!(old_hub.current_epoch, 2);
+        // При равной эпохе младший хаб уступает старшему по очереди, а старший младшему — нет.
+        let mut junior = DeviceRegistry {
+            local_role: DeviceRole::Hub,
+            current_epoch: 2,
+            successor_order: vec!["cam-1".into(), "cam-2".into()],
+            ..DeviceRegistry::default()
+        };
+        assert!(junior.sync_from_hub(
+            "cam-2",
+            "cam-1",
+            2,
+            vec!["cam-1".into(), "cam-2".into()],
+            51_000
+        ));
+        assert!(!old_hub.sync_from_hub(
+            "cam-1",
+            "cam-2",
+            2,
+            vec!["cam-1".into(), "cam-2".into()],
+            52_000
+        ));
 
         let weak = DeviceProfile {
             ram_mb: 2048,
