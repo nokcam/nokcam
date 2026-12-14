@@ -329,6 +329,34 @@ class MainActivity : FragmentActivity() {
         fun isBatteryExempt(): Boolean = this@MainActivity.isBatteryExempt()
 
         @JavascriptInterface
+        fun getDeviceAdvice(): String = DeviceAdvisor.adviceJson(this@MainActivity).toString()
+
+        @JavascriptInterface
+        fun openDeviceSetting(kind: String): Boolean = DeviceAdvisor.openOemSettings(this@MainActivity, kind)
+
+        @JavascriptInterface
+        fun saveEmergencyConfig(enabled: Boolean, smsNumbers: String, callNumber: String, trustedNumbers: String) {
+            getSharedPreferences("nokcam_emergency", Context.MODE_PRIVATE).edit()
+                .putBoolean("enabled", enabled)
+                .putString("sms_numbers", smsNumbers)
+                .putString("call_number", callNumber)
+                .putString("trusted_numbers", trustedNumbers)
+                .apply()
+        }
+
+        @JavascriptInterface
+        fun getEmergencyConfig(): String {
+            val cfg = EmergencyCellular.readConfig(this@MainActivity)
+            return org.json.JSONObject()
+                .put("enabled", cfg.enabled)
+                .put("smsNumbers", cfg.smsNumbers.joinToString(", "))
+                .put("callNumber", cfg.callNumber)
+                .put("trustedNumbers", cfg.trustedNumbers.joinToString(", "))
+                .put("hasInternet", EmergencyCellular.hasInternet(this@MainActivity))
+                .toString()
+        }
+
+        @JavascriptInterface
         fun requestBatteryExemption() {
             runOnUiThread {
                 try {
