@@ -17,6 +17,12 @@ object P2pTransport {
     @Volatile private var clientPort: Int = 0
     @Volatile private var appContext: Context? = null
 
+    /** Ранняя инициализация JNI-контекста для iroh-dns: обязательна до любого вызова туннелей из фона. */
+    fun init(ctx: Context) {
+        appContext = ctx.applicationContext
+        NativeBridge.initP2pContext(ctx.applicationContext)
+    }
+
     fun status(): JSONObject = try {
         JSONObject(NativeBridge.getP2pStatus())
     } catch (e: Exception) {
@@ -101,7 +107,8 @@ object P2pTransport {
 
     /** Открыть отдельный P2P-туннель с головного устройства к конкретной камере. */
     fun ensurePeerTunnel(deviceId: String, peerAddrJson: String): Int {
-        appContext?.let { NativeBridge.initP2pContext(it) }
+        val ctx = appContext ?: return 0
+        NativeBridge.initP2pContext(ctx)
         val res = try {
             JSONObject(NativeBridge.startPeerTunnel(deviceId, peerAddrJson))
         } catch (e: Exception) {

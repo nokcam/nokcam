@@ -816,6 +816,19 @@ class MainActivity : FragmentActivity() {
                 LanHubServer.start(applicationContext)
                 val p2p = P2pTransport.ensureHub(applicationContext)
                 val offer = org.json.JSONObject(NativeBridge.createPairingOffer())
+                // Сразу после запуска iroh ещё не успевает получить адрес релея n0 —
+                // без него QR сработает только в одной локальной сети, но не через 4G.
+                if (p2p.optBoolean("ok") && !p2p.optString("addr").contains("\"Relay\"")) {
+                    val waitUntil = System.currentTimeMillis() + 2_500L
+                    while (System.currentTimeMillis() < waitUntil) {
+                        Thread.sleep(150)
+                        val fresh = P2pTransport.peerAddrJson() ?: break
+                        if (fresh.contains("\"Relay\"")) {
+                            p2p.put("addr", fresh)
+                            break
+                        }
+                    }
+                }
                 val payload = org.json.JSONObject()
                     .put("v", 1)
                     .put("ip", LanHubServer.localIp)
@@ -852,6 +865,9 @@ class MainActivity : FragmentActivity() {
 
         @JavascriptInterface
         fun getP2pStatus(): String = P2pTransport.status().toString()
+
+        @JavascriptInterface
+        fun getP2pClientStatus(): String = P2pTransport.clientStatus().toString()
 
         @JavascriptInterface
         fun startQrScan() {
@@ -1184,13 +1200,28 @@ class MainActivity : FragmentActivity() {
             runOnUiThread { storageFolderLauncher.launch(null) }
         }
 
-        /** Полный сброс системы (ТЗ, п. 5.15): стирает ключи, настройки и опционально записи. */
+        /** Полный сброс системы (ТЗ, п. 5.15): останавливает фон, стирает ключи, настройки и опционально записи. */
         @JavascriptInterface
         fun factoryReset(wipeMedia: Boolean) {
             NativeBridge.disarm()
+            GuardEngine.stopSiren()
             GuardEngine.stopCamera()
-            for (name in listOf("nokcam_secrets", "nokcam_lan", "nokcam_tg", packageName + "_preferences")) {
+            // Снимаем все фоновые триггеры и туннели, чтобы устройство можно было без конфликтов
+            // перенести в другую квартиру или подключить к новой системе.
+            GuardService.stop(this@MainActivity)
+            GuardWatchdog.cancel(this@MainActivity)
+            (getSystemService(Context.JOB_SCHEDULER_SERVICE) as android.app.job.JobScheduler).cancel(4177)
+            PerimeterManager.stop(this@MainActivity)
+            HotspotManager.stop(this@MainActivity)
+            P2pTransport.stop()
+            for (name in listOf("nokcam_secrets", "nokcam_lan", "nokcam_tg", "nokcam_emergency", packageName + "_preferences")) {
                 getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
+            }
+            try {
+                val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                if (ks.containsAlias("nokcam_master_key")) ks.deleteEntry("nokcam_master_key")
+            } catch (e: Exception) {
+                Log.w("nokcam", "Не удалось удалить ключ Keystore при сбросе", e)
             }
             val root = filesDir
             for (f in root.listFiles().orEmpty()) {

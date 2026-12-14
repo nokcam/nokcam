@@ -219,21 +219,41 @@ impl DeviceRegistry {
         }
         self.pairing = None; // код сгорает после первого использования
         let is_console = req.role == DeviceRole::Console;
-        let peer = PeerDevice {
-            id: format!(
-                "{}-{}",
-                if is_console { "con" } else { "cam" },
-                random_hex(4)
-            ),
-            name: if req.device_name.trim().is_empty() {
-                if is_console {
-                    "Пульт управления".to_string()
+        // Повторное сопряжение того же устройства (например, после таймаута или смены сети)
+        // обновляет существующую запись по ключу, а не плодит дубликаты плиток.
+        let existing_idx = if req.public_key.trim().is_empty() {
+            None
+        } else {
+            self.devices
+                .iter()
+                .position(|d| d.public_key == req.public_key && d.role == req.role)
+        };
+        let id = existing_idx
+            .and_then(|i| self.devices.get(i).map(|d| d.id.clone()))
+            .unwrap_or_else(|| {
+                format!(
+                    "{}-{}",
+                    if is_console { "con" } else { "cam" },
+                    random_hex(4)
+                )
+            });
+        let name = existing_idx
+            .and_then(|i| self.devices.get(i).map(|d| d.name.clone()))
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| {
+                if req.device_name.trim().is_empty() {
+                    if is_console {
+                        "Пульт управления".to_string()
+                    } else {
+                        "Новая камера".to_string()
+                    }
                 } else {
-                    "Новая камера".to_string()
+                    req.device_name.trim().to_string()
                 }
-            } else {
-                req.device_name.trim().to_string()
-            },
+            });
+        let peer = PeerDevice {
+            id,
+            name,
             role: req.role,
             zone: req.zone,
             address: req.address,
@@ -425,6 +445,27 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn re_pairing_same_key_reuses_device_id_and_custom_name() {
+        let mut reg = DeviceRegistry::default();
+        let offer1 = reg.create_pairing_offer(1_000);
+        let (first, _) = reg
+            .accept_pairing(req(&offer1.code, "M2012K11AG", "pk-same"), 1_100)
+            .unwrap();
+        if let Some(d) = reg.devices.iter_mut().find(|d| d.id == first.id) {
+            d.name = "Гараж".to_string();
+        }
+
+        let offer2 = reg.create_pairing_offer(2_000);
+        let (second, _) = reg
+            .accept_pairing(req(&offer2.code, "M2012K11AG", "pk-same"), 2_100)
+            .unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(second.name, "Гараж");
+        assert_eq!(reg.devices.len(), 1);
+        assert_eq!(reg.successor_order, vec![first.id]);
     }
 
     #[test]
