@@ -42,6 +42,8 @@ object WebRtcSession {
     @Volatile private var viewerPeer: PeerConnection? = null
     @Volatile private var viewerRenderer: SurfaceViewRenderer? = null
     @Volatile private var viewerAudioTrack: org.webrtc.AudioTrack? = null
+    @Volatile private var viewerMicTrack: org.webrtc.AudioTrack? = null
+    @Volatile private var viewerMicSource: org.webrtc.AudioSource? = null
     @Volatile var viewerFramesReceived: Int = 0
         private set
     @Volatile var lastError: String = ""
@@ -214,6 +216,13 @@ object WebRtcSession {
                 }
             } else {
                 Log.w(TAG, "WebRTC без звука: нет разрешения RECORD_AUDIO")
+            }
+            // Приём голоса зрителя («рупор» push-to-talk): звук выводится через динамик/Bluetooth-колонку камеры.
+            if (micGranted) {
+                pc.addTransceiver(
+                    org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
+                    RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
+                )
             }
             outPeer = pc
             outSource = source
@@ -393,6 +402,21 @@ object WebRtcSession {
                     org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
                     RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
                 )
+                val viewerCtx = ctx.applicationContext
+                val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+                    viewerCtx, android.Manifest.permission.RECORD_AUDIO,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (micGranted) {
+                    try {
+                        val micSource = f.createAudioSource(MediaConstraints())
+                        val micTrack = f.createAudioTrack("viewer-mic", micSource).apply { setEnabled(false) }
+                        pc.addTransceiver(micTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY))
+                        viewerMicSource = micSource
+                        viewerMicTrack = micTrack
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Не удалось создать микрофон для push-to-talk: ${e.message}", e)
+                    }
+                }
                 viewerPeer = pc
                 peerForStats = pc
 
@@ -445,11 +469,24 @@ object WebRtcSession {
         viewerAudioTrack?.setEnabled(enabled)
     }
 
+    /** Push-to-talk: передавать голос зрителя на динамик камеры только при удержании кнопки. */
+    fun setPushToTalk(active: Boolean) {
+        viewerMicTrack?.setEnabled(active)
+    }
+
     fun stopViewer() {
         viewerIceConnected = false
         lastLocalCandidateType = ""
         viewerAudioTrack = null
         viewerFramesReceived = 0
+        val micTrack = viewerMicTrack
+        val micSource = viewerMicSource
+        viewerMicTrack = null
+        viewerMicSource = null
+        webrtcExecutor.execute {
+            try { micTrack?.dispose() } catch (_: Exception) {}
+            try { micSource?.dispose() } catch (_: Exception) {}
+        }
         val pc = viewerPeer
         val renderer = viewerRenderer
         viewerPeer = null

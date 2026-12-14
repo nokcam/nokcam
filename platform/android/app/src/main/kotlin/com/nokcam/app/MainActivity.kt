@@ -911,7 +911,29 @@ class MainActivity : FragmentActivity() {
                 setPadding(28, 8, 28, 8)
                 setOnClickListener { stopWebRtcLive() }
             }
+            val talkBtn = android.widget.TextView(this@MainActivity).apply {
+                text = "🎤"
+                textSize = 20f
+                gravity = android.view.Gravity.CENTER
+                setPadding(28, 8, 28, 8)
+                setOnTouchListener { _, ev ->
+                    when (ev.action) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            setPushToTalk(true)
+                            setBackgroundColor(0xFF0A5242.toInt())
+                            true
+                        }
+                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                            setPushToTalk(false)
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            true
+                        }
+                        else -> false
+                    }
+                }
+            }
             panel.addView(soundBtn)
+            panel.addView(talkBtn)
             panel.addView(closeBtn)
             val lp = FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END).apply {
                 topMargin = 48
@@ -1016,6 +1038,63 @@ class MainActivity : FragmentActivity() {
             getSharedPreferences("nokcam", Context.MODE_PRIVATE)
                 .edit().putBoolean("camera_trap_enabled", enabled).apply()
             CameraTrapScheduler.sync(this@MainActivity)
+        }
+
+        @JavascriptInterface
+        fun startVoiceClip(): Boolean {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(
+                    this@MainActivity, android.Manifest.permission.RECORD_AUDIO,
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                requestMicrophonePermission()
+                return false
+            }
+            return VoiceClipRecorder.start(this@MainActivity)
+        }
+
+        @JavascriptInterface
+        fun cancelVoiceClip() {
+            VoiceClipRecorder.cancel()
+        }
+
+        @JavascriptInterface
+        fun stopVoiceClip(deviceId: String): String {
+            val file = VoiceClipRecorder.stop()
+                ?: return "{\"ok\":false,\"error\":\"Запись слишком короткая или не удалась\"}"
+            return try {
+                val b64 = android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP)
+                file.delete()
+                val body = org.json.JSONObject().put("device_id", deviceId).put("audio_b64", b64)
+                val conn = java.net.URL("http://127.0.0.1:${LanHubServer.PORT}/hub/camera/voice")
+                    .openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 3_000
+                conn.readTimeout = 20_000
+                conn.doOutput = true
+                val bytes = body.toString().toByteArray(Charsets.UTF_8)
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.outputStream.use { it.write(bytes) }
+                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+                val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                conn.disconnect()
+                text
+            } catch (e: Exception) {
+                android.util.Log.w("nokcam", "Ошибка отправки голосового на камеру", e)
+                org.json.JSONObject().put("ok", false).put("error", e.message ?: "network").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun setPushToTalk(active: Boolean) {
+            if (active && androidx.core.content.ContextCompat.checkSelfPermission(
+                    this@MainActivity, android.Manifest.permission.RECORD_AUDIO,
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                requestMicrophonePermission()
+                return
+            }
+            WebRtcSession.setPushToTalk(active)
         }
 
         @JavascriptInterface
