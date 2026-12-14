@@ -245,14 +245,9 @@ object GuardEngine {
                 LanCameraClient.sendEvent(app, "motion", thumb)
             },
             onPreviewFrame = { base64, motion ->
-                if (liveSessionActive) {
-                    try {
-                        latestLiveJpeg = android.util.Base64.decode(base64, android.util.Base64.NO_WRAP)
-                        latestLiveAtMs = System.currentTimeMillis()
-                    } catch (e: IllegalArgumentException) {
-                        Log.w("nokcam", "Не удалось декодировать кадр для просмотра вживую", e)
-                    }
-                }
+                // Кадры анализатора (ч/б 160×90) идут только в сетку масок зон и детектор.
+                // Буфер latestLiveJpeg заполняется исключительно цветным циклом PreviewView,
+                // иначе в эфире чередуются цветные и ч/б кадры разного масштаба и ориентации.
                 mainHandler.post {
                     webView?.evaluateJavascript(
                         "window.onPreviewFrame && window.onPreviewFrame('$base64', $motion)",
