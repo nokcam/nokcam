@@ -73,6 +73,10 @@ object LanCameraClient {
                 if (!p2pAddrJson.isNullOrBlank()) {
                     editor.putString("hub_p2p", p2pAddrJson)
                 }
+                // Сохраняем адреса остальных камер системы для прямого P2P-взаимодействия без посредника.
+                ticket.optJSONArray("peers")?.let { peers ->
+                    editor.putString("peer_directory", peers.toString())
+                }
                 ticket.optJSONObject("config")?.let { cfg ->
                     editor.putInt("analysis_fps", cfg.optInt("analysis_fps", 4))
                         .putBoolean("prefer_webrtc", cfg.optBoolean("prefer_webrtc", true))
