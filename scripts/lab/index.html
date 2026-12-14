@@ -23,6 +23,7 @@
     button:hover { filter: brightness(1.15); }
     .screen { aspect-ratio: 16 / 10; background: #000; border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
     .screen img { width: 100%; height: 100%; object-fit: contain; display: none; }
+    .screen canvas { width: 100%; height: 100%; object-fit: contain; display: none; background: #000; }
     .placeholder { color: var(--muted); font-size: 13px; text-align: center; padding: 12px; }
     .badge { position: absolute; top: 8px; left: 8px; background: rgba(0,0,0,.72); padding: 3px 8px; border-radius: 5px; font-size: 12px; }
     .status { margin-top: 10px; font-size: 13px; }
@@ -46,13 +47,15 @@
       </div>
       <div class="row">
         <button class="primary act-stream">▶ MJPEG</button>
-        <button class="primary act-webrtc">⚡ WebRTC (аппаратный)</button>
-        <button class="act-probe">Проверить канал</button>
+        <button class="primary act-webrtc">⚡ WebRTC</button>
+        <button class="primary act-h264">🎬 H.264 (P2P)</button>
+        <button class="act-probe">Канал</button>
         <button class="act-stop">Остановить</button>
       </div>
       <div class="screen">
         <img alt="Поток MJPEG">
         <video autoplay playsinline muted style="width:100%;height:100%;object-fit:contain;display:none;background:#000;transition:transform .15s"></video>
+        <canvas class="h264-canvas"></canvas>
         <div class="placeholder">Эфир ещё не открыт</div>
         <div class="badge" hidden></div>
       </div>
@@ -74,13 +77,15 @@
       </div>
       <div class="row">
         <button class="primary act-stream">▶ MJPEG</button>
-        <button class="primary act-webrtc">⚡ WebRTC (аппаратный)</button>
-        <button class="act-probe">Проверить канал</button>
+        <button class="primary act-webrtc">⚡ WebRTC</button>
+        <button class="primary act-h264">🎬 H.264 (P2P)</button>
+        <button class="act-probe">Канал</button>
         <button class="act-stop">Остановить</button>
       </div>
       <div class="screen">
         <img alt="Поток MJPEG">
         <video autoplay playsinline muted style="width:100%;height:100%;object-fit:contain;display:none;background:#000;transition:transform .15s"></video>
+        <canvas class="h264-canvas"></canvas>
         <div class="placeholder">Эфир ещё не открыт</div>
         <div class="badge" hidden></div>
       </div>
@@ -111,6 +116,10 @@
         var lastSrc = "";
         var pc = null;
         var rtcStarted = false;
+        var canvas = card.querySelector(".h264-canvas");
+        var ctx2d = canvas.getContext("2d");
+        var h264Abort = null;
+        var h264Decoder = null;
         var probeCanvas = document.createElement("canvas");
         probeCanvas.width = 16;
         probeCanvas.height = 16;
@@ -133,6 +142,9 @@
             fetch("/api/webrtc_stop?host=" + encodeURIComponent(hostEl.value.trim()) +
                   "&port=" + encodeURIComponent(portEl.value.trim()), { method: "POST", body: "{}" }).catch(function () {});
           }
+          if (h264Abort) { h264Abort.abort(); h264Abort = null; }
+          if (h264Decoder) { try { h264Decoder.close(); } catch (e) {} h264Decoder = null; }
+          canvas.style.display = "none";
           video.pause();
           video.srcObject = null;
           video.style.display = "none";
@@ -249,6 +261,140 @@
               badge.textContent = "LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " · кадров: " + frameCount;
             }
           }, 1000);
+        });
+
+        function drawH264Frame(frame, rotation) {
+          var rot = ((rotation % 360) + 360) % 360;
+          var portrait = rot === 90 || rot === 270;
+          var cw = portrait ? frame.displayHeight : frame.displayWidth;
+          var ch = portrait ? frame.displayWidth : frame.displayHeight;
+          if (canvas.width !== cw || canvas.height !== ch) {
+            canvas.width = cw;
+            canvas.height = ch;
+          }
+          ctx2d.save();
+          if (rot === 90) { ctx2d.translate(cw, 0); ctx2d.rotate(Math.PI / 2); ctx2d.drawImage(frame, 0, 0, ch, cw); }
+          else if (rot === 270) { ctx2d.translate(0, ch); ctx2d.rotate(-Math.PI / 2); ctx2d.drawImage(frame, 0, 0, ch, cw); }
+          else if (rot === 180) { ctx2d.translate(cw, ch); ctx2d.rotate(Math.PI); ctx2d.drawImage(frame, 0, 0, cw, ch); }
+          else { ctx2d.drawImage(frame, 0, 0, cw, ch); }
+          ctx2d.restore();
+        }
+
+        card.querySelector(".act-h264").addEventListener("click", function () {
+          stop();
+          if (typeof VideoDecoder === "undefined") {
+            setStatus("WebCodecs не поддерживается в этом браузере", "err");
+            return;
+          }
+          h264Abort = new AbortController();
+          var signal = h264Abort.signal;
+          canvas.style.display = "block";
+          badge.hidden = false;
+          badge.textContent = "H.264: подключение…";
+          setStatus("H.264: открываю поток…");
+          var lines = [];
+          var frames = 0, skipped = 0, bytes = 0, lastFrames = 0, lastBytes = 0, lastAt = Date.now();
+          var rotation = 0;
+          var decoder = new VideoDecoder({
+            output: function (frame) {
+              try {
+                drawH264Frame(frame, rotation);
+                frames++;
+                ph.style.display = "none";
+              } finally {
+                frame.close();
+              }
+            },
+            error: function (err) {
+              lines.push("❌ Декодер: " + err.message);
+              log.textContent = lines.join("\n");
+              setStatus("ошибка декодера H.264", "err");
+            }
+          });
+          h264Decoder = decoder;
+          timer = setInterval(function () {
+            var now = Date.now();
+            var dt = (now - lastAt) / 1000;
+            var fps = Math.round((frames - lastFrames) / dt);
+            var kbps = Math.round((bytes - lastBytes) * 8 / dt / 1000);
+            lastFrames = frames; lastBytes = bytes; lastAt = now;
+            var q = decoder.state === "configured" ? decoder.decodeQueueSize : "-";
+            badge.textContent = "H.264 · " + canvas.width + "×" + canvas.height + " · " + fps + " к/с · " + kbps + " кбит/с · очередь: " + q + (skipped ? " · пропущено: " + skipped : "");
+          }, 1000);
+
+          fetch("/api/h264?host=" + encodeURIComponent(hostEl.value.trim()) +
+                "&port=" + encodeURIComponent(portEl.value.trim()), { signal: signal })
+            .then(function (resp) {
+              if (!resp.ok || !resp.body) return resp.text().then(function (t) { throw new Error("HTTP " + resp.status + ": " + t); });
+              var reader = resp.body.getReader();
+              var buf = new Uint8Array(0);
+              function readExact(n) {
+                while (buf.byteLength < n) {
+                  return reader.read().then(function (res) {
+                    if (res.done) throw new Error("Поток закрыт");
+                    var next = new Uint8Array(buf.byteLength + res.value.byteLength);
+                    next.set(buf, 0); next.set(res.value, buf.byteLength);
+                    buf = next;
+                    return readExact(n);
+                  });
+                }
+                var out = buf.slice(0, n);
+                buf = buf.slice(n);
+                return Promise.resolve(out);
+              }
+              function readFrameHeader() {
+                return readExact(14).then(function (h) {
+                  var dv = new DataView(h.buffer);
+                  var type = dv.getUint8(0);
+                  var flags = dv.getUint8(1);
+                  var pts = Number(dv.getBigUint64(2, false));
+                  var len = dv.getUint32(10, false);
+                  if (len <= 0 || len > 4000000) throw new Error("Некорректный размер кадра: " + len);
+                  return readExact(len).then(function (payload) {
+                    bytes += len;
+                    if (decoder.state !== "configured") return;
+                    var isKey = (flags & 1) !== 0;
+                    if (!isKey && decoder.decodeQueueSize > 4) { skipped++; return; }
+                    decoder.decode(new EncodedVideoChunk({
+                      type: isKey ? "key" : "delta",
+                      timestamp: pts,
+                      data: payload
+                    }));
+                  });
+                });
+              }
+              return readExact(5).then(function (head) {
+                if (String.fromCharCode(head[0], head[1], head[2], head[3]) !== "NOKH") throw new Error("Неверная магия потока");
+                return readExact(5).then(function (ch) {
+                  var dv = new DataView(ch.buffer);
+                  var jsonLen = dv.getUint32(1, false);
+                  return readExact(jsonLen).then(function (jb) {
+                    var cfg = JSON.parse(new TextDecoder().decode(jb));
+                    rotation = cfg.rotation || 0;
+                    lines.push("Поток NOKH: " + cfg.width + "×" + cfg.height + ", поворот=" + rotation + "°, кодек=" + cfg.codec);
+                    return VideoDecoder.isConfigSupported({ codec: cfg.codec, optimizeForLatency: true }).then(function (sup) {
+                      if (!sup.supported) {
+                        lines.push("Кодек " + cfg.codec + " не поддержан, пробую avc1.640028");
+                        cfg.codec = "avc1.640028";
+                      }
+                      decoder.configure({ codec: cfg.codec, optimizeForLatency: true });
+                      setStatus("H.264 идёт через аппаратный декодер", "ok");
+                      log.textContent = lines.join("\n");
+                      function loop() {
+                        return readFrameHeader().then(loop);
+                      }
+                      return loop();
+                    });
+                  });
+                });
+              });
+            })
+            .catch(function (err) {
+              if (err.name === "AbortError") return;
+              setStatus("H.264 ошибка: " + err.message, "err");
+              lines.push("❌ " + err.message);
+              log.textContent = lines.join("\n");
+            });
         });
 
         card.querySelector(".act-webrtc").addEventListener("click", function () {

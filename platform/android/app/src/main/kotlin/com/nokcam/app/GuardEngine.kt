@@ -78,8 +78,9 @@ object GuardEngine {
     }
 
     private fun updateSmoothLoop() {
-        // При аппаратном захвате WebRTC кадры идут напрямую из CameraX в GPU, без чтения Bitmap в UI-потоке.
-        val rtcNeedsCpuFallback = WebRtcSession.isOutgoingActive() && !WebRtcSession.isHardwareCaptureActive()
+        // При аппаратном захвате WebRTC или H.264 кадры идут напрямую из CameraX, без чтения Bitmap в UI-потоке.
+        val hardwareActive = WebRtcSession.isHardwareCaptureActive() || H264StreamSession.active
+        val rtcNeedsCpuFallback = WebRtcSession.isOutgoingActive() && !hardwareActive
         val shouldRun = (homePreviewActive || liveSessionActive || rtcNeedsCpuFallback) && hasCameraPermission()
         if (!shouldRun || smoothLoopRunning) return
         smoothLoopRunning = true
