@@ -30,9 +30,13 @@
     function pushZone(z) { if (!groups[z]) { groups[z] = []; order.push(z); } }
     if (bridge && bridge.getLocalRole && bridge.getLocalRole() !== "Console") {
       pushZone(localZone);
+      var localFrame = NK.getLastCamFrame ? NK.getLastCamFrame() : "";
+      var localCover = localFrame
+        ? '<div class="cam-cover"><span class="cam-cover-dot"><i></i></span><img src="data:image/jpeg;base64,' + localFrame + '" alt=""><span class="cam-cover-time">' + (lang === "ru" ? "Это устройство" : "This device") + '</span></div>'
+        : '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Камера на связи" : "Camera ready") + '</span></div>';
       groups[localZone].push(
         '<div class="cam-tile' + (state.expandedCam === "local" ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'local\')">' +
-        NK.gridHtml() +
+        localCover +
         '<div class="cam-tile-meta"><b>' + esc(displayPlace(core.place_name, lang)) + '</b>' +
         '<span class="standby-conn local"><i></i>' + (lang === "ru" ? "Это устройство" : "This device") + "</span></div></div>"
       );
@@ -65,8 +69,7 @@
     var html = "";
     for (var z = 0; z < order.length; z++) {
       var zoneName = order[z];
-      var zoneTiles = [];
-      if (groups[zoneName].length) zoneTiles.push(groups[zoneName][0]);
+      var zoneTiles = groups[zoneName].slice();
       for (var j = 0; j < devices.length; j++) {
         var dev = devices[j];
         if ((dev.zone || (lang === "ru" ? "Основная" : "Main")) !== zoneName) continue;
@@ -187,6 +190,8 @@
   NK.renderHome = function (core) {
     var lang = state.lang;
     var guard = core.guard || "off";
+    var armed = guard === "armed";
+    var since = core.armed_since_ms ? fmtTime(core.armed_since_ms) : "";
     var alerts = core.active_alerts || [];
     var place = displayPlace(core.place_name, lang);
     var last = core.last_event;
@@ -256,30 +261,51 @@
       : "";
 
     var bulkClear = (alerts.length > 1)
-      ? '<button class="btn tonal" style="margin:-4px 0 14px" onclick="NokcamUI.markAllFalse()">' + ic("check", true) + (lang === "ru" ? "Закрыть все события (" : "Close all events (") + alerts.length + ")</button>"
+      ? '<button class="btn tonal" style="margin:0 0 8px" onclick="NokcamUI.markAllFalse()">' + ic("check", true) + (lang === "ru" ? "Закрыть все (" : "Close all (") + alerts.length + ")</button>"
       : "";
 
-    return '<div class="home-top"><b>' + esc(place) + '</b>' +
-      '<span class="standby-conn ' + (core.connection_online !== false ? "ok" : "warn") + '"><i></i>' +
-      (core.connection_online !== false ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span>" +
-      (guard === "armed" ? '<button class="btn sm secondary" onclick="NokcamUI.lockScreen()">' + ic("lock", true) + "</button>" : "") + "</div>" +
-      noTgWarn + hero +
-      ((core.devices || []).length > 0 && !hasAlert
-        ? '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b>' + (lang === "ru" ? "Камеры системы" : "System cameras") + '</b><button class="btn sm secondary" onclick="NokcamUI.openPairSheet()">+ ' + (lang === "ru" ? "Добавить" : "Add") + '</button></div>' + cameraGridHtml(core) + "</div>"
-        : "") +
-      (guard !== "armed" || hasAlert ? '<div class="card ' + (hasAlert ? "alert-preview" : "") + '">' + NK.gridHtml() +
-        '<div style="display:flex;gap:8px;margin-top:6px">' +
-          '<button class="btn sm secondary" onclick="NokcamUI.takeSnapshot()">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + "</button>" +
-          '<button class="btn sm secondary" onclick="NokcamUI.startLiveView()">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + "</button>" +
-          (core.has_flash ? '<button class="btn sm ' + (state.torchOn ? "tonal" : "secondary") + '" onclick="NokcamUI.toggleTorch()">' + (state.torchOn ? (lang === "ru" ? "Фонарик вкл" : "Torch on") : (lang === "ru" ? "Фонарик" : "Torch")) + "</button>" : "") +
-        "</div></div>" : "") +
-      bulkClear + alertActions + (!hasAlert ? lastHtml : "") +
-      '<div class="home-actions">' +
-        '<button class="btn secondary" style="margin:0" onclick="NokcamUI.openSirenSheet()">' + ic("alert", true) + t("siren") + "</button>" +
+    // Одноэкранная главная: компактный статус, панель охраны, сетка камер и тонкая строка события.
+    var lastLine = "";
+    if (last && !(hasAlert && last.id === alerts[0].id)) {
+      var stKey = last.status === "false_alarm" ? (lang === "ru" ? "Ложная" : "False") : last.status === "confirmed" ? (lang === "ru" ? "Подтверждена" : "Confirmed") : last.status === "active" ? (lang === "ru" ? "Ждёт реакции" : "Active") : (lang === "ru" ? "Закрыта" : "Closed");
+      lastLine = '<button class="home-last-event" onclick="NokcamUI.tab(\'events\')">' +
+        '<span class="he-dot"></span><span class="he-label">' + (lang === "ru" ? "Последнее" : "Last") + '</span>' +
+        '<b>' + fmtTime(last.started_at_ms) + '</b><span class="muted">' + stKey + '</span>' + ic("chevron", true) + '</button>';
+    }
+
+    var controlBar = '<div class="home-control">' +
+      '<div class="hc-status"><span class="hc-icon">' + ic(armed ? "shield" : "eye") + '</span>' +
+      '<div class="hc-text"><b>' + (hasAlert ? (lang === "ru" ? "Тревога" : "Alert") : armed ? (lang === "ru" ? "Охрана активна" : "Armed") : (lang === "ru" ? "Наблюдение" : "Monitoring")) + '</b>' +
+      '<span>' + (hasAlert ? (lang === "ru" ? "Требуется реакция" : "Needs attention") : armed ? (lang === "ru" ? "С " : "Since ") + since : (lang === "ru" ? "Без отправки тревог" : "Alerts off")) + '</span></div></div>' +
+      '<div class="hc-actions">' +
+        '<button class="hc-siren" title="' + t("siren") + '" onclick="NokcamUI.openSirenSheet()">' + ic("alert") + '</button>' +
         (guard === "armed"
-          ? '<button class="btn" style="margin:0" onclick="NokcamUI.requestDisarm()">' + ic("lock", true) + t("disarm") + "</button>"
-          : '<button class="btn" style="margin:0" onclick="NokcamUI.startPreFlight()">' + ic("shield", true) + t("arm_60") + "</button>") +
-      "</div>";
+          ? '<button class="btn sm" style="margin:0;min-height:38px" onclick="NokcamUI.requestDisarm()">' + t("disarm") + '</button>'
+          : '<button class="btn sm" style="margin:0;min-height:38px" onclick="NokcamUI.startPreFlight()">' + t("arm_60") + '</button>') +
+      '</div></div>';
+
+    var quickBar = '<div class="home-quick">' +
+      '<button class="hq-btn" onclick="NokcamUI.takeSnapshot()">' + ic("camera") + '<span>' + (lang === "ru" ? "Снимок" : "Snap") + '</span></button>' +
+      '<button class="hq-btn" onclick="NokcamUI.startLiveView()">' + ic("eye") + '<span>' + (lang === "ru" ? "Вживую" : "Live") + '</span></button>' +
+      (core.has_flash ? '<button class="hq-btn' + (state.torchOn ? " active" : "") + '" onclick="NokcamUI.toggleTorch()">' + ic("bolt") + '<span>' + (lang === "ru" ? "Свет" : "Torch") + '</span></button>' : "") +
+      '<button class="hq-btn" onclick="NokcamUI.openPairSheet()">' + ic("plus") + '<span>' + (lang === "ru" ? "Добавить" : "Add") + '</span></button>' +
+      (guard === "armed" ? '<button class="hq-btn" onclick="NokcamUI.lockScreen()">' + ic("lock") + '<span>' + (lang === "ru" ? "Блок" : "Lock") + '</span></button>' : "") +
+      '</div>';
+
+    var camCount = devicesCount(core);
+    var showCamCard = (camCount > 0 || (bridge && bridge.getPairedHubInfo && JSON.parse(bridge.getPairedHubInfo()).paired)) && !hasAlert;
+    var camArea = showCamCard
+      ? '<div class="home-cam-area">' + cameraGridHtml(core) + '</div>'
+      : (!hasAlert ? '<div class="home-cam-area single">' + NK.gridHtml() + '</div>' : "");
+
+    return '<div class="home-screen">' +
+      '<div class="home-top"><b>' + esc(place) + '</b>' +
+      '<span class="standby-conn ' + (core.connection_online !== false ? "ok" : "warn") + '"><i></i>' +
+      (core.connection_online !== false ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span></div>" +
+      noTgWarn + bulkClear + controlBar + quickBar + camArea +
+      (guard === "arming" ? '<div class="countdown" style="text-align:center;padding:6px"><span id="countdownSec">' + rem + '</span> ' + (lang === "ru" ? "с" : "s") + '</div>' : "") +
+      alertActions + (!hasAlert ? lastLine : "") +
+      '</div>';
   };
 
   NK.thumbFor = function (e) {
