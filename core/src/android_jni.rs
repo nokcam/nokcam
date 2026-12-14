@@ -951,14 +951,9 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pClient(
         .unwrap_or_default();
     let allow: crate::p2p::PeerAllowlist =
         std::sync::Arc::new(move |peer_id| !hub_id.is_empty() && peer_id == hub_id);
-    // Если в этом же процессе поднят локальный хаб (живой тест на одном устройстве),
-    // даём клиенту временный ключ: iroh запрещает соединение с самим собой.
-    let local_hub_running = p2p_hub_cell().lock().map(|g| g.is_some()).unwrap_or(false);
-    let key_res = if local_hub_running {
-        Ok(crate::p2p::P2pNode::generate_key())
-    } else {
-        crate::p2p::P2pNode::load_key(&root)
-    };
+    // У клиентского туннеля всегда постоянный ключ из p2p_client_key.bin: хаб узнаёт камеру
+    // по публичному ключу даже после сброса зависшего туннеля при смене сети.
+    let key_res = crate::p2p::load_or_create_client_key(&root);
     let started = key_res
         .and_then(|key| crate::p2p::P2pNode::start_with_key(key, Some(&addr_str), 47833, allow));
     match started {

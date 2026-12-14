@@ -101,7 +101,7 @@ object LanCameraClient {
             .put("address", prefs.getString("hub_ip", "") ?: "")
             .put("p2p_addr", prefs.getString("hub_p2p", "") ?: "")
         val secret = SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
-        return callCamera(hub, "/remote/hub_state", JSONObject(), secret)
+        return callCamera(ctx, hub, "/remote/hub_state", JSONObject(), secret)
     }
 
     fun unpair(ctx: Context) {
@@ -110,12 +110,14 @@ object LanCameraClient {
     }
 
     /** Вызов на подключённой камере с головного устройства: LAN напрямую или через P2P-туннель. */
-    fun callCamera(device: JSONObject, path: String, body: JSONObject, secret: String): JSONObject {
+    fun callCamera(ctx: Context, device: JSONObject, path: String, body: JSONObject, secret: String): JSONObject {
         val id = device.optString("id")
         val ip = device.optString("address", "").takeIf {
             it.isNotBlank() && it != "127.0.0.1" && it != "localhost" && it != LanHubServer.localIp
         }
-        if (ip != null) {
+        // Если устройство не в Wi-Fi (например, «мозг» ушёл на 4G), не ждём 20-секундного таймаута LAN.
+        val onWifi = GuardEngine.isOnWifi(ctx)
+        if (ip != null && onWifi) {
             val res = LinkQualityMonitor.measure(id) {
                 postJson("http://$ip:${LanHubServer.PORT}$path", body, secret, timeoutMs = if (path == "/remote/webrtc") 20_000 else 2_000)
             }
@@ -197,7 +199,8 @@ object LanCameraClient {
     fun pingHub(ctx: Context): Boolean {
         val app = ctx.applicationContext
         val prefs = app.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-        val hubIp = prefs.getString("hub_ip", null) ?: return false
+        if (!isPaired(app)) return false
+        val hubIp = prefs.getString("hub_ip", "").orEmpty()
         val deviceId = prefs.getString("device_id", "").orEmpty()
         val secret = SecretStore(app).getSecret("hub_shared_secret")
         val camP2p = P2pTransport.clientPeerAddrJson().orEmpty()
@@ -209,9 +212,13 @@ object LanCameraClient {
             return pingUrl("$base/ping", timeoutMs)
         }
         var syncJson: JSONObject? = null
-        var ok = pingBase("http://$hubIp:${LanHubServer.PORT}", 1_800)?.let {
-            syncJson = it; true
-        } ?: false
+        var ok = if (hubIp.isNotBlank() && GuardEngine.isOnWifi(app)) {
+            pingBase("http://$hubIp:${LanHubServer.PORT}", 1_800)?.let {
+                syncJson = it; true
+            } ?: false
+        } else {
+            false
+        }
         if (!ok) {
             val savedHubP2p = prefs.getString("hub_p2p", null)
             val port = P2pTransport.restoreIfNeeded(app)
