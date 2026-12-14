@@ -1208,6 +1208,113 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun getRemoteHubState(): String = LanCameraClient.fetchHubState(this@MainActivity).toString()
 
+        /** Информация о хабе для плитки «Камера хаба» на устройстве-камере. */
+        @JavascriptInterface
+        fun getPairedHubInfo(): String {
+            val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            val hubP2p = prefs.getString("hub_p2p", null)
+            if (hubP2p.isNullOrBlank()) return "{\"paired\":false}"
+            return org.json.JSONObject()
+                .put("paired", true)
+                .put("name", prefs.getString("hub_place_name", "Головное устройство"))
+                .put("lastSeenMs", prefs.getLong("hub_last_seen_ms", 0L))
+                .toString()
+        }
+
+        /** Просмотр камеры головного устройства с камеры через клиентский P2P-туннель (обратное направление). */
+        @JavascriptInterface
+        fun startHubCameraLive(): Boolean {
+            val container = rootLayout ?: return false
+            val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            val hubP2p = prefs.getString("hub_p2p", null)?.takeIf { it.isNotBlank() } ?: return false
+            var port = P2pTransport.restoreIfNeeded(applicationContext)
+            if (port <= 0) {
+                val res = P2pTransport.ensureClient(applicationContext, hubP2p)
+                if (!res.optBoolean("ok")) return false
+                port = res.optInt("port", 0)
+            }
+            if (port <= 0) return false
+            // Заодно кэшируем имя хаба для подписи плитки.
+            val hubState = LanCameraClient.fetchHubState(applicationContext)
+            if (hubState.optBoolean("ok")) {
+                prefs.edit().putString("hub_place_name", hubState.optString("place_name", "Головное устройство")).apply()
+            }
+            val url = "http://127.0.0.1:$port/preview/h264"
+            val panel = android.widget.LinearLayout(this@MainActivity).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                setPadding(12, 8, 12, 8)
+                setBackgroundColor(0x99000000.toInt())
+            }
+            val player = H264PlayerView(this@MainActivity)
+            var gotFirstFrame = false
+            player.onError = { err ->
+                Log.w("nokcam", "H.264 hub live ошибка: $err")
+                runOnUiThread {
+                    stopWebRtcLive()
+                    android.widget.Toast.makeText(this@MainActivity, "Камера хаба недоступна: $err", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            player.onFirstFrame = { gotFirstFrame = true }
+            val statsView = android.widget.TextView(this@MainActivity).apply {
+                textSize = 12f
+                setTextColor(android.graphics.Color.WHITE)
+                setBackgroundColor(0x99000000.toInt())
+                setPadding(14, 6, 14, 6)
+            }
+            player.onStats = { fps, kbps, delayMs, rot ->
+                runOnUiThread {
+                    statsView.text = "H.264 (хаб) · $fps к/с · $kbps кбит/с · задержка ${delayMs} мс · поворот $rot°"
+                }
+            }
+            val soundBtn = android.widget.TextView(this@MainActivity).apply {
+                text = "🔊"
+                textSize = 20f
+                setTextColor(android.graphics.Color.WHITE)
+                gravity = android.view.Gravity.CENTER
+                setPadding(28, 8, 28, 8)
+                setOnClickListener {
+                    val p = h264Player ?: return@setOnClickListener
+                    p.setMuted(!p.isMuted())
+                    text = if (p.isMuted()) "🔇" else "🔊"
+                }
+            }
+            val closeBtn = android.widget.TextView(this@MainActivity).apply {
+                text = "✕"
+                textSize = 20f
+                setTextColor(android.graphics.Color.WHITE)
+                gravity = android.view.Gravity.CENTER
+                setPadding(28, 8, 28, 8)
+                setOnClickListener { stopWebRtcLive() }
+            }
+            panel.addView(soundBtn)
+            panel.addView(closeBtn)
+            val lp = FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END).apply {
+                topMargin = 48
+                marginEnd = 24
+            }
+            runOnUiThread {
+                stopWebRtcLive()
+                container.addView(player, FrameLayout.LayoutParams(-1, -1, android.view.Gravity.CENTER))
+                container.addView(panel, lp)
+                container.addView(statsView, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.START).apply {
+                    topMargin = 48
+                    marginStart = 24
+                })
+                h264Player = player
+                h264Panel = panel
+                h264StatsView = statsView
+                liveOverlay = panel
+                player.start(url)
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    if (h264Player === player && !gotFirstFrame) {
+                        stopWebRtcLive()
+                        android.widget.Toast.makeText(this@MainActivity, "Хаб не отдал кадры за 15 с", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }, 15_000L)
+            }
+            return true
+        }
+
         @JavascriptInterface
         fun getLinkQuality(deviceId: String, online: Boolean): String =
             LinkQualityMonitor.statusJson(this@MainActivity, deviceId, online).toString()
