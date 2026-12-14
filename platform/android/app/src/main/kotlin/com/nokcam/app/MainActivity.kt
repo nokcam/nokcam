@@ -1013,7 +1013,8 @@ class MainActivity : FragmentActivity() {
 
         /** Паспорт возможностей устройства: что умеет железо и где не хватает разрешения (ТЗ, п. 5.8). */
         @JavascriptInterface
-        fun getDeviceCapabilities(): String {
+        fun getDeviceCapabilities(lang: String = "ru"): String {
+            val ru = lang != "en"
             val pm = packageManager
             val am = getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
             val mem = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
@@ -1023,17 +1024,26 @@ class MainActivity : FragmentActivity() {
             val micGranted = hasMicrophonePermission()
             val hasAccel = sm.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) != null
             val items = org.json.JSONArray()
-                .put(org.json.JSONObject().put("title", "Камеры").put("status", if (cams.isNotEmpty()) "ok" else "bad")
-                    .put("detail", "${cams.size} шт. · вспышка: ${if (cams.any { it.hasFlash }) "есть" else "нет"}"))
-                .put(org.json.JSONObject().put("title", "Память").put("status", if (mem.totalMem >= 1_500_000_000L) "ok" else "warn")
-                    .put("detail", "ОЗУ ${mem.totalMem / (1024 * 1024)} МБ"))
-                .put(org.json.JSONObject().put("title", "Микрофон (ночной слух и звук)")
+                .put(org.json.JSONObject().put("title", if (ru) "Камеры" else "Cameras").put("status", if (cams.isNotEmpty()) "ok" else "bad")
+                    .put("detail", if (ru) "${cams.size} шт. · вспышка: ${if (cams.any { it.hasFlash }) "есть" else "нет"}"
+                        else "${cams.size} · flash: ${if (cams.any { it.hasFlash }) "yes" else "no"}"))
+                .put(org.json.JSONObject().put("title", if (ru) "Память" else "Memory").put("status", if (mem.totalMem >= 1_500_000_000L) "ok" else "warn")
+                    .put("detail", "${if (ru) "ОЗУ" else "RAM"} ${mem.totalMem / (1024 * 1024)} MB"))
+                .put(org.json.JSONObject().put("title", if (ru) "Микрофон (ночной слух и звук)" else "Microphone (night hearing & audio)")
                     .put("status", if (!hasMic) "bad" else if (micGranted) "ok" else "warn")
-                    .put("detail", if (!hasMic) "Микрофона нет — функции со звуком недоступны" else if (micGranted) "Доступен" else "Нужно разрешение при включении ночного слуха"))
-                .put(org.json.JSONObject().put("title", "Защита от вскрытия (акселерометр)")
+                    .put("detail", if (ru) {
+                        if (!hasMic) "Микрофона нет — функции со звуком недоступны" else if (micGranted) "Доступен" else "Нужно разрешение при включении ночного слуха"
+                    } else {
+                        if (!hasMic) "No microphone — audio features unavailable" else if (micGranted) "Available" else "Permission needed when night hearing is enabled"
+                    }))
+                .put(org.json.JSONObject().put("title", if (ru) "Защита от вскрытия (акселерометр)" else "Tamper detection (accelerometer)")
                     .put("status", if (hasAccel) "ok" else "bad")
-                    .put("detail", if (hasAccel) "Сдвиг и удар отслеживаются локально" else "Акселерометр отсутствует"))
-                .put(org.json.JSONObject().put("title", "Патч безопасности Android")
+                    .put("detail", if (ru) {
+                        if (hasAccel) "Сдвиг и удар отслеживаются локально" else "Акселерометр отсутствует"
+                    } else {
+                        if (hasAccel) "Movement and impact tracked locally" else "Accelerometer missing"
+                    }))
+                .put(org.json.JSONObject().put("title", if (ru) "Патч безопасности Android" else "Android security patch")
                     .put("status", "ok")
                     .put("detail", if (Build.VERSION.SDK_INT >= 31) Build.VERSION.SECURITY_PATCH else "Android ${Build.VERSION.RELEASE}"))
             return org.json.JSONObject()

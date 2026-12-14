@@ -59,7 +59,7 @@
     batteryExempt: !!saved.batteryExempt,
     dest: saved.dest || null,
     placeKind: saved.placeKind || "inside",
-    place: saved.place || "Камера 1",
+    place: saved.place || (saved.lang === "en" ? "Camera 1" : "Камера 1"),
     motionOk: false,
     settings: saved.settings || { nightFrom: "22:00", nightTo: "07:00", quotaMb: 512 },
     theme: saved.theme || "auto",
