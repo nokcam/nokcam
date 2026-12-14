@@ -337,6 +337,25 @@ body.standby-active main { padding: 0; max-width: none; }
   background: var(--surface-lowest); border: 1px solid var(--outline-variant);
   border-radius: 18px; padding: 10px 12px; margin-bottom: 8px; flex: none;
 }
+.home-alert-banner {
+  background: var(--warning-container); color: var(--on-warning-container);
+  border-radius: 18px; padding: 12px 14px; margin-bottom: 8px; flex: none;
+}
+.hab-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.hab-icon {
+  width: 38px; height: 38px; border-radius: 12px; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,0.10); color: inherit;
+}
+.hab-icon svg.ic { width: 22px; height: 22px; }
+.hab-head .hc-text span { color: inherit; opacity: 0.8; }
+.hab-actions { display: flex; gap: 8px; }
+.hab-actions .btn { flex: 1; }
+.hab-actions .btn.secondary { background: rgba(255,255,255,0.35); border-color: transparent; color: inherit; }
+.hab-confirm {
+  width: 100%; margin-top: 8px; padding: 6px 0 0; background: none; border: 0;
+  color: inherit; opacity: 0.85; font-size: 12px; font-weight: 500; text-decoration: underline;
+}
 [data-theme="dark"] .home-control { border-color: rgba(255,255,255,0.05); box-shadow: 0 4px 14px rgba(0,0,0,0.18); }
 .hc-status { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .hc-icon {
