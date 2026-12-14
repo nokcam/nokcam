@@ -198,6 +198,7 @@ object GuardEngine {
         } else emptyList()
         val flash = cameras.any { it.hasFlashUnit() }
         NativeBridge.initRuntime(File(app.filesDir, "events").absolutePath, flash)
+        WebRtcSession.warmUp(app)
 
         val owner = ServiceLifecycleOwner().also { it.start() }
         serviceOwner = owner
@@ -466,7 +467,9 @@ object GuardEngine {
             }
             // Поддерживаем P2P-канал без VPS: «мозг» принимает камеры из других сетей,
             // а сопряжённая камера держит туннель к своему «мозгу» (ТЗ, 5.5).
-            if (guardMode == "armed" && !P2pTransport.status().optBoolean("running")) {
+            if (!P2pTransport.status().optBoolean("running") &&
+                (guardMode == "armed" || LanCameraClient.isPaired(ctx))
+            ) {
                 val hasCameras = state.optJSONArray("devices")?.length()?.let { it > 0 } == true
                 if (hasCameras) ioExecutor.execute { P2pTransport.ensureHub(ctx) }
                 if (LanCameraClient.isPaired(ctx)) ioExecutor.execute { P2pTransport.restoreIfNeeded(ctx) }
