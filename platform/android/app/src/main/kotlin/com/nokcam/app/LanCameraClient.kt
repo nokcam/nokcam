@@ -227,10 +227,16 @@ object LanCameraClient {
                     syncJson = it; true
                 } ?: false
                 if (!ok && !savedHubP2p.isNullOrBlank()) {
-                    // Таймаут по локальному порту означает мёртвый QUIC/релей после смены сети —
-                    // пересоздаём клиентский узел, чтобы следующий пинг пошёл по живому туннелю.
-                    Log.w(TAG, "P2P-пинг завис — пересоздаём клиентский туннель")
-                    P2pTransport.resetClient(app, savedHubP2p)
+                    // Во время активного эфира таймаут фонового пинга не должен рвать живой туннель с видео.
+                    val streaming = H264StreamSession.active || WebRtcSession.isOutgoingActive()
+                    if (!streaming) {
+                        // Таймаут по локальному порту означает мёртвый QUIC/релей после смены сети —
+                        // пересоздаём клиентский узел, чтобы следующий пинг пошёл по живому туннелю.
+                        Log.w(TAG, "P2P-пинг завис — пересоздаём клиентский туннель")
+                        P2pTransport.resetClient(app, savedHubP2p)
+                    } else {
+                        Log.i(TAG, "P2P-пинг задержался во время эфира — туннель сохраняем")
+                    }
                 }
             }
         }

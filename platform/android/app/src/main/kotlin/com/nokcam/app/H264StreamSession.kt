@@ -36,7 +36,7 @@ object H264StreamSession {
     private const val TAG = "nokcam"
     private const val WIDTH = 1280
     private const val HEIGHT = 720
-    private const val BITRATE = 1_500_000
+    private const val BITRATE = 1_200_000
     private const val FPS = 30
 
     @Volatile var active: Boolean = false
@@ -156,35 +156,36 @@ object H264StreamSession {
     }
 
     private fun startEncoderAndCamera(ctx: Context) {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, WIDTH, HEIGHT).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
-            setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                setInteger(MediaFormat.KEY_LATENCY, 1)
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-            }
-            try {
-                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileMain)
-            } catch (e: Exception) {
-                Log.w(TAG, "H.264: профиль Main не задан, используем профиль по умолчанию", e)
-            }
-        }
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        try {
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        } catch (e: Exception) {
-            // Не все кодеки принимают AVCProfileMain — повторяем с конфигурацией по умолчанию.
-            Log.w(TAG, "H.264: Main-профиль отклонён, повтор без явного профиля: ${e.message}")
-            val fallback = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, WIDTH, HEIGHT).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
-                setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        // Некоторые кодеки (Snapdragon 865 на POCO F3) отклоняют KEY_LATENCY или AVCProfileMain —
+        // пробуем по шагам, но битрейт и 16:9 всегда сохраняем.
+        val attempts = listOf(true, false)
+        var configured = false
+        for (withExtras in attempts) {
+            try {
+                val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, WIDTH, HEIGHT).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
+                    // На Snapdragon 865 без явного режима VBR/CBR кодек игнорирует лимит и жмёт в ~2,5 Мбит/с.
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    if (withExtras) {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                            setInteger(MediaFormat.KEY_LATENCY, 1)
+                            setInteger(MediaFormat.KEY_PRIORITY, 0)
+                        }
+                        setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileMain)
+                    }
+                }
+                codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                configured = true
+                break
+            } catch (e: Exception) {
+                Log.w(TAG, "H.264: конфигурация (extras=$withExtras) отклонена: ${e.message}")
             }
-            codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         }
+        if (!configured) throw IllegalStateException("Аппаратный H.264-энкодер недоступен")
         val surface = codec.createInputSurface()
         codec.start()
         encoder = codec

@@ -974,22 +974,156 @@ class MainActivity : FragmentActivity() {
                 },
                 onError = {
                     stopWebRtcLive()
-                    webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
+                    if (!startH264Live(deviceId)) {
+                        webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
+                    }
                 },
             )
             liveOverlay = panel
             runOnUiThread {
                 container.addView(panel, lp)
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    // Жёсткий лимит на SDP-обмен + ICE: если медиа нет за 12 с, открываем MJPEG-эфир.
+                    // Если WebRTC через 6 с не дал медиа (например, CGNAT на 4G) — включаем H.264 через P2P.
                     if (liveOverlay === panel && !WebRtcSession.isViewerConnected() && WebRtcSession.viewerFramesReceived == 0) {
-                        Log.w("nokcam", "WebRTC не дал медиа за 12 с — откат на MJPEG")
+                        Log.w("nokcam", "WebRTC не дал медиа за 6 с — переключаемся на H.264 через P2P")
                         stopWebRtcLive()
-                        webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
+                        if (!startH264Live(deviceId)) {
+                            webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
+                        }
                     }
-                }, 12_000L)
+                }, 6_000L)
             }
             return "{\"ok\":true}"
+        }
+
+        @Volatile private var h264Player: H264PlayerView? = null
+        @Volatile private var h264Panel: android.view.View? = null
+        @Volatile private var h264StatsView: android.view.View? = null
+
+        /** Нативный H.264-просмотр камеры через локальный прокси хаба (LAN или P2P-туннель iroh). */
+        @JvmOverloads
+        @JavascriptInterface
+        fun startH264Live(deviceId: String, isRetry: Boolean = false): Boolean {
+            val container = rootLayout ?: return false
+            val state = org.json.JSONObject(NativeBridge.homeStateJson())
+            val device = (0 until (state.optJSONArray("devices")?.length() ?: 0))
+                .mapNotNull { state.optJSONArray("devices")?.optJSONObject(it) }
+                .firstOrNull { it.optString("id") == deviceId } ?: return false
+            val secret = LanHubServer.sharedSecret
+            // Запрашиваем одноразовый токен эфира на камере (вызывать только из фонового потока).
+            val res = LanCameraClient.callCamera(applicationContext, device, "/remote/live", org.json.JSONObject(), secret)
+            if (!res.optBoolean("ok")) {
+                Log.w("nokcam", "H.264 live: камера не выдала токен: ${res.optString("error")}")
+                return false
+            }
+            val token = res.optString("token", "")
+            if (token.isEmpty()) return false
+            val url = "http://127.0.0.1:${LanHubServer.PORT}/hub/proxy/$deviceId/$token/h264"
+            val panel = android.widget.LinearLayout(this@MainActivity).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                setPadding(12, 8, 12, 8)
+                setBackgroundColor(0x99000000.toInt())
+            }
+            val player = H264PlayerView(this@MainActivity)
+            var gotFirstFrame = false
+            player.onError = { err ->
+                Log.w("nokcam", "H.264 live ошибка: $err (первый кадр=$gotFirstFrame, повтор=$isRetry)")
+                if (gotFirstFrame && !isRetry) {
+                    // Кратковременный обрыв 4G на уже идущем эфире: один тихий перезапуск до отката на MJPEG.
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        if (h264Player === player) {
+                            Thread {
+                                val ok = startH264Live(deviceId, isRetry = true)
+                                if (!ok) fallbackToMjpeg()
+                            }.start()
+                        }
+                    }, 600L)
+                } else {
+                    fallbackToMjpeg()
+                }
+            }
+            player.onFirstFrame = {
+                gotFirstFrame = true
+                Log.i("nokcam", "H.264 live: первый кадр выведен на экран")
+            }
+            val statsView = android.widget.TextView(this@MainActivity).apply {
+                textSize = 12f
+                setTextColor(android.graphics.Color.WHITE)
+                setBackgroundColor(0x99000000.toInt())
+                setPadding(14, 6, 14, 6)
+            }
+            player.onStats = { fps, kbps, delayMs, rot ->
+                runOnUiThread {
+                    statsView.text = "H.264 · $fps к/с · $kbps кбит/с · задержка ${delayMs} мс · поворот $rot°"
+                }
+            }
+            val soundBtn = android.widget.TextView(this@MainActivity).apply {
+                text = "🔊"
+                textSize = 20f
+                setTextColor(android.graphics.Color.WHITE)
+                gravity = android.view.Gravity.CENTER
+                setPadding(28, 8, 28, 8)
+                setOnClickListener {
+                    val p = h264Player ?: return@setOnClickListener
+                    p.setMuted(!p.isMuted())
+                    text = if (p.isMuted()) "🔇" else "🔊"
+                }
+            }
+            val closeBtn = android.widget.TextView(this@MainActivity).apply {
+                text = "✕"
+                textSize = 20f
+                setTextColor(android.graphics.Color.WHITE)
+                gravity = android.view.Gravity.CENTER
+                setPadding(28, 8, 28, 8)
+                setOnClickListener { stopWebRtcLive() }
+            }
+            panel.addView(soundBtn)
+            panel.addView(closeBtn)
+            val lp = FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END).apply {
+                topMargin = 48
+                marginEnd = 24
+            }
+            runOnUiThread {
+                stopWebRtcLive()
+                container.addView(player, FrameLayout.LayoutParams(-1, -1, android.view.Gravity.CENTER))
+                container.addView(panel, lp)
+                container.addView(statsView, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.START).apply {
+                    topMargin = 48
+                    marginStart = 24
+                })
+                h264Player = player
+                h264Panel = panel
+                h264StatsView = statsView
+                liveOverlay = panel
+                player.start(url)
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    if (h264Player === player && !gotFirstFrame) {
+                        Log.w("nokcam", "H.264 live: нет кадров за 15 с — откат на MJPEG")
+                        fallbackToMjpeg()
+                    }
+                }, 15_000L)
+            }
+            return true
+        }
+
+        private fun fallbackToMjpeg() {
+            runOnUiThread {
+                if (h264Player != null || liveOverlay != null) {
+                    stopWebRtcLive()
+                    webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
+                }
+            }
+        }
+
+        private fun stopH264Live() {
+            val p = h264Player
+            h264Player = null
+            p?.release()
+            runOnUiThread {
+                (p?.parent as? android.view.ViewGroup)?.removeView(p)
+                (h264Panel?.parent as? android.view.ViewGroup)?.removeView(h264Panel)
+                h264Panel = null
+            }
         }
 
         @JavascriptInterface
@@ -1002,8 +1136,14 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun stopWebRtcLive() {
             WebRtcSession.stopViewer()
+            val hp = h264Player
+            h264Player = null
+            hp?.release()
             runOnUiThread {
                 (liveOverlay?.parent as? android.view.ViewGroup)?.removeView(liveOverlay)
+                (hp?.parent as? android.view.ViewGroup)?.removeView(hp)
+                (h264StatsView?.parent as? android.view.ViewGroup)?.removeView(h264StatsView)
+                h264StatsView = null
                 liveOverlay = null
             }
         }
