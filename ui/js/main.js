@@ -146,6 +146,12 @@
   }
   NK.openPairSheet = openPairSheet;
 
+  window.onHubRoleChanged = function () {
+    state.lastHomeStructKey = "";
+    NK.toast(state.lang === "ru" ? "Головное устройство недоступно — этот телефон принял управление" : "Hub unreachable — this phone took over control");
+    NK.render();
+  };
+
   window.onLanPaired = function (res) {
     state.pairBusy = false;
     if (res && res.ok) {

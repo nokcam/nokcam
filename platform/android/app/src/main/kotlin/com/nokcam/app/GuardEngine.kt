@@ -571,8 +571,18 @@ object GuardEngine {
                         val localId = prefs.getString("device_id", "").orEmpty()
                         if (localId.isNotEmpty() && NativeBridge.checkHubFailover(localId, "[]", now)) {
                             Log.w("nokcam", "Хаб молчит >45 с — этот узел принимает роль головного устройства")
+                            // Синхронизируем роль в настройках и UI: иначе устройство осталось бы «камерой» без хаба.
+                            prefs.edit()
+                                .putString("local_role", "Hub")
+                                .remove("hub_ip")
+                                .remove("hub_p2p")
+                                .apply()
+                            P2pTransport.stop()
                             LanHubServer.start(ctx)
                             P2pTransport.ensureHub(ctx)
+                            webView?.post {
+                                webView?.evaluateJavascript("window.onHubRoleChanged && window.onHubRoleChanged()", null)
+                            }
                         }
                     }
                 }
