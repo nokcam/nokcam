@@ -41,3 +41,8 @@ secrets/
 logs/
 Thumbs.db
 .DS_Store
+
+# Диагностический стенд и браузерные проверки
+__pycache__/
+*.pyc
+.playwright-mcp/
