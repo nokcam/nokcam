@@ -312,14 +312,30 @@ class MainActivity : FragmentActivity() {
             """{"error":"native library unavailable"}"""
         }
 
+        @Volatile private var consoleFetchRunning = false
+        @Volatile private var lastConsoleFetchAt = 0L
+
         @JavascriptInterface
         fun getHomeState(): String {
             val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             if (prefs.getString("local_role", "Hub") == "Console") {
-                val remote = LanCameraClient.fetchHubState(this@MainActivity)
-                if (remote.optBoolean("initialized")) {
-                    lastConsoleState = remote.toString()
-                    return lastConsoleState
+                val now = System.currentTimeMillis()
+                // Не блокируем JS-мост сетевым запросом: обновляем кэш в фоне не чаще раза в 3 с.
+                if (!consoleFetchRunning && now - lastConsoleFetchAt >= 3_000L) {
+                    consoleFetchRunning = true
+                    Thread {
+                        try {
+                            val remote = LanCameraClient.fetchHubState(this@MainActivity)
+                            if (remote.optBoolean("initialized")) {
+                                lastConsoleState = remote.toString()
+                            }
+                        } catch (e: Exception) {
+                            Log.w("nokcam", "Ошибка фонового получения состояния хаба: ${e.message}")
+                        } finally {
+                            lastConsoleFetchAt = System.currentTimeMillis()
+                            consoleFetchRunning = false
+                        }
+                    }.start()
                 }
                 return lastConsoleState.ifEmpty {
                     "{\"initialized\":true,\"guard\":\"off\",\"connection_online\":false,\"devices\":[],\"recent_events\":[],\"active_alerts\":[],\"console_error\":\"hub_unreachable\"}"
