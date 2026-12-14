@@ -52,9 +52,15 @@
       </div>
       <div class="screen">
         <img alt="Поток MJPEG">
-        <video autoplay playsinline muted style="width:100%;height:100%;object-fit:contain;display:none;background:#000"></video>
+        <video autoplay playsinline muted style="width:100%;height:100%;object-fit:contain;display:none;background:#000;transition:transform .15s"></video>
         <div class="placeholder">Эфир ещё не открыт</div>
         <div class="badge" hidden></div>
+      </div>
+      <div class="row player-bar" style="margin-top:8px">
+        <button class="act-mute" title="Звук">🔇</button>
+        <input class="vol" type="range" min="0" max="100" value="80" style="flex:1" title="Громкость">
+        <button class="act-rotate" title="Повернуть на 90°">↻</button>
+        <button class="act-fs" title="На весь экран">⛶</button>
       </div>
       <div class="status">Статус: <span class="st">не проверен</span></div>
       <pre class="log">Нажмите «Проверить канал» или «Открыть эфир».</pre>
@@ -74,9 +80,15 @@
       </div>
       <div class="screen">
         <img alt="Поток MJPEG">
-        <video autoplay playsinline muted style="width:100%;height:100%;object-fit:contain;display:none;background:#000"></video>
+        <video autoplay playsinline muted style="width:100%;height:100%;object-fit:contain;display:none;background:#000;transition:transform .15s"></video>
         <div class="placeholder">Эфир ещё не открыт</div>
         <div class="badge" hidden></div>
+      </div>
+      <div class="row player-bar" style="margin-top:8px">
+        <button class="act-mute" title="Звук">🔇</button>
+        <input class="vol" type="range" min="0" max="100" value="80" style="flex:1" title="Громкость">
+        <button class="act-rotate" title="Повернуть на 90°">↻</button>
+        <button class="act-fs" title="На весь экран">⛶</button>
       </div>
       <div class="status">Статус: <span class="st">не проверен</span></div>
       <pre class="log">Нажмите «Проверить канал» или «Открыть эфир».</pre>
@@ -134,6 +146,25 @@
         }
 
         card.querySelector(".act-stop").addEventListener("click", stop);
+
+        var rot = 0;
+        card.querySelector(".act-mute").addEventListener("click", function () {
+          video.muted = !video.muted;
+          this.textContent = video.muted ? "🔇" : "🔊";
+        });
+        card.querySelector(".vol").addEventListener("input", function () {
+          video.volume = this.value / 100;
+          video.muted = video.volume === 0;
+          card.querySelector(".act-mute").textContent = video.muted ? "🔇" : "🔊";
+        });
+        card.querySelector(".act-rotate").addEventListener("click", function () {
+          rot = (rot + 90) % 360;
+          video.style.transform = "rotate(" + rot + "deg)";
+        });
+        card.querySelector(".act-fs").addEventListener("click", function () {
+          if (video.requestFullscreen) video.requestFullscreen();
+          else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+        });
 
         card.querySelector(".act-probe").addEventListener("click", function () {
           setStatus("проверяю…");

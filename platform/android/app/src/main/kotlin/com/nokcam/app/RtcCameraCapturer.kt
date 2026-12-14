@@ -50,6 +50,7 @@ class RtcCameraCapturer(
     private var preview: Preview? = null
     private var surface: Surface? = null
     private var targetRotation: Int = Surface.ROTATION_0
+    @Volatile private var sensorRotationDegrees: Int = 90
     private var capturedFrames = 0L
 
     private val orientationListener = object : OrientationEventListener(context) {
@@ -111,14 +112,13 @@ class RtcCameraCapturer(
                     }
                     val tex = frame.buffer as? TextureBufferImpl
                     if (tex != null) {
-                        // Сенсор отдаёт кадр в альбомной ориентации; поворот переносим в матрицу текстуры GPU.
-                        val degrees = when (targetRotation) {
-                            Surface.ROTATION_90 -> -90
-                            Surface.ROTATION_180 -> 90
-                            Surface.ROTATION_270 -> 90
-                            else -> -90
-                        }
-                        val rotated = tex.applyTransformMatrix(rotationMatrix(degrees), tex.width, tex.height)
+                        // Поворот на -90° вокруг центра переводит альбомный сенсор в вертикальный буфер без искажения пропорций.
+                        val portrait = sensorRotationDegrees % 180 != 0
+                        val rotated = tex.applyTransformMatrix(
+                            rotationMatrix(0),
+                            if (portrait) tex.height else tex.width,
+                            if (portrait) tex.width else tex.height,
+                        )
                         val out = VideoFrame(rotated, 0, frame.timestampNs)
                         observer?.onFrameCaptured(out)
                         out.release()
@@ -155,6 +155,9 @@ class RtcCameraCapturer(
                     }
                     texHelper.setTextureSize(request.resolution.width, request.resolution.height)
                     texHelper.surfaceTexture.setDefaultBufferSize(request.resolution.width, request.resolution.height)
+                    request.setTransformationInfoListener(ContextCompat.getMainExecutor(context)) { info ->
+                        sensorRotationDegrees = info.rotationDegrees
+                    }
                     surface?.release()
                     val newSurface = Surface(texHelper.surfaceTexture)
                     surface = newSurface
