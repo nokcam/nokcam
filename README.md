@@ -15,7 +15,7 @@ Open-source security for the devices you already have.
 - `platform/desktop/` — desktop test harness and foundation for future server builds.
 - `ui/` — static web interface served inside the app and updated via signed RAM packages.
 - `data/` — community device profiles and RAM manifest.
-- `docs/` — [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md) and [third-party licenses](docs/DEPENDENCIES.md).
+- `docs/` — [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), [permissions & OEM quirks](docs/PERMISSIONS.md) and [third-party licenses](docs/DEPENDENCIES.md).
 
 ## Development
 
