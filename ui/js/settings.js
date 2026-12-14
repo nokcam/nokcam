@@ -329,6 +329,7 @@
   };
 
   window.NokcamUI = {
+    acceptConfirm: NK.acceptConfirm,
     openPairSheet: function () { state.pairTab = "host"; NK.openPairSheet(); },
     openJoinSheet: function () { state.pairTab = "join"; state.pairBusy = false; NK.openPairSheet(); },
     togglePairManual: function () { state.pairManual = !state.pairManual; NK.openPairSheet(); },
@@ -454,8 +455,13 @@
       setTimeout(NK.render, 150);
     },
     skipPin: function () {
-      if (!confirm(state.lang === "ru" ? "Без PIN снять охрану сможет любой человек рядом с устройством. Продолжить?" : "Without a PIN anyone near the device can disarm it. Continue?")) return;
-      NokcamUI.confirmArm();
+      var ru = state.lang === "ru";
+      NK.confirmAction({
+        title: ru ? "Охрана без PIN" : "Guard without PIN",
+        body: ru ? "Без PIN снять охрану сможет любой человек рядом с устройством." : "Without a PIN anyone near the device can disarm it.",
+        confirmLabel: ru ? "Продолжить" : "Continue",
+        onOk: function () { NokcamUI.confirmArm(); }
+      });
     },
     armNow: function () {
       var devices = (state.core && state.core.devices) || [];
@@ -904,9 +910,17 @@
       }
     },
     removeBackupTarget: function (id) {
-      if (!confirm(state.lang === "ru" ? "Отключить копирование сюда? Уже загруженные копии останутся на диске." : "Stop copying here? Existing copies stay on the drive.")) return;
-      if (bridge && bridge.removeBackupTarget) bridge.removeBackupTarget(id);
-      NK.render();
+      var ru = state.lang === "ru";
+      NK.confirmAction({
+        title: ru ? "Отключить копирование?" : "Stop copying?",
+        body: ru ? "Уже загруженные копии останутся на диске." : "Existing copies stay on the drive.",
+        confirmLabel: ru ? "Отключить" : "Disable",
+        danger: true,
+        onOk: function () {
+          if (bridge && bridge.removeBackupTarget) bridge.removeBackupTarget(id);
+          NK.render();
+        }
+      });
     },
     checkUpdates: function () {
       var res = bridge && bridge.checkUpdatesNow ? JSON.parse(bridge.checkUpdatesNow()) : { available: false };
@@ -920,15 +934,39 @@
     importSettings: function () { if (bridge && bridge.importSettings) bridge.importSettings(); },
     toggleRecordAudio: function () {
       var cur = !!(state.core && state.core.settings && state.core.settings.record_audio);
-      if (!cur && !confirm(state.lang === "ru" ? "Запись звука в ряде стран и штатов без предупреждения людей может быть незаконна. Включить микрофон для записи?" : "Recording audio without consent may be illegal in your region. Enable microphone recording?")) return;
-      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ record_audio: !cur }));
-      setTimeout(NK.render, 120);
+      var apply = function () {
+        if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ record_audio: !cur }));
+        setTimeout(NK.render, 120);
+      };
+      if (!cur) {
+        var ru = state.lang === "ru";
+        NK.confirmAction({
+          title: ru ? "Запись звука" : "Audio recording",
+          body: ru ? "Запись звука без предупреждения людей может быть незаконна в вашем регионе." : "Recording audio without consent may be illegal in your region.",
+          confirmLabel: ru ? "Включить" : "Enable",
+          onOk: apply
+        });
+        return;
+      }
+      apply();
     },
     toggleStealth: function () {
       var cur = !!(state.core && state.core.settings && state.core.settings.stealth_mode);
-      if (!cur && !confirm(state.lang === "ru" ? "Скрытая запись без предупреждения может быть незаконна. Постоянное уведомление Android в шторке всё равно останется, значок приложения не прячется. Включить?" : "Hidden recording may be illegal. The Android notification stays visible and the app icon is not hidden. Enable?")) return;
-      if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ stealth_mode: !cur }));
-      setTimeout(NK.render, 120);
+      var apply = function () {
+        if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ stealth_mode: !cur }));
+        setTimeout(NK.render, 120);
+      };
+      if (!cur) {
+        var ru = state.lang === "ru";
+        NK.confirmAction({
+          title: ru ? "Скрытая запись" : "Hidden recording",
+          body: ru ? "Скрытая запись без предупреждения может быть незаконна. Уведомление Android в шторке останется, значок приложения не прячется." : "Hidden recording may be illegal. The Android notification stays visible and the app icon is not hidden.",
+          confirmLabel: ru ? "Включить" : "Enable",
+          onOk: apply
+        });
+        return;
+      }
+      apply();
     },
     setNightTime: function (which, val) {
       var parts = val.split(":");
@@ -980,12 +1018,24 @@
       painting = false;
       var count = state.zoneDraft.split("1").length - 1;
       if (count === 144) { NK.toast(state.lang === "ru" ? "Нельзя закрыть все 144 клетки" : "Cannot mask all 144 cells"); return; }
-      if (count >= 123 && !confirm(state.lang === "ru" ? "Закрыто более 85% кадра. Сохранить?" : "Over 85% of the frame is masked. Save?")) return;
-      var words = [0, 0, 0];
-      for (var i = 0; i < 144; i++) if (state.zoneDraft.charAt(i) === "1") words[Math.floor(i / 64)] += Math.pow(2, i % 64);
-      var res = bridge && bridge.setMaskedCells ? JSON.parse(bridge.setMaskedCells(words.join(","))) : { ok: true };
-      if (!res.ok) { NK.toast(res.error || "Error"); return; }
-      state.subScreen = null; state.zoneDraft = null; NK.render(); NK.toast(t("save"));
+      var doSave = function () {
+        var words = [0, 0, 0];
+        for (var i = 0; i < 144; i++) if (state.zoneDraft.charAt(i) === "1") words[Math.floor(i / 64)] += Math.pow(2, i % 64);
+        var res = bridge && bridge.setMaskedCells ? JSON.parse(bridge.setMaskedCells(words.join(","))) : { ok: true };
+        if (!res.ok) { NK.toast(res.error || "Error"); return; }
+        state.subScreen = null; state.zoneDraft = null; NK.render(); NK.toast(t("save"));
+      };
+      if (count >= 123) {
+        var ru = state.lang === "ru";
+        NK.confirmAction({
+          title: ru ? "Закрыто более 85% кадра" : "Over 85% of frame masked",
+          body: ru ? "Камера почти ничего не будет видеть. Сохранить?" : "The camera will barely see anything. Save?",
+          confirmLabel: t("save"),
+          onOk: doSave
+        });
+        return;
+      }
+      doSave();
     },
     closeZones: function () { painting = false; state.subScreen = null; state.zoneDraft = null; NK.render(); },
     runHealth: function () {

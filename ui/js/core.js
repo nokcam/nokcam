@@ -147,6 +147,24 @@
     }
   }
 
+  var pendingConfirm = null;
+  /** Фирменное подтверждение в нижней шторке вместо системного confirm() (ES5, Android 7+). */
+  function confirmAction(opts) {
+    pendingConfirm = opts.onOk;
+    openSheet(
+      '<h2>' + esc(opts.title) + '</h2>' +
+      (opts.body ? '<p class="muted">' + esc(opts.body) + '</p>' : "") +
+      '<button class="btn ' + (opts.danger ? "danger" : "") + '" onclick="NokcamUI.acceptConfirm()">' + esc(opts.confirmLabel || t("save")) + '</button>' +
+      '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>'
+    );
+  }
+  function acceptConfirm() {
+    var fn = pendingConfirm;
+    pendingConfirm = null;
+    closeSheet();
+    if (typeof fn === "function") fn();
+  }
+
   function refreshCore() {
     if (!bridge || !bridge.getHomeState) return;
     try {
@@ -259,6 +277,7 @@
     bridge: bridge, saved: saved, state: state, STR: STR,
     t: t, persist: persist, esc: esc, ic: ic, go: go, toggleHtml: toggleHtml,
     applyTheme: applyTheme, toast: toast, openSheet: openSheet, closeSheet: closeSheet,
+    confirmAction: confirmAction, acceptConfirm: acceptConfirm,
     refreshCore: refreshCore, refreshStorage: refreshStorage, refreshWifi: refreshWifi,
     startPreview: startPreview, fmtTime: fmtTime, fmtElapsed: fmtElapsed,
     updateRecBadge: updateRecBadge, gridHtml: gridHtml,
