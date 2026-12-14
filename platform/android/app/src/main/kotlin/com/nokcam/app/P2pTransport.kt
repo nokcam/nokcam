@@ -56,11 +56,18 @@ object P2pTransport {
         NativeBridge.initP2pContext(ctx.applicationContext)
         synchronized(this) {
             if (hubAddrJson == clientHubJson && clientPort > 0) {
-                return JSONObject()
-                    .put("ok", true)
-                    .put("running", true)
-                    .put("mode", "client")
-                    .put("port", clientPort)
+                // Проверяем, что Rust-узел жив и слушает тот же порт: фоновое восстановление
+                // или смена адреса «мозга» могли пересоздать клиентский туннель.
+                val alive = clientStatus()
+                if (alive.optBoolean("running") && alive.optString("mode") == "client" &&
+                    alive.optInt("local_port", 0) == clientPort
+                ) {
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("running", true)
+                        .put("mode", "client")
+                        .put("port", clientPort)
+                }
             }
             val res = try {
                 JSONObject(NativeBridge.startP2pClient(hubAddrJson))
