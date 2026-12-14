@@ -25,7 +25,7 @@
     var lang = state.lang;
     if (!bridge || !bridge.getDeviceCapabilities) return "";
     try {
-      var caps = JSON.parse(bridge.getDeviceCapabilities());
+      var caps = JSON.parse(bridge.getDeviceCapabilities(state.lang));
       var rows = caps.items.map(function (it) {
         var icon = it.status === "ok" ? '<span class="ok-text">' + ic("check", true) + '</span>'
           : it.status === "warn" ? '<span class="warn-text">' + ic("alert", true) + '</span>'
@@ -403,7 +403,7 @@
     },
     savePlace: function () {
       var el = document.getElementById("placeName");
-      state.place = el && el.value.trim() ? el.value.trim() : "Камера 1";
+      state.place = el && el.value.trim() ? el.value.trim() : (state.lang === "en" ? "Camera 1" : "Камера 1");
       NK.persist();
       if (bridge && bridge.updateSettings) bridge.updateSettings(JSON.stringify({ place_name: state.place, place_outside: state.placeKind === "outside" }));
       NK.go("test");

@@ -120,7 +120,7 @@
     var lang = state.lang;
     var guard = core.guard || "off";
     var alerts = core.active_alerts || [];
-    var place = core.place_name || state.place || "Камера 1";
+    var place = core.place_name || state.place || (lang === "en" ? "Camera 1" : "Камера 1");
     var last = core.last_event;
 
     var hero = "";
