@@ -1006,9 +1006,11 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pAddr(
     to_jstring(env, String::new())
 }
 
-fn peer_tunnels_cell() -> &'static Mutex<std::collections::HashMap<String, crate::p2p::P2pNode>> {
-    static TUNNELS: OnceLock<Mutex<std::collections::HashMap<String, crate::p2p::P2pNode>>> =
-        OnceLock::new();
+fn peer_tunnels_cell()
+-> &'static Mutex<std::collections::HashMap<String, (String, crate::p2p::P2pNode)>> {
+    static TUNNELS: OnceLock<
+        Mutex<std::collections::HashMap<String, (String, crate::p2p::P2pNode)>>,
+    > = OnceLock::new();
     TUNNELS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -1034,11 +1036,18 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startPeerTunnel(
     let id: String = id.into();
     let addr: String = addr.into();
     if let Ok(mut tunnels) = peer_tunnels_cell().lock() {
-        if let Some(existing) = tunnels.get(&id) {
-            return to_jstring(
-                env,
-                serde_json::json!({"ok": true, "port": existing.local_port()}).to_string(),
-            );
+        if let Some((cached_addr, existing)) = tunnels.get(&id) {
+            let healthy = existing.status().last_error.is_none();
+            if healthy && cached_addr == &addr {
+                return to_jstring(
+                    env,
+                    serde_json::json!({"ok": true, "port": existing.local_port()}).to_string(),
+                );
+            }
+            // Камера перезапустилась, сменила ключ или соединение оборвалось — пересоздаём туннель.
+            if let Some((_, stale)) = tunnels.remove(&id) {
+                stale.shutdown();
+            }
         }
         // На хабе могут быть десятки камер — каждая получает свой QUIC-туннель.
         let key_res = crate::p2p::P2pNode::load_key(&root);
@@ -1048,7 +1057,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startPeerTunnel(
         match started {
             Ok(node) => {
                 let port = node.local_port();
-                tunnels.insert(id, node);
+                tunnels.insert(id, (addr, node));
                 to_jstring(
                     env,
                     serde_json::json!({"ok": true, "port": port}).to_string(),
@@ -1076,7 +1085,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopPeerTunnel(
     if let Ok(id) = env.get_string(&device_id) {
         let id: String = id.into();
         if let Ok(mut tunnels) = peer_tunnels_cell().lock() {
-            if let Some(node) = tunnels.remove(&id) {
+            if let Some((_, node)) = tunnels.remove(&id) {
                 node.shutdown();
             }
         }
@@ -1122,7 +1131,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopP2p(_env: JNIEnv, _c
         target.clear();
     }
     if let Ok(mut tunnels) = peer_tunnels_cell().lock() {
-        for (_, node) in tunnels.drain() {
+        for (_, (_, node)) in tunnels.drain() {
             node.shutdown();
         }
     }

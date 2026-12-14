@@ -181,6 +181,7 @@ class VideoRecorder(
 
     @Volatile private var segmentStartPending = false
     @Volatile private var segmentRetries = 0
+    @Volatile private var consecutiveSegmentErrors = 0
 
     private fun startSegment(capture: VideoCapture<Recorder>) {
         val alertId = activeAlertId ?: run {
@@ -213,6 +214,7 @@ class VideoRecorder(
                     Log.i("nokcam", "Начата запись сегмента ${file.name} (событие $alertId)")
                     segmentStartPending = false
                     segmentRetries = 0
+                    consecutiveSegmentErrors = 0
                     recordingStartedAtMs = System.currentTimeMillis()
                     mainHandler.removeCallbacks(rotateSegment)
                     val limitSecs = if (emergencyMode) SEGMENT_DURATION_SECS else eventDurationSecs
@@ -223,13 +225,22 @@ class VideoRecorder(
                     recording = null
                     recordingStartedAtMs = 0L
                     if (event.hasError()) {
-                        Log.e("nokcam", "Сегмент завершился с ошибкой ${event.error}: ${file.name}")
+                        consecutiveSegmentErrors++
+                        Log.e("nokcam", "Сегмент завершился с ошибкой ${event.error} (#$consecutiveSegmentErrors): ${file.name}")
                         file.delete()
                     } else {
                         finalizeEventSegment(alertId, file)
                     }
-                    if (emergencyMode && activeAlertId == alertId) {
-                        startSegment(capture)
+                    if (consecutiveSegmentErrors >= 5) {
+                        // Защита от перегрева и троттлинга: не крутим упавший кодировщик вхолостую.
+                        Log.e("nokcam", "CAM-02: Кодировщик нестабилен ($consecutiveSegmentErrors ошибок) — пауза записи на 5 минут")
+                        consecutiveSegmentErrors = 0
+                        emergencyMode = false
+                        activeAlertId = null
+                        if (ringWanted) mainHandler.postDelayed({ maybeStartRing() }, 60_000L)
+                    } else if (emergencyMode && activeAlertId == alertId) {
+                        val backoffMs = (1L shl (consecutiveSegmentErrors - 1).coerceAtMost(4)) * 2_000L
+                        mainHandler.postDelayed({ startSegment(capture) }, backoffMs)
                     } else if (activeAlertId == alertId) {
                         activeAlertId = null
                         if (ringWanted) maybeStartRing()

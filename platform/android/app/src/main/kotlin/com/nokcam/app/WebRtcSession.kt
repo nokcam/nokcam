@@ -60,7 +60,13 @@ object WebRtcSession {
 
     private val iceServers = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+        PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
     )
+
+    /** Прогрев нативной фабрики WebRTC в фоне при старте приложения, чтобы не тормозить первый сеанс. */
+    fun warmUp(ctx: Context) {
+        Thread({ ensureFactory(ctx.applicationContext) }, "nokcam-webrtc-warmup").start()
+    }
 
     private class SdpObserver(private val onDone: (SessionDescription?) -> Unit) : org.webrtc.SdpObserver {
         override fun onCreateSuccess(sdp: SessionDescription?) = Unit
@@ -97,6 +103,7 @@ object WebRtcSession {
                 return JSONObject().put("ok", false).put("error", "Пустой SDP offer").toString()
             }
             val f = ensureFactory(ctx)
+            Log.i(TAG, "WebRTC handleOffer: factory за ${System.currentTimeMillis() - startedAt} мс")
             val gate = CountDownLatch(1)
             val pc = f.createPeerConnection(iceServers, IceGate(gate))
                 ?: return JSONObject().put("ok", false).put("error", "Не удалось создать PeerConnection").toString()
@@ -114,6 +121,7 @@ object WebRtcSession {
                 override fun onSetFailure(error: String?) { offerLatch.countDown() }
             }, SessionDescription(SessionDescription.Type.OFFER, offerSdp))
             offerLatch.await(3, TimeUnit.SECONDS)
+            Log.i(TAG, "WebRTC handleOffer: remote set за ${System.currentTimeMillis() - startedAt} мс")
 
             val answerLatch = CountDownLatch(1)
             var answerSdp = ""

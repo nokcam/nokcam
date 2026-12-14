@@ -15,6 +15,7 @@ object P2pTransport {
 
     @Volatile private var clientHubJson: String? = null
     @Volatile private var clientPort: Int = 0
+    @Volatile private var appContext: Context? = null
 
     fun status(): JSONObject = try {
         JSONObject(NativeBridge.getP2pStatus())
@@ -24,6 +25,7 @@ object P2pTransport {
     }
 
     fun ensureHub(ctx: Context): JSONObject {
+        appContext = ctx.applicationContext
         NativeBridge.initP2pContext(ctx.applicationContext)
         val current = status()
         if (current.optBoolean("running") && current.optString("mode") == "hub") {
@@ -42,6 +44,7 @@ object P2pTransport {
     }
 
     fun ensureClient(ctx: Context, hubAddrJson: String): JSONObject {
+        appContext = ctx.applicationContext
         NativeBridge.initP2pContext(ctx.applicationContext)
         synchronized(this) {
             if (hubAddrJson == clientHubJson && clientPort > 0) {
@@ -80,6 +83,7 @@ object P2pTransport {
 
     /** Открыть отдельный P2P-туннель с головного устройства к конкретной камере. */
     fun ensurePeerTunnel(deviceId: String, peerAddrJson: String): Int {
+        appContext?.let { NativeBridge.initP2pContext(it) }
         val res = try {
             JSONObject(NativeBridge.startPeerTunnel(deviceId, peerAddrJson))
         } catch (e: Exception) {
