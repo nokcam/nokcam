@@ -261,8 +261,11 @@
           badge.textContent = "WebRTC: подключение…";
           setStatus("WebRTC: сбор кандидатов…");
 
-          // В локальной сети STUN не нужен: обмениваемся прямыми host-кандидатами.
-          pc = new RTCPeerConnection({ iceServers: [] });
+          // Для туннельной карточки (4G) используем локальный TURN на ПК, проброшенный через iroh.
+          var rtcConfig = hostEl.value.trim() === "127.0.0.1"
+            ? { iceServers: [{ urls: ["turn:192.168.31.104:3478"], username: "lab", credential: "labpass" }] }
+            : { iceServers: [] };
+          pc = new RTCPeerConnection(rtcConfig);
           card._pc = pc;
           var localPc = pc;
           var lines = [];
