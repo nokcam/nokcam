@@ -381,6 +381,19 @@ object GuardEngine {
         check(started) { "GuardEngine не инициализирован" }
     }
 
+    @Volatile private var lastCoverRefreshMs = 0L
+
+    private fun requestStandbyCovers(ctx: Context) {
+        val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
+        val secret = LanHubServer.sharedSecret
+        for (i in 0 until devices.length()) {
+            val d = devices.optJSONObject(i) ?: continue
+            if (d.optString("role") == "Console" || !d.optBoolean("online", false)) continue
+            runCatching { LanCameraClient.callCamera(d, "/remote/cover", org.json.JSONObject(), secret) }
+                .onFailure { Log.w("nokcam", "Не удалось запросить обложку камеры ${d.optString("id")}: ${it.message}") }
+        }
+    }
+
     private fun tickCoreAndTelegram() {
         val ctx = appContext ?: return
         // Досчёт отсчёта 60 с в ядре по абсолютному времени + синхронизация настроек в прослойку.
@@ -478,6 +491,11 @@ object GuardEngine {
             // Проверка живости «мозга» раз в 10 с для цепного переключения.
             if (LanCameraClient.isPaired(ctx) && System.currentTimeMillis() % 10_000L < 2_100L) {
                 ioExecutor.execute { LanCameraClient.pingHub(ctx) }
+            }
+            // Дежурный снимок-обложка плитки раз в 5 минут, пока охрана активна (без записи в ленту событий).
+            if (guardMode == "armed" && System.currentTimeMillis() - lastCoverRefreshMs > 5 * 60_000L) {
+                lastCoverRefreshMs = System.currentTimeMillis()
+                ioExecutor.execute { requestStandbyCovers(ctx) }
             }
             // Досылка копий записей на NAS / WebDAV / SMB / S3 раз в 15 с (ТЗ, 5.6).
             if (System.currentTimeMillis() % 15_000L < 2_100L) {
