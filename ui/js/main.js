@@ -63,13 +63,13 @@
         }
         var ago = fmtAgo(dev.last_seen_ms, lang);
         var cover = thumb
-          ? '<div class="cam-cover"><img src="' + thumb + '" alt=""><span class="cam-cover-time">' + esc(ago) + '</span></div>'
+          ? '<div class="cam-cover"><span class="cam-cover-dot ' + connCls + '"><i></i></span><img src="' + thumb + '" alt=""><span class="cam-cover-time">' + esc(ago) + '</span></div>'
           : '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Ждём снимок" : "Waiting for snapshot") + "</span></div>";
         zoneTiles.push('<div class="cam-tile' + (expanded ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'' + esc(dev.id) + '\')">' +
           cover +
           '<div class="cam-tile-meta"><b>' + esc(dev.name) + '</b>' +
-          '<span class="standby-conn ' + connCls + '"><i></i>' + dot + ' ' + (dev.online ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) +
-          (ago ? ' · ' + esc(ago) : "") + "</span></div>" + camActions + "</div>");
+          '<span class="standby-conn ' + connCls + '"><i></i>' + (dev.online ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) +
+          (!thumb && ago ? ' · ' + esc(ago) : "") + "</span></div>" + camActions + "</div>");
       }
       if (zoneTiles.length) {
         if (multiZone) html += '<div class="zone-label">' + esc(zoneName) + '</div>';
