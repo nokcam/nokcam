@@ -333,6 +333,10 @@ object GuardEngine {
         cameraController?.setTorch(enabled, durationMs)
     }
 
+    fun getZoomState(): String = cameraController?.zoomInfo() ?: "{\"ok\":false}"
+
+    fun setZoom(ratio: Float): String = cameraController?.setZoom(ratio) ?: "{\"ok\":false}"
+
     fun switchCamera(cameraId: String?) {
         mainHandler.post {
             cameraController?.selectedCameraId = cameraId

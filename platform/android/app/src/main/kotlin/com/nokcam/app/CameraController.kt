@@ -115,6 +115,34 @@ class CameraController(
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
 
+    /** Состояние цифрового зума: ограничиваем 4×, чтобы картинка не превращалась в пиксельную кашу. */
+    fun zoomInfo(): String {
+        val zs = activeCamera?.cameraInfo?.zoomState?.value
+            ?: return "{\"ok\":false}"
+        val min = zs.minZoomRatio.coerceAtLeast(1f)
+        val max = zs.maxZoomRatio.coerceAtMost(4f).coerceAtLeast(min)
+        return org.json.JSONObject()
+            .put("ok", true)
+            .put("ratio", zs.zoomRatio.toDouble().coerceIn(min.toDouble(), max.toDouble()))
+            .put("min", min.toDouble())
+            .put("max", max.toDouble())
+            .toString()
+    }
+
+    fun setZoom(ratio: Float): String {
+        val info = try { org.json.JSONObject(zoomInfo()) } catch (e: Exception) { null }
+        if (info == null || !info.optBoolean("ok")) return "{\"ok\":false}"
+        val target = ratio.coerceIn(info.optDouble("min", 1.0).toFloat(), info.optDouble("max", 4.0).toFloat())
+        mainHandler.post {
+            try {
+                activeCamera?.cameraControl?.setZoomRatio(target)
+            } catch (e: Exception) {
+                Log.w("nokcam", "Не удалось установить зум $target", e)
+            }
+        }
+        return info.put("ratio", target.toDouble()).toString()
+    }
+
     fun start() {
         if (!hasPermission()) return
         // Повторный вызов из перерисовки WebView не должен пересоздавать конвейер камеры.

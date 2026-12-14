@@ -219,7 +219,7 @@
 
     top.style.display = inWizard ? "flex" : "none";
     tabs.style.display = inWizard ? "none" : "flex";
-    app.style.paddingTop = "4px";
+    app.style.paddingTop = "";
     for (var b in NK.STR.ru) {
       var nodes = document.querySelectorAll('[data-i18n="' + b + '"]');
       for (var i = 0; i < nodes.length; i++) nodes[i].textContent = t(b);
@@ -343,6 +343,21 @@
       )));
     },
     toggleCamTile: function (id) { state.expandedCam = state.expandedCam === id ? null : id; NK.render(); },
+    zoomStep: function (dir) {
+      if (!bridge || !bridge.setZoom) return;
+      var cur = state.zoomRatio || 1.0;
+      var next = Math.round((cur + (dir > 0 ? 0.5 : -0.5)) * 10) / 10;
+      try {
+        var res = JSON.parse(bridge.setZoom(next));
+        if (res && res.ok) {
+          state.zoomRatio = res.ratio;
+          var lbl = document.getElementById("zoomVal");
+          if (lbl) lbl.textContent = Number(res.ratio).toFixed(1) + "×";
+        } else if (state.zoomRatio !== 1.0 && bridge.getZoomState) {
+          state.zoomRatio = 1.0;
+        }
+      } catch (e) { console.warn("zoomStep failed", e); }
+    },
     unlockScreen: function () {
       if (!state.pinSet) {
         state.controlUnlockedUntil = Date.now() + 120000;

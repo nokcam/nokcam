@@ -75,7 +75,8 @@
     wifiText: "",
     onboarded: !!saved.onboarded,
     pinSet: !!saved.pinSet,
-    controlUnlockedUntil: 0
+    controlUnlockedUntil: 0,
+    zoomRatio: 1.0
   };
 
   if (bridge && bridge.getHomeState) {
@@ -199,8 +200,51 @@
     var frame = showHits
       ? '<img id="camFrame"' + src + ' alt=""><div class="preview-placeholder" id="previewPh"' + phStyle + '>' + (state.lang === "ru" ? "Камера подключается…" : "Connecting to camera…") + '</div>'
       : '<iframe id="homePreviewFrame" class="preview-mjpeg" src="http://127.0.0.1:47833/preview" title="preview"></iframe>';
-    return '<div class="preview-wrap"><div class="rec-badge" id="recBadge" style="display:none">● REC <span id="recTime">00:00</span></div>' + frame + '<button class="preview-flip-btn" onclick="NokcamUI.toggleCamera()" title="' + (state.lang === "ru" ? "Сменить камеру" : "Switch camera") + '">' + ic("switch-camera", true) + '</button><div class="grid" id="motionGrid" data-hits="' + (showHits ? "1" : "0") + '">' + cells + "</div></div>";
+    return '<div class="preview-wrap"' + (showHits ? "" : ' id="localPreviewWrap"') + '><div class="rec-badge" id="recBadge" style="display:none">● REC <span id="recTime">00:00</span></div>' + frame + '<button class="preview-flip-btn" onclick="NokcamUI.toggleCamera()" title="' + (state.lang === "ru" ? "Сменить камеру" : "Switch camera") + '">' + ic("switch-camera", true) + '</button>' + (showHits ? "" : zoomHtml()) + '<div class="grid" id="motionGrid" data-hits="' + (showHits ? "1" : "0") + '">' + cells + "</div></div>";
   }
+
+  function zoomHtml() {
+    var z = state.zoomRatio || 1.0;
+    return '<div class="zoom-bar" onclick="event.stopPropagation()">' +
+      '<button type="button" onclick="NokcamUI.zoomStep(-1)" aria-label="−">−</button>' +
+      '<span id="zoomVal">' + z.toFixed(1) + '×</span>' +
+      '<button type="button" onclick="NokcamUI.zoomStep(1)" aria-label="+">+</button></div>';
+  }
+
+  // Щипок двумя пальцами по превью — плавный цифровой зум без лишних кнопок.
+  var pinchStartDist = 0, pinchStartZoom = 1.0;
+  document.addEventListener("touchstart", function (ev) {
+    if (!ev.target || !ev.target.closest) return;
+    if (!ev.target.closest("#localPreviewWrap")) return;
+    if (ev.touches && ev.touches.length === 2 && bridge && bridge.getZoomState) {
+      try {
+        var info = JSON.parse(bridge.getZoomState());
+        if (info && info.ok) pinchStartZoom = info.ratio || 1.0;
+      } catch (e) {}
+      var dx = ev.touches[0].clientX - ev.touches[1].clientX;
+      var dy = ev.touches[0].clientY - ev.touches[1].clientY;
+      pinchStartDist = Math.sqrt(dx * dx + dy * dy);
+    }
+  }, false);
+  document.addEventListener("touchmove", function (ev) {
+    if (!pinchStartDist || !ev.touches || ev.touches.length !== 2) return;
+    if (!ev.target || !ev.target.closest || !ev.target.closest("#localPreviewWrap")) return;
+    var dx = ev.touches[0].clientX - ev.touches[1].clientX;
+    var dy = ev.touches[0].clientY - ev.touches[1].clientY;
+    var dist = Math.sqrt(dx * dx + dy * dy);
+    var next = Math.round(pinchStartZoom * (dist / pinchStartDist) * 10) / 10;
+    if (bridge && bridge.setZoom) {
+      try {
+        var res = JSON.parse(bridge.setZoom(next));
+        if (res && res.ok) {
+          state.zoomRatio = res.ratio;
+          var lbl = document.getElementById("zoomVal");
+          if (lbl) lbl.textContent = Number(res.ratio).toFixed(1) + "×";
+        }
+      } catch (e) {}
+    }
+  }, false);
+  document.addEventListener("touchend", function () { pinchStartDist = 0; }, false);
 
   window.NK = {
     bridge: bridge, saved: saved, state: state, STR: STR,
