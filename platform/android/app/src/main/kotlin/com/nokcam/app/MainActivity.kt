@@ -864,21 +864,36 @@ class MainActivity : FragmentActivity() {
             val secret = LanHubServer.sharedSecret
             val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             WebRtcSession.setIceServersJson(prefs.getString("ice_servers_json", null))
+            val panel = android.widget.LinearLayout(this@MainActivity).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                setPadding(12, 8, 12, 8)
+                setBackgroundColor(0x99000000.toInt())
+            }
+            val soundBtn = android.widget.TextView(this@MainActivity).apply {
+                text = "🔊"
+                textSize = 20f
+                setTextColor(android.graphics.Color.WHITE)
+                gravity = android.view.Gravity.CENTER
+                setPadding(28, 8, 28, 8)
+                setOnClickListener {
+                    audioMuted = !audioMuted
+                    WebRtcSession.setViewerAudioEnabled(!audioMuted)
+                    text = if (audioMuted) "🔇" else "🔊"
+                }
+            }
             val closeBtn = android.widget.TextView(this@MainActivity).apply {
                 text = "✕"
-                textSize = 22f
+                textSize = 20f
                 setTextColor(android.graphics.Color.WHITE)
-                setBackgroundColor(0x99000000.toInt())
                 gravity = android.view.Gravity.CENTER
-                setPadding(36, 12, 36, 12)
+                setPadding(28, 8, 28, 8)
+                setOnClickListener { stopWebRtcLive() }
             }
+            panel.addView(soundBtn)
+            panel.addView(closeBtn)
             val lp = FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END).apply {
                 topMargin = 48
                 marginEnd = 24
-            }
-            closeBtn.setOnClickListener {
-                WebRtcSession.stopViewer()
-                (it.parent as? FrameLayout)?.removeView(it)
             }
             WebRtcSession.startViewer(
                 applicationContext,
@@ -889,20 +904,25 @@ class MainActivity : FragmentActivity() {
                     ans
                 },
                 onError = {
-                    WebRtcSession.stopViewer()
-                    runOnUiThread {
-                        container.removeView(closeBtn)
-                        webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
-                    }
+                    stopWebRtcLive()
+                    webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
                 },
             )
-            runOnUiThread { container.addView(closeBtn, lp) }
+            liveOverlay = panel
+            runOnUiThread { container.addView(panel, lp) }
             return "{\"ok\":true}"
         }
+
+        @Volatile private var liveOverlay: android.view.View? = null
+        @Volatile private var audioMuted = false
 
         @JavascriptInterface
         fun stopWebRtcLive() {
             WebRtcSession.stopViewer()
+            runOnUiThread {
+                (liveOverlay?.parent as? android.view.ViewGroup)?.removeView(liveOverlay)
+                liveOverlay = null
+            }
         }
 
         @JavascriptInterface
