@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,6 +106,16 @@ class BackupTargetTest {
         val targetId = JSONObject(NativeBridge.listBackupTargets())
             .optJSONArray("targets")?.optJSONObject(0)?.optString("id").orEmpty()
         assertEquals(24, NativeBridge.getBackupRecoveryPhrase(targetId).orEmpty().split(" ").size)
+        val phrase = NativeBridge.getBackupRecoveryPhrase(targetId).orEmpty()
+        val wrongPhrase = "abandon ".repeat(23) + "abandon"
+        assertFalse(
+            "Неверная фраза не должна подходить к хранилищу",
+            JSONObject(NativeBridge.restoreBackupKey(targetId, wrongPhrase)).optBoolean("ok"),
+        )
+        assertTrue(
+            "Восстановление ключа по 24 словам должно пройти",
+            JSONObject(NativeBridge.restoreBackupKey(targetId, phrase)).optBoolean("ok"),
+        )
 
         NativeBridge.armNow()
         val clip = java.io.File(root, "videos/клип_эмулятор.mp4")
