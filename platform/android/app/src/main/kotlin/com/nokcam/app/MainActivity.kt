@@ -970,6 +970,13 @@ class MainActivity : FragmentActivity() {
             LinkQualityMonitor.statusJson(this@MainActivity, deviceId, online).toString()
 
         @JavascriptInterface
+        fun setCameraTrap(enabled: Boolean) {
+            getSharedPreferences("nokcam", Context.MODE_PRIVATE)
+                .edit().putBoolean("camera_trap_enabled", enabled).apply()
+            CameraTrapScheduler.sync(this@MainActivity)
+        }
+
+        @JavascriptInterface
         fun hubCameraRequest(action: String, deviceId: String, armed: Boolean, delaySecs: Int): String {
             return try {
                 val body = org.json.JSONObject()

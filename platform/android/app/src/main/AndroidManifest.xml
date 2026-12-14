@@ -72,6 +72,9 @@
             android:name=".GuardWatchdogReceiver"
             android:exported="false" />
         <receiver
+            android:name=".CameraTrapReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".SmsCommandReceiver"
             android:permission="android.permission.BROADCAST_SMS"
             android:exported="true">
