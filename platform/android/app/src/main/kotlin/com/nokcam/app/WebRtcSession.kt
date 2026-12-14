@@ -38,8 +38,12 @@ object WebRtcSession {
 
     @Volatile private var outPeer: PeerConnection? = null
     @Volatile private var outSource: VideoSource? = null
+    @Volatile private var outAudioSource: org.webrtc.AudioSource? = null
     @Volatile private var viewerPeer: PeerConnection? = null
     @Volatile private var viewerRenderer: SurfaceViewRenderer? = null
+    @Volatile private var viewerAudioTrack: org.webrtc.AudioTrack? = null
+    @Volatile var viewerFramesReceived: Int = 0
+        private set
     @Volatile var lastError: String = ""
         private set
 
@@ -163,6 +167,7 @@ object WebRtcSession {
     @Volatile var lastLocalCandidateType: String = ""
         private set
     fun isViewerConnected(): Boolean = viewerIceConnected
+    fun hasViewerAudioTrack(): Boolean = viewerAudioTrack != null
 
     private fun logSelectedCandidate(pc: PeerConnection) {
         pc.getStats { report ->
@@ -194,6 +199,22 @@ object WebRtcSession {
             val source = f.createVideoSource(false)
             val track = f.createVideoTrack("nokcam-h264", source)
             pc.addTransceiver(track, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY))
+            // Односторонний звук: с микрофона камеры в динамик зрителя (если выдано разрешение RECORD_AUDIO).
+            val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx, android.Manifest.permission.RECORD_AUDIO,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (micGranted) {
+                try {
+                    val audioSource = f.createAudioSource(MediaConstraints())
+                    val audioTrack = f.createAudioTrack("nokcam-audio", audioSource)
+                    pc.addTransceiver(audioTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY))
+                    outAudioSource = audioSource
+                } catch (e: Exception) {
+                    Log.w(TAG, "Не удалось добавить звук в WebRTC: ${e.message}", e)
+                }
+            } else {
+                Log.w(TAG, "WebRTC без звука: нет разрешения RECORD_AUDIO")
+            }
             outPeer = pc
             outSource = source
             peerForStats = pc
@@ -310,12 +331,15 @@ object WebRtcSession {
     fun stopOutgoing() {
         val pc = outPeer
         val src = outSource
+        val audioSrc = outAudioSource
         outPeer = null
         outSource = null
+        outAudioSource = null
         pushedFrames = 0L
         webrtcExecutor.execute {
             try { pc?.close() } catch (_: Exception) {}
             try { src?.dispose() } catch (_: Exception) {}
+            try { audioSrc?.dispose() } catch (_: Exception) {}
         }
     }
 
@@ -334,14 +358,39 @@ object WebRtcSession {
                 viewerRenderer = renderer
 
                 val gate = CountDownLatch(1)
+                val attachedTracks = mutableSetOf<String>()
+                val attachTrack: (org.webrtc.MediaStreamTrack?) -> Unit = { track ->
+                    if (track != null && attachedTracks.add(track.id())) {
+                        Log.i(TAG, "WebRTC трек у зрителя: kind=${track.kind()}")
+                        if (track is VideoTrack) {
+                            val countingSink = object : org.webrtc.VideoSink {
+                                override fun onFrame(frame: VideoFrame?) {
+                                    viewerFramesReceived++
+                                    renderer.onFrame(frame)
+                                }
+                            }
+                            main.post { track.addSink(countingSink) }
+                        } else if (track is org.webrtc.AudioTrack) {
+                            viewerAudioTrack = track
+                            track.setEnabled(true)
+                        }
+                    }
+                }
                 val pc = f.createPeerConnection(buildRtcConfig(), object : IceGate(gate) {
                     override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
-                        val track = receiver?.track() as? VideoTrack
-                        main.post { track?.addSink(renderer) }
+                        attachTrack(receiver?.track())
+                    }
+                    override fun onAddStream(stream: MediaStream?) {
+                        stream?.videoTracks?.forEach { attachTrack(it) }
+                        stream?.audioTracks?.forEach { attachTrack(it) }
                     }
                 }) ?: throw IllegalStateException("PeerConnection недоступен")
                 pc.addTransceiver(
                     org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+                    RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
+                )
+                pc.addTransceiver(
+                    org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
                     RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
                 )
                 viewerPeer = pc
@@ -353,7 +402,7 @@ object WebRtcSession {
                         var offerSdp = ""
                         val constraints = MediaConstraints().apply {
                             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
-                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
+                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
                         }
                         pc.createOffer(object : org.webrtc.SdpObserver {
                             override fun onCreateSuccess(sdp: SessionDescription?) {
@@ -372,6 +421,8 @@ object WebRtcSession {
                         val answer = exchange(JSONObject().put("type", "offer").put("sdp", localOffer).toString())
                         if (!answer.optBoolean("ok")) throw IllegalStateException(answer.optString("error"))
                         pc.setRemoteDescription(SdpObserver { }, SessionDescription(SessionDescription.Type.ANSWER, answer.optString("sdp")))
+                        // В части сборок WebRTC колбэк onAddTrack не вызывается — забираем треки напрямую из ресиверов.
+                        pc.receivers?.forEach { attachTrack(it.track()) }
                     } catch (e: Exception) {
                         lastError = e.message ?: "viewer error"
                         Log.w(TAG, "WebRTC просмотр не удался, откат на MJPEG: $lastError")
@@ -389,9 +440,16 @@ object WebRtcSession {
         }
     }
 
+    /** Включить или выключить воспроизведение звука камеры на устройстве зрителя. */
+    fun setViewerAudioEnabled(enabled: Boolean) {
+        viewerAudioTrack?.setEnabled(enabled)
+    }
+
     fun stopViewer() {
         viewerIceConnected = false
         lastLocalCandidateType = ""
+        viewerAudioTrack = null
+        viewerFramesReceived = 0
         val pc = viewerPeer
         val renderer = viewerRenderer
         viewerPeer = null
