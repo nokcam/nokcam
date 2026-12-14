@@ -330,7 +330,7 @@ object LanHubServer {
                         if (device == null) {
                             respond(s.getOutputStream(), 404, JSONObject().put("ok", false).put("error", "Камера не найдена"))
                         } else {
-                            val res = LanCameraClient.callCamera(device, "/remote/live", JSONObject(), sharedSecret)
+                            val res = LanCameraClient.callCamera(ctx, device, "/remote/live", JSONObject(), sharedSecret)
                             if (res.optBoolean("ok")) {
                                 res.put("proxy_url", "http://127.0.0.1:$PORT/hub/proxy/$id/${res.optString("token")}")
                             }
@@ -341,7 +341,7 @@ object LanHubServer {
                         val id = JSONObject(body).optString("device_id")
                         val device = findDevice(id)
                         val res = if (device != null) {
-                            LanCameraClient.callCamera(device, "/remote/snapshot", JSONObject(), sharedSecret)
+                            LanCameraClient.callCamera(ctx, device, "/remote/snapshot", JSONObject(), sharedSecret)
                         } else JSONObject().put("ok", false).put("error", "Камера не найдена")
                         respond(s.getOutputStream(), 200, res)
                     }
@@ -350,7 +350,7 @@ object LanHubServer {
                         val device = findDevice(json.optString("device_id"))
                         val res = if (device != null) {
                             LanCameraClient.callCamera(
-                                device,
+                                ctx, device,
                                 "/remote/voice",
                                 JSONObject().put("audio_b64", json.optString("audio_b64", "")),
                                 sharedSecret,
@@ -365,7 +365,7 @@ object LanHubServer {
                         var okCount = 0
                         for (i in 0 until devices.length()) {
                             val d = devices.getJSONObject(i)
-                            val r = LanCameraClient.callCamera(d, "/remote/guard", JSONObject().put("armed", armed), sharedSecret)
+                            val r = LanCameraClient.callCamera(ctx, d, "/remote/guard", JSONObject().put("armed", armed), sharedSecret)
                             if (r.optBoolean("ok")) okCount++
                         }
                         if (armed) {
@@ -558,7 +558,7 @@ object LanHubServer {
             if (d.optString("role") != "Console" || !d.optBoolean("online", true)) continue
             Thread {
                 runCatching {
-                    val res = LanCameraClient.callCamera(d, "/remote/event", eventJson, token)
+                    val res = LanCameraClient.callCamera(ctx, d, "/remote/event", eventJson, token)
                     if (!res.optBoolean("ok")) Log.w("nokcam", "Пульт ${d.optString("id")} не принял событие: ${res.optString("error")}")
                 }.onFailure { Log.w("nokcam", "Ошибка отправки события на пульт: ${it.message}") }
             }.start()
@@ -579,7 +579,7 @@ object LanHubServer {
         val path = "/live/$token/stream"
         val urls = mutableListOf<String>()
         val ip = device.optString("address", "")
-        if (ip.isNotBlank()) urls.add("http://$ip:$PORT$path")
+        if (ip.isNotBlank() && ip != "127.0.0.1" && ip != "localhost") urls.add("http://$ip:$PORT$path")
         val p2p = device.optString("p2p_addr", "")
         if (p2p.isNotBlank()) {
             val port = P2pTransport.ensurePeerTunnel(device.optString("id"), p2p)

@@ -968,7 +968,7 @@ class MainActivity : FragmentActivity() {
                 applicationContext,
                 container,
                 exchange = { offer ->
-                    val ans = LanCameraClient.callCamera(device, "/remote/webrtc", org.json.JSONObject(offer), secret)
+                    val ans = LanCameraClient.callCamera(applicationContext, device, "/remote/webrtc", org.json.JSONObject(offer), secret)
                     Log.i("nokcam", "WebRTC SDP exchange ok=${ans.optBoolean("ok")} err=${ans.optString("error")}")
                     ans
                 },

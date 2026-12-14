@@ -445,7 +445,7 @@ object GuardEngine {
         for (i in 0 until devices.length()) {
             val d = devices.optJSONObject(i) ?: continue
             if (d.optString("role") == "Console" || !d.optBoolean("online", false)) continue
-            runCatching { LanCameraClient.callCamera(d, "/remote/cover", org.json.JSONObject(), secret) }
+            runCatching { LanCameraClient.callCamera(ctx, d, "/remote/cover", org.json.JSONObject(), secret) }
                 .onFailure { Log.w("nokcam", "Не удалось запросить обложку камеры ${d.optString("id")}: ${it.message}") }
         }
     }
@@ -825,7 +825,7 @@ object GuardEngine {
     }
 
     /** Активно ли Wi-Fi соединение (для режима копирования «только по Wi-Fi»). */
-    private fun isOnWifi(ctx: Context): Boolean {
+    internal fun isOnWifi(ctx: Context): Boolean {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
             val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false

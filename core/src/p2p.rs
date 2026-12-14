@@ -16,6 +16,8 @@ use tokio::runtime::Runtime;
 
 const ALPN: &[u8] = b"nokcam-p2p/1";
 const KEY_FILE: &str = "p2p_key.bin";
+#[cfg(target_os = "android")]
+const CLIENT_KEY_FILE: &str = "p2p_client_key.bin";
 
 /// Проверка допуска входящего P2P-узла по его публичному ключу (EndpointId).
 pub type PeerAllowlist = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -44,7 +46,18 @@ pub struct P2pNode {
 }
 
 fn load_or_create_key(root: &Path) -> Result<SecretKey, String> {
-    let path = root.join(KEY_FILE);
+    load_or_create_key_file(root, KEY_FILE)
+}
+
+/// Отдельный постоянный ключ клиентского туннеля: переживает resetClient и не конфликтует
+/// с локальным хабом, если тот был запущен на этом же устройстве.
+#[cfg(target_os = "android")]
+pub(crate) fn load_or_create_client_key(root: &Path) -> Result<SecretKey, String> {
+    load_or_create_key_file(root, CLIENT_KEY_FILE)
+}
+
+fn load_or_create_key_file(root: &Path, filename: &str) -> Result<SecretKey, String> {
+    let path = root.join(filename);
     match std::fs::read(&path) {
         Ok(bytes) => {
             if bytes.len() == 32 {
@@ -149,11 +162,6 @@ impl P2pNode {
     #[cfg(target_os = "android")]
     pub(crate) fn load_key(root_dir: &Path) -> Result<SecretKey, String> {
         load_or_create_key(root_dir)
-    }
-
-    #[cfg(target_os = "android")]
-    pub(crate) fn generate_key() -> SecretKey {
-        SecretKey::generate()
     }
 
     /// Локальный режим без публичных релеев — для автотестов на одном компьютере.
