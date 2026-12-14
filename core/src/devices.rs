@@ -809,4 +809,53 @@ mod tests {
         assert!(peer.id.starts_with("con-"));
         assert!(reg.successor_order.is_empty());
     }
+
+    #[test]
+    fn three_node_failover_cascade_and_stale_hub_rejection() {
+        let order = vec!["cam-1".to_string(), "cam-2".to_string()];
+        let mut hub = DeviceRegistry::default();
+        let mut cam1 = DeviceRegistry {
+            local_role: DeviceRole::Camera,
+            successor_order: order.clone(),
+            hub_last_seen_ms: 1_000,
+            ..DeviceRegistry::default()
+        };
+        let mut cam2 = DeviceRegistry {
+            local_role: DeviceRole::Camera,
+            successor_order: order.clone(),
+            hub_last_seen_ms: 1_000,
+            ..DeviceRegistry::default()
+        };
+        let reachable = vec!["cam-1".to_string(), "cam-2".to_string()];
+
+        // Хаб молчит — cam-1 принимает управление с эпохой 2.
+        assert!(cam1.check_hub_failover_reachable(
+            "cam-1",
+            &reachable,
+            1_000 + HUB_SILENCE_TIMEOUT_MS + 1
+        ));
+        assert_eq!(cam1.current_epoch, 2);
+        // cam-2 видит новую эпоху от cam-1 и не претендует на роль.
+        assert!(cam2.note_hub_alive(2, 50_000));
+        assert!(!cam2.check_hub_failover_reachable(
+            "cam-2",
+            &reachable,
+            50_000 + HUB_SILENCE_TIMEOUT_MS + 1
+        ));
+        // Вышел из строя и cam-1: cam-2 подхватывает управление с эпохой 3.
+        cam2.note_hub_alive(2, 100_000);
+        assert!(cam2.check_hub_failover_reachable(
+            "cam-2",
+            &["cam-2".to_string()],
+            100_000 + HUB_SILENCE_TIMEOUT_MS + 1
+        ));
+        assert_eq!(cam2.current_epoch, 3);
+        // Старый хаб с эпохой 1 возвращается — cam-2 его отклоняет, cam-1 уступает cam-2 по эпохе 3.
+        assert!(!cam2.note_hub_alive(1, 200_000));
+        assert!(cam1.sync_from_hub("cam-1", "cam-2", 3, order.clone(), 201_000));
+        assert_eq!(cam1.local_role, DeviceRole::Camera);
+        assert_eq!(cam1.current_epoch, 3);
+        hub.note_hub_alive(3, 202_000);
+        assert_eq!(hub.local_role, DeviceRole::Camera);
+    }
 }
