@@ -100,11 +100,25 @@
       <div class="status">Статус: <span class="st">не проверен</span></div>
       <pre class="log">Нажмите «Проверить канал» или «Открыть эфир».</pre>
     </section>
+
+    <section class="card" id="pc-card">
+      <h2>💻 Этот компьютер (симулятор камеры)</h2>
+      <div class="row">
+        <button class="primary" id="pc-toggle">▶ Запустить камеру ПК</button>
+        <button id="pc-refresh">Обновить статус узла</button>
+      </div>
+      <div class="screen">
+        <canvas id="pc-canvas" width="640" height="360" style="display:block;width:100%;height:100%;object-fit:contain"></canvas>
+        <div class="badge" id="pc-badge" hidden></div>
+      </div>
+      <div class="status">Узел ПК: <span id="pc-status" class="st">не запущен</span></div>
+      <pre class="log" id="pc-log">Запустите lab_peer (cargo run -p nokcam_core --example lab_peer). Веб-камера ноутбука не используется.</pre>
+    </section>
   </div>
 
   <script>
     (function () {
-      var cards = document.querySelectorAll(".card");
+      var cards = document.querySelectorAll(".card[data-idx]");
       Array.prototype.forEach.call(cards, function (card, idx) {
         var hostEl = card.querySelector(".host");
         var portEl = card.querySelector(".port");
@@ -575,6 +589,120 @@
           });
         });
       });
+
+      // Симулятор камеры на ПК: рисует тестовый сигнал, жмёт WebCodecs H.264 и отдаёт узлу lab_peer.
+      (function () {
+        var btn = document.getElementById("pc-toggle");
+        var refresh = document.getElementById("pc-refresh");
+        var status = document.getElementById("pc-status");
+        var log = document.getElementById("pc-log");
+        var badge = document.getElementById("pc-badge");
+        var canvas = document.getElementById("pc-canvas");
+        var ctx = canvas.getContext("2d");
+        var encoder = null;
+        var timer = null;
+        var frameIdx = 0;
+        var sentFrames = 0;
+        var headerSent = false;
+
+        function pollStatus() {
+          fetch("/peer/status").then(function (r) { return r.json(); }).then(function (s) {
+            if (s.ok) {
+              status.textContent = "онлайн · код сопряжения: " + s.pair_code + " · камер: " + s.peers;
+              status.className = "st ok";
+            } else {
+              status.textContent = "не запущен (" + (s.error || "") + ")";
+              status.className = "st err";
+            }
+          }).catch(function () {
+            status.textContent = "стенд перезапускается…";
+          });
+        }
+        refresh.addEventListener("click", pollStatus);
+        pollStatus();
+        setInterval(pollStatus, 4000);
+
+        function drawSynthetic() {
+          var t = frameIdx / 15;
+          var g = ctx.createLinearGradient(0, 0, 640, 360);
+          g.addColorStop(0, "#0f2027");
+          g.addColorStop(1, "#203a43");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, 640, 360);
+          ctx.strokeStyle = "rgba(88,166,255,0.25)";
+          for (var x = 0; x < 640; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 360); ctx.stroke(); }
+          for (var y = 0; y < 360; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(640, y); ctx.stroke(); }
+          var bx = 320 + Math.sin(t * 1.5) * 220;
+          var by = 180 + Math.cos(t * 2.1) * 100;
+          ctx.fillStyle = "#3fb950";
+          ctx.beginPath(); ctx.arc(bx, by, 26, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "bold 28px monospace";
+          ctx.fillText("nokcam PC simulator · " + new Date().toLocaleTimeString() + "." + String(Date.now() % 1000).padStart(3, "0"), 16, 42);
+          ctx.font = "20px monospace";
+          ctx.fillText("frame #" + frameIdx + " · 640x360 @ 15 fps H.264", 16, 335);
+        }
+
+        function sendPacket(url, buf) {
+          return fetch(url, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: buf });
+        }
+
+        function startCamera() {
+          if (typeof VideoEncoder === "undefined") {
+            log.textContent = "VideoEncoder недоступен — откройте http://localhost:8899/";
+            return;
+          }
+          frameIdx = 0; sentFrames = 0; headerSent = false;
+          encoder = new VideoEncoder({
+            output: function (chunk, metadata) {
+              var buf = new Uint8Array(chunk.byteLength);
+              chunk.copyTo(buf);
+              var isKey = chunk.type === "key";
+              if (isKey && !headerSent) {
+                headerSent = true;
+                var cfg = JSON.stringify({ codec: "avc1.42E01F", width: 640, height: 360, rotation: 0, fps: 15, bitrate: 600000 });
+                var cfgBytes = new TextEncoder().encode(cfg);
+                var head = new Uint8Array(10 + cfgBytes.length);
+                head.set([78, 79, 75, 72, 1, 1], 0); // NOKH, v1, type=1
+                new DataView(head.buffer).setUint32(6, cfgBytes.length, false);
+                head.set(cfgBytes, 10);
+                sendPacket("/peer/push_header", head);
+              }
+              if (!headerSent) return;
+              var pkt = new Uint8Array(14 + buf.length);
+              var dv = new DataView(pkt.buffer);
+              dv.setUint8(0, 2); dv.setUint8(1, isKey ? 3 : 0);
+              dv.setBigUint64(2, BigInt(chunk.timestamp), false);
+              dv.setUint32(10, buf.length, false);
+              pkt.set(buf, 14);
+              sendPacket("/peer/push_frame", pkt);
+              sentFrames++;
+            },
+            error: function (e) { log.textContent = "Ошибка VideoEncoder: " + e.message; }
+          });
+          encoder.configure({ codec: "avc1.42E01F", width: 640, height: 360, bitrate: 600000, framerate: 15, latencyMode: "realtime", avc: { format: "annexb" } });
+          timer = setInterval(function () {
+            drawSynthetic();
+            var frame = new VideoFrame(canvas, { timestamp: Math.round(frameIdx * 1e6 / 15), duration: Math.round(1e6 / 15) });
+            encoder.encode(frame, { keyFrame: frameIdx % 30 === 0 });
+            frame.close();
+            frameIdx++;
+            badge.hidden = false;
+            badge.textContent = "PC H.264 · " + sentFrames + " кадров отправлено";
+          }, 66);
+          btn.textContent = "⏹ Остановить камеру ПК";
+          log.textContent = "Синтетическая камера запущена: поток NOKH передаётся на P2P-узел ПК (порт 47990).";
+        }
+
+        function stopCamera() {
+          if (timer) { clearInterval(timer); timer = null; }
+          if (encoder) { try { encoder.close(); } catch (e) {} encoder = null; }
+          btn.textContent = "▶ Запустить камеру ПК";
+        }
+        btn.addEventListener("click", function () {
+          if (encoder) stopCamera(); else startCamera();
+        });
+      })();
     })();
   </script>
 </body>

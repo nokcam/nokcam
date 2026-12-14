@@ -167,6 +167,8 @@ class LabHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(payload)
+        elif parsed.path.startswith("/peer/"):
+            self._proxy_peer("GET", parsed.path.removeprefix("/peer/"), b"")
         elif parsed.path == "/api/h264":
             params = urllib.parse.parse_qs(parsed.query)
             host = params.get("host", ["127.0.0.1"])[0]
@@ -210,7 +212,11 @@ class LabHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path in ("/api/webrtc", "/api/webrtc_stop"):
+        if parsed.path.startswith("/peer/"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(min(length, 2_000_000))
+            self._proxy_peer("POST", parsed.path.removeprefix("/peer/"), body)
+        elif parsed.path in ("/api/webrtc", "/api/webrtc_stop"):
             params = urllib.parse.parse_qs(parsed.query)
             host = params.get("host", ["127.0.0.1"])[0]
             port = int(params.get("port", ["47833"])[0])
@@ -252,6 +258,34 @@ class LabHandler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
         else:
             self.send_error(404, "Not found")
+
+    def _proxy_peer(self, method: str, subpath: str, body: bytes) -> None:
+        """Прокси к локальному узлу lab_peer (127.0.0.1:47990) на ПК."""
+        target_path = f"lab/{subpath}" if subpath.startswith("push_") else subpath
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:47990/{target_path}",
+                data=body if method == "POST" else None,
+                headers={"Content-Type": "application/octet-stream", "Connection": "close"},
+                method=method,
+            )
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                payload = resp.read()
+                ctype = resp.headers.get("Content-Type", "application/json")
+                code = resp.status
+        except urllib.error.HTTPError as exc:
+            payload = exc.read()
+            ctype = "application/json; charset=utf-8"
+            code = exc.code
+        except OSError as exc:
+            payload = json.dumps({"ok": False, "error": f"lab_peer не запущен: {exc}"}).encode("utf-8")
+            ctype = "application/json; charset=utf-8"
+            code = 502
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
     def _send_file(self, path: Path, content_type: str) -> None:
         try:
