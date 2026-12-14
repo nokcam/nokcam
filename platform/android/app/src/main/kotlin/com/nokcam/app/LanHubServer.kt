@@ -396,6 +396,8 @@ object LanHubServer {
                         val device = if (seg.size >= 2) findDevice(seg[0]) else null
                         if (device == null) {
                             respond(s.getOutputStream(), 404, JSONObject().put("ok", false))
+                        } else if (seg.size >= 3 && seg[2] == "h264") {
+                            proxyCameraStream(s, device, seg[1], h264 = true)
                         } else {
                             proxyCameraStream(s, device, seg[1])
                         }
@@ -603,9 +605,9 @@ object LanHubServer {
         return null
     }
 
-    /** Проксирует MJPEG-поток с подключённой камеры на головное устройство по LAN или P2P. */
-    private fun proxyCameraStream(socket: Socket, device: JSONObject, token: String) {
-        val path = "/live/$token/stream"
+    /** Проксирует MJPEG или H.264-поток с подключённой камеры на головное устройство по LAN или P2P. */
+    private fun proxyCameraStream(socket: Socket, device: JSONObject, token: String, h264: Boolean = false) {
+        val path = if (h264) "/live/$token/h264" else "/live/$token/stream"
         val urls = mutableListOf<String>()
         val ip = device.optString("address", "")
         if (ip.isNotBlank() && ip != "127.0.0.1" && ip != "localhost") urls.add("http://$ip:$PORT$path")
@@ -619,7 +621,7 @@ object LanHubServer {
             try {
                 val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
                 c.connectTimeout = 3_000
-                c.readTimeout = 65_000
+                c.readTimeout = if (h264) 15_000 else 65_000
                 if (c.responseCode == 200) { conn = c; break }
                 c.disconnect()
             } catch (e: Exception) {
@@ -629,8 +631,9 @@ object LanHubServer {
         try {
             val input = conn?.inputStream ?: throw java.io.IOException("Камера не отдала поток")
             val out = socket.getOutputStream()
+            val contentType = if (h264) "application/octet-stream" else "multipart/x-mixed-replace; boundary=nokcamframe"
             out.write(
-                ("HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=nokcamframe\r\n" +
+                ("HTTP/1.1 200 OK\r\nContent-Type: $contentType\r\n" +
                     "Cache-Control: no-cache, no-store\r\nCross-Origin-Resource-Policy: cross-origin\r\n" +
                     "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
             )
