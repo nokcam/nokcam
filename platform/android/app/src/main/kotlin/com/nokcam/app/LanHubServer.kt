@@ -135,6 +135,29 @@ object LanHubServer {
                 val body = bodyBytes.toString(Charsets.UTF_8)
 
                 when {
+                    method == "POST" && path == "/ping" -> {
+                        // Камера периодически сообщает свой актуальный P2P-адрес (с релеем).
+                        if (!isAuthorized(ctx, token)) {
+                            respond(s.getOutputStream(), 403, JSONObject().put("ok", false))
+                        } else {
+                            val req = try { JSONObject(body) } catch (e: Exception) { JSONObject() }
+                            val devId = req.optString("device_id")
+                            if (devId.isNotEmpty()) {
+                                NativeBridge.notePeerAddress(devId, req.optString("p2p_addr"))
+                            }
+                            val state = JSONObject(NativeBridge.homeStateJson())
+                            val sync = JSONObject(NativeBridge.getHubSyncJson())
+                            respond(
+                                s.getOutputStream(),
+                                200,
+                                JSONObject()
+                                    .put("ok", true)
+                                    .put("guard", state.optString("guard"))
+                                    .put("epoch", sync.optLong("epoch", 1L))
+                                    .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
+                            )
+                        }
+                    }
                     method == "GET" && path == "/ping" -> {
                         val state = JSONObject(NativeBridge.homeStateJson())
                         val sync = JSONObject(NativeBridge.getHubSyncJson())

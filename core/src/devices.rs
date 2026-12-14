@@ -290,6 +290,39 @@ impl DeviceRegistry {
         }
     }
 
+    /// Камера сообщила актуальный P2P-адрес (например, когда появился релей после сопряжения).
+    pub fn update_peer_p2p_addr(&mut self, device_id: &str, p2p_addr: &str, now_ms: i64) -> bool {
+        if p2p_addr.trim().is_empty() {
+            return false;
+        }
+        if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
+            d.last_seen_ms = now_ms;
+            d.online = true;
+            if d.p2p_addr.as_deref() != Some(p2p_addr) {
+                d.p2p_addr = Some(p2p_addr.to_string());
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Переименовать камеру и/или переназначить её зону на головном устройстве.
+    pub fn rename_device(&mut self, device_id: &str, name: &str, zone: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 60 {
+            return false;
+        }
+        if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
+            d.name = name.to_string();
+            let zone = zone.trim();
+            if !zone.is_empty() && zone.chars().count() <= 40 {
+                d.zone = zone.to_string();
+            }
+            return true;
+        }
+        false
+    }
+
     pub fn mark_offline(&mut self, device_id: &str) {
         if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
             d.online = false;

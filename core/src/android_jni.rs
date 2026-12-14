@@ -1310,6 +1310,60 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_ingestPeerEvent(
     1
 }
 
+/// Камера при пинге сообщает свой актуальный P2P-адрес (с релеем, если он появился после сопряжения).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_notePeerAddress(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+    p2p_addr: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let (Ok(d), Ok(p)) = (env.get_string(&device_id), env.get_string(&p2p_addr)) else {
+        return 0;
+    };
+    let (device_id, p2p_addr): (String, String) = (d.into(), p.into());
+    if rt
+        .devices
+        .update_peer_p2p_addr(&device_id, &p2p_addr, now_ms())
+    {
+        let _ = rt.persist();
+        return 1;
+    }
+    0
+}
+
+/// Переименование камеры и смена её зоны с головного устройства.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_renameDevice(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+    name: JString,
+    zone: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let (Ok(d), Ok(n), Ok(z)) = (
+        env.get_string(&device_id),
+        env.get_string(&name),
+        env.get_string(&zone),
+    ) else {
+        return 0;
+    };
+    let (device_id, name, zone): (String, String, String) = (d.into(), n.into(), z.into());
+    if rt.devices.rename_device(&device_id, &name, &zone) {
+        let _ = rt.persist();
+        return 1;
+    }
+    0
+}
+
 /// Подписать пакет тревоги для офлайн-ретрансляции по Bluetooth.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_sealRelayPacket(
