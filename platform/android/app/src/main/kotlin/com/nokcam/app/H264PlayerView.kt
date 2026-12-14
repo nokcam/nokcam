@@ -323,6 +323,7 @@ class H264PlayerView @JvmOverloads constructor(
         stopInternal()
     }
 
+    @Synchronized
     private fun stopInternal() {
         running.set(false)
         audioQueue.offer(ByteArray(0))
