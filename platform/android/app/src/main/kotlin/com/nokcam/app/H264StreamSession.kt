@@ -58,6 +58,7 @@ object H264StreamSession {
     @Volatile private var audioEncoder: MediaCodec? = null
     @Volatile private var audioConfig: ByteArray? = null
     @Volatile private var sentAudioFrames: Long = 0L
+    private var orientationListener: android.view.OrientationEventListener? = null
     private val lifecycleOwner = StreamLifecycleOwner()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -238,10 +239,27 @@ object H264StreamSession {
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
             .build()
         val streamPreview = Preview.Builder()
-            .setTargetRotation(Surface.ROTATION_0)
+            .setTargetRotation(currentDisplayRotation(ctx))
             .setResolutionSelector(resolutionSelector)
             .build()
         preview = streamPreview
+        val listener = object : android.view.OrientationEventListener(ctx) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val rot = when (orientation) {
+                    in 45..134 -> Surface.ROTATION_270
+                    in 135..224 -> Surface.ROTATION_180
+                    in 225..314 -> Surface.ROTATION_90
+                    else -> Surface.ROTATION_0
+                }
+                if (running.get() && preview?.targetRotation != rot) {
+                    preview?.targetRotation = rot
+                }
+            }
+        }
+        orientationListener?.disable()
+        orientationListener = listener
+        if (listener.canDetectOrientation()) listener.enable()
         streamPreview.setSurfaceProvider(ContextCompat.getMainExecutor(ctx)) { request ->
             if (!running.get()) {
                 request.willNotProvideSurface()
@@ -467,6 +485,8 @@ object H264StreamSession {
         running.set(false)
         frameQueue.offer(ByteArray(0)) // разбудить poll, если поток ещё ждёт
         val finish = Runnable {
+            try { orientationListener?.disable() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка disable ориентации", e) }
+            orientationListener = null
             try { lifecycleOwner.stop() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка остановки lifecycle", e) }
             preview?.let { p ->
                 try { provider?.unbind(p) } catch (e: Exception) { Log.w(TAG, "H.264: ошибка отвязки Preview", e) }
@@ -488,6 +508,19 @@ object H264StreamSession {
             Log.i(TAG, "H.264 аппаратный захват остановлен (видео=$sentFrames, звук=$sentAudioFrames, сброшено=$droppedFrames)")
         }
         if (Looper.myLooper() == Looper.getMainLooper()) finish.run() else mainHandler.post(finish)
+    }
+
+    private fun currentDisplayRotation(ctx: Context): Int {
+        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                ctx.display?.rotation ?: @Suppress("DEPRECATION") wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+            } else {
+                @Suppress("DEPRECATION") wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+            }
+        } catch (e: UnsupportedOperationException) {
+            @Suppress("DEPRECATION") wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+        }
     }
 
     private class StreamLifecycleOwner : LifecycleOwner {
