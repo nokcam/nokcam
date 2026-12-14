@@ -40,10 +40,13 @@ object EmergencyCellular {
         )
     }
 
+    @Suppress("DEPRECATION") // Нужен синхронный снимок сетей без регистрации колбэка.
     fun hasInternet(ctx: Context): Boolean {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        // VALIDATED отличает реальный выход в интернет от подключения к роутеру без WAN или точке доступа.
+        return cm.allNetworks.any { net ->
+            cm.getNetworkCapabilities(net)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        }
     }
 
     /** Отправка аварийного SMS и/или звонка, если функция включена и есть сотовая сеть без интернета. */
@@ -68,7 +71,7 @@ object EmergencyCellular {
                 Log.w(TAG, "SMS-01: нет разрешения SEND_SMS")
             } else {
                 try {
-                    val sms = SmsManager.getDefault()
+                    val sms = smsManager(ctx)
                     for (number in cfg.smsNumbers) {
                         sms.sendTextMessage(number, null, text, null, null)
                     }
@@ -100,6 +103,64 @@ object EmergencyCellular {
                 .edit().putLong("last_sent_ms", now).apply()
         }
     }
+
+    internal fun smsManager(ctx: Context): SmsManager =
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            ctx.getSystemService(SmsManager::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            SmsManager.getDefault()
+        }
+
+    private fun normalizeNumber(raw: String): String = raw.filter { it.isDigit() }
+
+    /** Возвращает текст ответа на команду STATUS / ARM / DISARM <пин> или null, если SMS следует игнорировать. */
+    fun handleCommand(ctx: Context, rawSender: String, rawBody: String): String? {
+        val cfg = readConfig(ctx)
+        if (!cfg.enabled || cfg.trustedNumbers.isEmpty()) return null
+        val sender = normalizeNumber(rawSender)
+        if (sender.isEmpty()) return null
+        val trusted = cfg.trustedNumbers.map { normalizeNumber(it) }.filter { it.isNotEmpty() }
+        if (trusted.none { t -> sender.endsWith(t.takeLast(10)) || t.endsWith(sender.takeLast(10)) }) {
+            Log.w(TAG, "Отклонено SMS от неизвестного номера")
+            return null
+        }
+        val parts = rawBody.trim().split(" ", limit = 3)
+        if (parts.isEmpty() || !parts[0].equals("NOKCAM", ignoreCase = true) || parts.size < 2) return null
+        return when (parts[1].uppercase()) {
+            "STATUS" -> {
+                val pwr = GuardEngine.readPowerStatus()
+                val guard = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off")
+                "nokcam: охрана=$guard, заряд=${pwr.levelPct}%, сеть=${if (hasInternet(ctx)) "онлайн" else "без интернета"}"
+            }
+            "ARM" -> {
+                NativeBridge.armNow()
+                ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("guard_armed", true).apply()
+                try {
+                    GuardService.start(ctx)
+                } catch (e: IllegalStateException) {
+                    Log.w(TAG, "Фоновый запуск сервиса из SMS отложен системой", e)
+                    GuardWatchdog.schedule(ctx)
+                } catch (e: SecurityException) {
+                    Log.w(TAG, "Нет права на фоновый запуск сервиса из SMS", e)
+                    GuardWatchdog.schedule(ctx)
+                }
+                "nokcam: охрана включена"
+            }
+            "DISARM" -> {
+                val pin = parts.getOrNull(2).orEmpty()
+                if (pin.length == 4 && SecretStore(ctx).verifyPin(pin)) {
+                    NativeBridge.cancelArm()
+                    NativeBridge.disarm()
+                    ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("guard_armed", false).apply()
+                    "nokcam: охрана снята"
+                } else {
+                    "nokcam: неверный PIN"
+                }
+            }
+            else -> "nokcam: команды STATUS, ARM, DISARM <пин>"
+        }
+    }
 }
 
 /** Принимает команды STATUS / ARM / DISARM <пин> только с доверенных номеров. */
@@ -110,46 +171,12 @@ class SmsCommandReceiver : BroadcastReceiver() {
         if (intent?.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) != PackageManager.PERMISSION_GRANTED) return
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
-        val cfg = EmergencyCellular.readConfig(context)
-        if (!cfg.enabled || cfg.trustedNumbers.isEmpty()) return
         for (msg in messages) {
             val sender = msg.originatingAddress ?: continue
-            if (cfg.trustedNumbers.none { sender.endsWith(it.takeLast(10)) }) {
-                Log.w(tag, "Отклонено SMS от неизвестного номера")
-                continue
-            }
-            val body = msg.messageBody?.trim().orEmpty()
-            val parts = body.split(" ", limit = 3)
-            if (!parts[0].equals("NOKCAM", ignoreCase = true) || parts.size < 2) continue
-            val cmd = parts[1].uppercase()
-            val reply = when (cmd) {
-                "STATUS" -> {
-                    val pwr = GuardEngine.readPowerStatus()
-                    val guard = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off")
-                    "nokcam: охрана=$guard, заряд=${pwr.levelPct}%, сеть=${if (EmergencyCellular.hasInternet(context)) "онлайн" else "без интернета"}"
-                }
-                "ARM" -> {
-                    NativeBridge.armNow()
-                    context.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("guard_armed", true).apply()
-                    GuardService.start(context)
-                    "nokcam: охрана включена"
-                }
-                "DISARM" -> {
-                    val pin = parts.getOrNull(2).orEmpty()
-                    if (pin.length == 4 && SecretStore(context).verifyPin(pin)) {
-                        NativeBridge.cancelArm()
-                        NativeBridge.disarm()
-                        context.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("guard_armed", false).apply()
-                        "nokcam: охрана снята"
-                    } else {
-                        "nokcam: неверный PIN"
-                    }
-                }
-                else -> "nokcam: команды STATUS, ARM, DISARM <пин>"
-            }
+            val reply = EmergencyCellular.handleCommand(context, sender, msg.messageBody.orEmpty()) ?: continue
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) {
                 try {
-                    SmsManager.getDefault().sendTextMessage(sender, null, reply, null, null)
+                    EmergencyCellular.smsManager(context).sendTextMessage(sender, null, reply, null, null)
                 } catch (e: Exception) {
                     Log.w(tag, "SMS-01: не удалось ответить на команду: ${e.message}", e)
                 }

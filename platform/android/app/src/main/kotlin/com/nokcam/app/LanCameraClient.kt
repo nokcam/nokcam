@@ -49,7 +49,7 @@ object LanCameraClient {
         var usedP2p = false
         if (!res.optBoolean("ok") && p2pPort > 0) {
             Log.i(TAG, "Прямой адрес «мозга» недоступен — пробуем через P2P-туннель")
-            res = postJson("http://127.0.0.1:$p2pPort/pair", body, null, timeoutMs = 10_000)
+            res = postJson("http://127.0.0.1:$p2pPort/pair", body, null, timeoutMs = 20_000)
             usedP2p = res.optBoolean("ok")
         }
 
@@ -201,7 +201,7 @@ object LanCameraClient {
         if (!ok) {
             val port = P2pTransport.restoreIfNeeded(app)
             if (port > 0) {
-                ok = pingUrl("http://127.0.0.1:$port/ping", timeoutMs = 6_000)?.let {
+                ok = pingUrl("http://127.0.0.1:$port/ping", timeoutMs = 12_000)?.let {
                     syncJson = it; true
                 } ?: false
             }
