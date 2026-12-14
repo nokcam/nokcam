@@ -268,6 +268,7 @@
       }
       state.lastHomeStructKey = structKey;
       app.innerHTML = '<div class="screen">' + NK.renderHome(state.core || {}) + "</div>";
+      NK.patchHomeDynamic(state.core || {});
       NK.startPreview();
       NK.refreshWifi();
       NK.updateRecBadge();

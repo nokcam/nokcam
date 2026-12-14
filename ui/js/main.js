@@ -181,6 +181,24 @@
       localMeta.className = "standby-conn local";
       localMeta.innerHTML = '<i></i>' + (lang === "ru" ? "Это устройство" : "This device");
     }
+    // Компактные метрики состояния под сеткой камер: обновляются без пересоздания плиток.
+    var hsWifi = document.getElementById("hsWifi");
+    if (hsWifi && state.wifiText) hsWifi.textContent = state.wifiText;
+    var hsStorage = document.getElementById("hsStorage");
+    if (hsStorage) {
+      try {
+        var st = JSON.parse(bridge.getStorageInfo());
+        if (st.free_bytes != null) hsStorage.textContent = (st.free_bytes / 1073741824).toFixed(1) + " " + (lang === "ru" ? "ГБ своб." : "GB free");
+      } catch (e) {}
+    }
+    var hsP2p = document.getElementById("hsP2p");
+    if (hsP2p) {
+      try {
+        var ps = JSON.parse(bridge.getP2pClientStatus());
+        if (!ps.running) ps = JSON.parse(bridge.getP2pStatus());
+        hsP2p.textContent = ps.running ? (ps.mode === "hub" ? (lang === "ru" ? "Хаб активен" : "Hub active") : (lang === "ru" ? "Туннель активен" : "Tunnel active")) : (lang === "ru" ? "Ожидание" : "Idle");
+      } catch (e) {}
+    }
   };
 
   function devicesCount(core) {
@@ -295,7 +313,12 @@
     var camCount = devicesCount(core);
     var showCamCard = (camCount > 0 || (bridge && bridge.getPairedHubInfo && JSON.parse(bridge.getPairedHubInfo()).paired)) && !hasAlert;
     var camArea = showCamCard
-      ? '<div class="home-cam-area">' + cameraGridHtml(core) + '</div>'
+      ? '<div class="home-cam-area">' + cameraGridHtml(core) +
+        '<div class="home-sys-strip">' +
+          '<div class="hs-item"><span class="hs-k">Wi-Fi</span><b id="hsWifi">' + esc(state.wifiText || "…") + '</b></div>' +
+          '<div class="hs-item"><span class="hs-k">' + (lang === "ru" ? "Место" : "Storage") + '</span><b id="hsStorage">…</b></div>' +
+          '<div class="hs-item"><span class="hs-k">P2P</span><b id="hsP2p">…</b></div>' +
+        '</div></div>'
       : (!hasAlert ? '<div class="home-cam-area single">' + NK.gridHtml() + '</div>' : "");
 
     return '<div class="home-screen">' +
