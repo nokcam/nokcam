@@ -142,6 +142,7 @@ def probe_camera(host: str, port: int, seconds: float) -> dict:
 
 class LabHandler(BaseHTTPRequestHandler):
     server_version = "nokcam-lab/0.1"
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args: object) -> None:
         print(f"[lab] {self.address_string()} {fmt % args}", flush=True)
@@ -166,8 +167,46 @@ class LabHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(payload)
+        elif parsed.path == "/api/h264":
+            params = urllib.parse.parse_qs(parsed.query)
+            host = params.get("host", ["127.0.0.1"])[0]
+            port = int(params.get("port", ["47833"])[0])
+            self._proxy_h264(host, port)
         else:
             self.send_error(404, "Not found")
+
+    def _proxy_h264(self, host: str, port: int) -> None:
+        """Проксирует бинарный H.264-поток (NOKH) с телефона или локального порта iroh-моста."""
+        try:
+            req = urllib.request.Request(f"http://{host}:{port}/preview/h264", headers={"Connection": "close"})
+            resp = urllib.request.urlopen(req, timeout=6.0)
+        except (OSError, urllib.error.URLError) as exc:
+            payload = json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}).encode("utf-8")
+            self.send_response(502)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        with resp:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                while True:
+                    chunk = resp.read1(16 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(f"{len(chunk):X}\r\n".encode("ascii"))
+                    self.wfile.write(chunk)
+                    self.wfile.write(b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+                self.log_message("H.264 client disconnected: %s", type(exc).__name__)
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)

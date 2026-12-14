@@ -415,6 +415,9 @@ object LanHubServer {
                             GuardEngine.isHomePreviewActive()
                         }
                     }
+                    method == "GET" && path == "/preview/h264" -> {
+                        streamH264(ctx, s)
+                    }
                     method == "GET" && path.startsWith("/live/") -> {
                         val segments = path.removePrefix("/live/").split("/")
                         val liveToken = segments.firstOrNull().orEmpty()
@@ -431,6 +434,13 @@ object LanHubServer {
                             respondHtml(s.getOutputStream(), 200, html)
                         } else if (segments.size == 2 && segments[1] == "stream") {
                             streamLive(s, liveToken)
+                        } else if (segments.size == 2 && segments[1] == "h264") {
+                            GuardEngine.onLiveSessionChanged(true)
+                            try {
+                                streamH264(ctx, s)
+                            } finally {
+                                GuardEngine.onLiveSessionChanged(false)
+                            }
                         } else {
                             respond(s.getOutputStream(), 404, JSONObject().put("ok", false))
                         }
@@ -525,6 +535,25 @@ object LanHubServer {
             if (socket.isClosed.not()) {
                 try { socket.close() } catch (_: java.io.IOException) {}
             }
+        }
+    }
+
+    /** Аппаратный H.264-поток (NOKH) поверх того же HTTP/LAN/P2P-канала. */
+    private fun streamH264(ctx: Context, socket: Socket) {
+        val out = socket.getOutputStream()
+        try {
+            out.write(
+                ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
+                    "Cache-Control: no-cache, no-store\r\nAccess-Control-Allow-Origin: *\r\n" +
+                    "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+            )
+            out.flush()
+            H264StreamSession.streamTo(ctx, out)
+        } catch (e: java.io.IOException) {
+            Log.i("nokcam", "H.264-поток закрыт клиентом: ${e.javaClass.simpleName}")
+        } finally {
+            H264StreamSession.stop()
+            try { socket.close() } catch (_: java.io.IOException) {}
         }
     }
 

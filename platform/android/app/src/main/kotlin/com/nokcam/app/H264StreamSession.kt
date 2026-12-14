@@ -1,0 +1,401 @@
+package com.nokcam.app
+
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.util.Size
+import android.view.Surface
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import org.json.JSONObject
+import java.io.DataOutputStream
+import java.io.OutputStream
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Аппаратный H.264-стрим поверх обычного HTTP-канала (LAN или P2P-туннель iroh).
+ * CameraX Preview пишет кадры напрямую в входную Surface аппаратного MediaCodec — без Bitmap и CPU.
+ * Поворот кадра передаётся метаданными в заголовке, чтобы не тратить GPU на поворот текстуры.
+ */
+object H264StreamSession {
+    private const val TAG = "nokcam"
+    private const val WIDTH = 1280
+    private const val HEIGHT = 720
+    private const val BITRATE = 1_500_000
+    private const val FPS = 30
+
+    @Volatile var active: Boolean = false
+        private set
+    @Volatile var sentFrames: Long = 0L
+        private set
+    @Volatile var droppedFrames: Long = 0L
+        private set
+
+    private val running = AtomicBoolean(false)
+    private val sessionCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var currentSessionId: Long = 0L
+    private val frameQueue = LinkedBlockingQueue<ByteArray>(12)
+    @Volatile private var encoder: MediaCodec? = null
+    @Volatile private var inputSurface: Surface? = null
+    @Volatile private var provider: ProcessCameraProvider? = null
+    @Volatile private var preview: Preview? = null
+    private val lifecycleOwner = StreamLifecycleOwner()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile private var sensorRotationDegrees: Int = 90
+    @Volatile private var codecString: String = "avc1.640028"
+
+    private data class EncodedFrame(val data: ByteArray, val ptsUs: Long, val flags: Int)
+
+    /** Пишет поток NOKH в HTTP-ответ до закрытия сокета клиентом. Вызывать из фонового потока. */
+    @Synchronized
+    fun streamTo(ctx: Context, output: OutputStream) {
+        // Новый зритель перехватывает эфир: старая сессия могла ещё не заметить обрыв своего сокета.
+        if (running.get()) {
+            Log.i(TAG, "H.264: новый зритель перехватывает предыдущую сессию")
+            stop()
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (running.get() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50)
+            }
+        }
+        if (!running.compareAndSet(false, true)) {
+            throw IllegalStateException("Не удалось перезапустить H.264-поток")
+        }
+        val mySessionId = sessionCounter.incrementAndGet()
+        currentSessionId = mySessionId
+        sentFrames = 0L
+        droppedFrames = 0L
+        frameQueue.clear()
+        active = true
+        try {
+            GuardEngine.startCamera()
+            startEncoderAndCamera(ctx.applicationContext)
+            val out = DataOutputStream(output)
+            writeHeader(out)
+            val drainThread = Thread({ drainEncoder() }, "nokcam-h264-drain").apply { start() }
+            try {
+                while (running.get() && currentSessionId == mySessionId) {
+                    val packet = frameQueue.poll(5, TimeUnit.SECONDS) ?: continue
+                    if (packet.isEmpty()) break
+                    out.write(packet)
+                    out.flush()
+                    sentFrames++
+                }
+            } finally {
+                drainThread.interrupt()
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Log.i(TAG, "H.264-поток прерван")
+        } catch (e: Exception) {
+            Log.i(TAG, "H.264-поток завершён: ${e.javaClass.simpleName}: ${e.message}")
+        } finally {
+            // Завершённая старая сессия не должна гасить уже запущенную новую.
+            if (currentSessionId == mySessionId) {
+                active = false
+                stopInternal()
+            }
+        }
+    }
+
+    private fun writeHeader(out: DataOutputStream) {
+        out.write("NOKH".toByteArray(Charsets.US_ASCII))
+        out.writeByte(1) // версия протокола
+        val json = JSONObject()
+            .put("codec", codecString)
+            .put("width", WIDTH)
+            .put("height", HEIGHT)
+            .put("rotation", sensorRotationDegrees)
+            .put("fps", FPS)
+            .put("bitrate", BITRATE)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        out.writeByte(1) // тип: конфигурация
+        out.writeInt(json.size)
+        out.write(json)
+        out.flush()
+    }
+
+    private fun startEncoderAndCamera(ctx: Context) {
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, WIDTH, HEIGHT).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
+            setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                setInteger(MediaFormat.KEY_LATENCY, 1)
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+            }
+            try {
+                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileMain)
+            } catch (e: Exception) {
+                Log.w(TAG, "H.264: профиль Main не задан, используем профиль по умолчанию", e)
+            }
+        }
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        } catch (e: Exception) {
+            // Не все кодеки принимают AVCProfileMain — повторяем с конфигурацией по умолчанию.
+            Log.w(TAG, "H.264: Main-профиль отклонён, повтор без явного профиля: ${e.message}")
+            val fallback = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, WIDTH, HEIGHT).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
+                setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        }
+        val surface = codec.createInputSurface()
+        codec.start()
+        encoder = codec
+        inputSurface = surface
+
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var bindError: Exception? = null
+        mainHandler.post {
+            try {
+                val future = ProcessCameraProvider.getInstance(ctx)
+                future.addListener({
+                    try {
+                        val camProvider = future.get()
+                        provider = camProvider
+                        val targetSurface = inputSurface ?: throw IllegalStateException("Surface кодека закрыта")
+                        bindPreview(camProvider, ctx, targetSurface)
+                        latch.countDown()
+                    } catch (e: Exception) {
+                        bindError = e
+                        latch.countDown()
+                    }
+                }, ContextCompat.getMainExecutor(ctx))
+            } catch (e: Exception) {
+                bindError = e
+                latch.countDown()
+            }
+        }
+        if (!latch.await(5, TimeUnit.SECONDS) || bindError != null) {
+            throw IllegalStateException("Не удалось подключить камеру к H.264: ${bindError?.message ?: "таймаут"}")
+        }
+    }
+
+    private fun bindPreview(camProvider: ProcessCameraProvider, ctx: Context, surface: Surface) {
+        val id = GuardEngine.selectedCameraId()
+        val found = id?.let { wanted ->
+            camProvider.availableCameraInfos.firstOrNull { Camera2CameraInfo.from(it).cameraId == wanted }
+        }
+        val selector = if (found != null) {
+            CameraSelector.Builder().addCameraFilter { listOf(found) }.build()
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        }
+        val resolutionSelector = ResolutionSelector.Builder()
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    Size(WIDTH, HEIGHT),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+                )
+            )
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+            .build()
+        val streamPreview = Preview.Builder()
+            .setTargetRotation(Surface.ROTATION_0)
+            .setResolutionSelector(resolutionSelector)
+            .build()
+        preview = streamPreview
+        streamPreview.setSurfaceProvider(ContextCompat.getMainExecutor(ctx)) { request ->
+            if (!running.get()) {
+                request.willNotProvideSurface()
+                return@setSurfaceProvider
+            }
+            request.setTransformationInfoListener(ContextCompat.getMainExecutor(ctx)) { info ->
+                sensorRotationDegrees = info.rotationDegrees
+            }
+            request.provideSurface(surface, ContextCompat.getMainExecutor(ctx)) { result ->
+                Log.i(TAG, "H.264 CameraX Surface закрыта: код=${result.resultCode}")
+            }
+        }
+        lifecycleOwner.start()
+        camProvider.bindToLifecycle(lifecycleOwner, selector, streamPreview)
+        Log.i(TAG, "H.264 аппаратный захват запущен: ${WIDTH}x$HEIGHT, камера=${found?.let { Camera2CameraInfo.from(it).cameraId } ?: "back"}")
+    }
+
+    private fun drainEncoder() {
+        val codec = encoder ?: return
+        val mySessionId = currentSessionId
+        val info = MediaCodec.BufferInfo()
+        var pendingConfig: ByteArray? = null
+        var framesSinceLog = 0
+        var bytesSinceLog = 0L
+        var lastLogAt = System.currentTimeMillis()
+        try {
+            while (running.get() && currentSessionId == mySessionId) {
+                val idx = codec.dequeueOutputBuffer(info, 10_000L)
+                if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) continue
+                if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    Log.i(TAG, "H.264 формат выхода: ${codec.outputFormat}")
+                    continue
+                }
+                if (idx < 0) continue
+                val buf = codec.getOutputBuffer(idx) ?: run {
+                    codec.releaseOutputBuffer(idx, false)
+                    continue
+                }
+                if (info.size > 0) {
+                    val bytes = ByteArray(info.size)
+                    buf.position(info.offset)
+                    buf.limit(info.offset + info.size)
+                    buf.get(bytes)
+                    val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                    val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                    if (isConfig) {
+                        pendingConfig = bytes
+                        codecString = parseAvcCodecString(bytes) ?: codecString
+                    } else {
+                        // Если кодек не прислал SPS/PPS отдельным буфером, они уже внутри keyframe (Annex B).
+                        val payload = if (isKey && pendingConfig != null && !containsSps(bytes)) {
+                            pendingConfig!! + bytes
+                        } else {
+                            bytes
+                        }
+                        val flags = (if (isKey) 1 else 0) or (if (isKey && containsSps(payload)) 2 else 0)
+                        enqueueFrame(EncodedFrame(payload, info.presentationTimeUs, flags), isKey)
+                        framesSinceLog++
+                        bytesSinceLog += payload.size
+                    }
+                }
+                codec.releaseOutputBuffer(idx, false)
+                val now = System.currentTimeMillis()
+                if (now - lastLogAt >= 5_000L && framesSinceLog > 0) {
+                    val kbps = bytesSinceLog * 8.0 / (now - lastLogAt)
+                    Log.i(TAG, "H.264 статистика: ${framesSinceLog * 1000 / (now - lastLogAt)} к/с, ${kbps.toInt()} кбит/с, всего=$sentFrames, сброшено=$droppedFrames")
+                    framesSinceLog = 0
+                    bytesSinceLog = 0L
+                    lastLogAt = now
+                }
+            }
+        } catch (e: Exception) {
+            if (running.get()) Log.w(TAG, "Ошибка чтения H.264-энкодера: ${e.message}", e)
+        }
+    }
+
+    /** Если зритель не успевает читать, не копим задержку: сбрасываем P-кадры до ближайшего ключевого. */
+    private fun enqueueFrame(frame: EncodedFrame, isKey: Boolean) {
+        if (frameQueue.offer(encodePacket(frame))) return
+        droppedFrames++
+        if (isKey) {
+            frameQueue.clear()
+            frameQueue.offer(encodePacket(frame))
+        } else if (frameQueue.size >= 10) {
+            // Сеть отстаёт больше чем на ~300 мс: очищаем очередь и просим свежий ключевой кадр.
+            frameQueue.clear()
+            requestSyncFrame()
+        }
+    }
+
+    private fun requestSyncFrame() {
+        try {
+            val params = android.os.Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            }
+            encoder?.setParameters(params)
+        } catch (e: Exception) {
+            Log.w(TAG, "H.264: не удалось запросить ключевой кадр: ${e.message}")
+        }
+    }
+
+    private fun encodePacket(frame: EncodedFrame): ByteArray {
+        val out = java.io.ByteArrayOutputStream(14 + frame.data.size)
+        val data = DataOutputStream(out)
+        data.writeByte(2) // тип: видеокадр
+        data.writeByte(frame.flags)
+        data.writeLong(frame.ptsUs)
+        data.writeInt(frame.data.size)
+        data.write(frame.data)
+        return out.toByteArray()
+    }
+
+    private fun containsSps(data: ByteArray): Boolean {
+        for (i in 0 until data.size - 4) {
+            if (data[i].toInt() == 0 && data[i + 1].toInt() == 0) {
+                if ((data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1 && (data[i + 4].toInt() and 0x1F) == 7) ||
+                    (data[i + 2].toInt() == 1 && (data[i + 3].toInt() and 0x1F) == 7)
+                ) return true
+            }
+        }
+        return false
+    }
+
+    private fun parseAvcCodecString(data: ByteArray): String? {
+        for (i in 0 until data.size - 6) {
+            if (data[i].toInt() == 0 && data[i + 1].toInt() == 0) {
+                val nalStart = if (data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1) i + 4
+                    else if (data[i + 2].toInt() == 1) i + 3
+                    else -1
+                if (nalStart > 0 && nalStart + 3 < data.size && (data[nalStart].toInt() and 0x1F) == 7) {
+                    val p = data[nalStart + 1].toInt() and 0xFF
+                    val c = data[nalStart + 2].toInt() and 0xFF
+                    val l = data[nalStart + 3].toInt() and 0xFF
+                    return "avc1.%02X%02X%02X".format(p, c, l)
+                }
+            }
+        }
+        return null
+    }
+
+    @Synchronized
+    fun stop() {
+        if (!running.getAndSet(false)) return
+        stopInternal()
+    }
+
+    private fun stopInternal() {
+        running.set(false)
+        frameQueue.offer(ByteArray(0)) // разбудить poll, если поток ещё ждёт
+        val finish = Runnable {
+            try { lifecycleOwner.stop() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка остановки lifecycle", e) }
+            preview?.let { p ->
+                try { provider?.unbind(p) } catch (e: Exception) { Log.w(TAG, "H.264: ошибка отвязки Preview", e) }
+            }
+            preview = null
+            provider = null
+            try { inputSurface?.release() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка release Surface", e) }
+            inputSurface = null
+            try { encoder?.stop() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка stop кодека", e) }
+            try { encoder?.release() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка release кодека", e) }
+            encoder = null
+            active = false
+            Log.i(TAG, "H.264 аппаратный захват остановлен (отправлено=$sentFrames, сброшено=$droppedFrames)")
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) finish.run() else mainHandler.post(finish)
+    }
+
+    private class StreamLifecycleOwner : LifecycleOwner {
+        private var registry = LifecycleRegistry(this)
+        override val lifecycle: Lifecycle get() = registry
+
+        fun start() {
+            if (registry.currentState == Lifecycle.State.DESTROYED) registry = LifecycleRegistry(this)
+            registry.currentState = Lifecycle.State.RESUMED
+        }
+
+        fun stop() {
+            if (registry.currentState != Lifecycle.State.DESTROYED) registry.currentState = Lifecycle.State.CREATED
+        }
+    }
+}
