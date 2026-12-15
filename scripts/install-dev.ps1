@@ -1,7 +1,8 @@
 ﻿param(
     [string]$Serial = "",
     [string]$ApkPath = "",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$SkipRust
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,6 +31,17 @@ if ($ApkPath -eq "") {
 }
 
 if (-not $SkipBuild) {
+    if (-not $SkipRust) {
+        # Gradle не вызывает cargo ndk сам: без этого шага APK получает устаревший .so и падает с UnsatisfiedLinkError.
+        Write-Host "Сборка Rust-ядра для Android (cargo ndk)..."
+        Push-Location $root
+        try {
+            & cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a -t x86_64 -o platform/android/app/src/main/jniLibs build -p nokcam_core --release
+            if ($LASTEXITCODE -ne 0) { throw "Сборка Rust-ядра завершилась с ошибкой $LASTEXITCODE" }
+        } finally {
+            Pop-Location
+        }
+    }
     Write-Host "Сборка debug-APK..."
     Push-Location $androidDir
     try {

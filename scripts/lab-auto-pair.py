@@ -60,8 +60,10 @@ def main() -> int:
 
     hub_port = free_port()
     cam_port = free_port()
+    created_forwards: list[tuple[str, int]] = []
     try:
         adb(args.adb, args.hub, "forward", f"tcp:{hub_port}", "tcp:47833")
+        created_forwards.append((args.hub, hub_port))
         with urllib.request.urlopen(f"http://127.0.0.1:{hub_port}/lab/pair_payload", timeout=15) as resp:
             offer = json.loads(resp.read().decode("utf-8"))
         payload = offer.get("payload") or {}
@@ -70,6 +72,7 @@ def main() -> int:
             return 1
 
         adb(args.adb, args.cam, "forward", f"tcp:{cam_port}", "tcp:47833")
+        created_forwards.append((args.cam, cam_port))
         req_body = json.dumps(
             {
                 "ip": payload.get("ip", ""),
@@ -97,7 +100,7 @@ def main() -> int:
         print(f"Ошибка автосопряжения: {exc}", file=sys.stderr)
         return 1
     finally:
-        for serial, port in ((args.hub, hub_port), (args.cam, cam_port)):
+        for serial, port in created_forwards:
             try:
                 adb(args.adb, serial, "forward", "--remove", f"tcp:{port}")
             except Exception as cleanup_exc:
