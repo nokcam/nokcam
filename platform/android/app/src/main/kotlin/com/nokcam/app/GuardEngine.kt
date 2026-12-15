@@ -39,6 +39,7 @@ object GuardEngine {
         }
     }
     private var cameraRunning = false
+    @Volatile private var recordAudioWanted = false
     private var motionMonitor: MotionSensorMonitor? = null
     @Volatile private var cachedTgIp: String? = null
     @Volatile private var cachedTgIpAt = 0L
@@ -468,6 +469,9 @@ object GuardEngine {
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
     }
 
+    /** Включена ли запись звука в настройках охраны (нужен тип FGS microphone на Android 14+). */
+    fun isRecordAudioEnabled(): Boolean = recordAudioWanted
+
     fun setPreviewEnabled(enabled: Boolean) {
         localPreviewWanted = enabled
         cameraController?.previewEnabled = enabled || liveSessionActive
@@ -571,6 +575,7 @@ object GuardEngine {
             val guardMode = state.optString("guard", "off")
             if (settings != null) {
                 cameraController?.recordAudioEnabled = settings.optBoolean("record_audio", false)
+                recordAudioWanted = settings.optBoolean("record_audio", false)
                 cameraController?.flashInDark = settings.optBoolean("flash_in_dark", false)
                 cameraController?.eventClipSecs = settings.optLong("event_clip_secs", 15L)
                 NativeBridge.setRecordingState(
