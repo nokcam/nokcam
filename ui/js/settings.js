@@ -1171,6 +1171,30 @@
   });
   NK.applyTheme();
   NK.render();
+  // Одноразовая шторка «Что нового» после обновления (ТЗ 5.13): без повторного онбординга.
+  if (bridge && bridge.getAppUpdateInfo) {
+    try {
+      var upd = JSON.parse(bridge.getAppUpdateInfo());
+      if (upd && upd.should_show) {
+        if (!state.onboarded) {
+          bridge.markWhatsNewSeen(upd.code);
+        } else {
+          var notes = (state.lang === "ru" ? upd.notes_ru : upd.notes_en) || [];
+          var ru = state.lang === "ru";
+          NK.openSheet('<h2>' + (ru ? "nokcam обновлён до " : "nokcam updated to ") + esc(upd.version) + '</h2>' +
+            '<ul style="padding-left:20px;margin:8px 0 14px;color:var(--on-surface-variant)">' +
+            notes.map(function (n) { return '<li style="margin-bottom:6px">' + esc(n) + '</li>'; }).join("") + '</ul>' +
+            '<button class="btn" onclick="NokcamUI.ackWhatsNew(' + upd.code + ',true)">' + (ru ? "Открыть темы оформления" : "Open color themes") + '</button>' +
+            '<button class="btn ghost" onclick="NokcamUI.ackWhatsNew(' + upd.code + ',false)">' + (ru ? "Понятно" : "Got it") + '</button>');
+        }
+      }
+    } catch (e) {}
+  }
+  NokcamUI.ackWhatsNew = function (code, openThemes) {
+    if (bridge && bridge.markWhatsNewSeen) bridge.markWhatsNewSeen(code);
+    NK.closeSheet();
+    if (openThemes) { state.tab = "settings"; NK.render(); }
+  };
   setInterval(function () {
     if (state.step !== "main" || state.subScreen === "zones" || state.overlay) return;
     var prev = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) + ":" + state.core.connection_online : "";

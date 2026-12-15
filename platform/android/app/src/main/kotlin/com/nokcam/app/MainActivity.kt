@@ -553,6 +553,40 @@ class MainActivity : FragmentActivity() {
             return wifi.connectionInfo.rssi
         }
 
+        /** Информация о свежем обновлении приложения для одноразовой шторки «Что нового» (ТЗ 5.13). */
+        @JavascriptInterface
+        fun getAppUpdateInfo(): String {
+            return try {
+                val pi = packageManager.getPackageInfo(packageName, 0)
+                val code = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    pi.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION") pi.versionCode.toLong()
+                }.toInt()
+                val seen = prefs.getInt("last_whats_new_code", 0)
+                org.json.JSONObject()
+                    .put("code", code)
+                    .put("version", pi.versionName ?: "0.1.0")
+                    .put("should_show", code > seen)
+                    .put("notes_ru", org.json.JSONArray()
+                        .put("Бесшовный переход между Wi-Fi и 4G без разрыва охраны")
+                        .put("Передача управления другому телефону по PIN-коду")
+                        .put("Три цветовые темы интерфейса в настройках внешнего вида"))
+                    .put("notes_en", org.json.JSONArray()
+                        .put("Seamless Wi-Fi ↔ 4G switching without dropping guard")
+                        .put("Transfer system control to another phone with a PIN")
+                        .put("Three color themes in appearance settings"))
+                    .toString()
+            } catch (e: Exception) {
+                "{\"should_show\":false}"
+            }
+        }
+
+        @JavascriptInterface
+        fun markWhatsNewSeen(code: Int) {
+            prefs.edit().putInt("last_whats_new_code", code).apply()
+        }
+
         @JavascriptInterface
         fun setPin(pin: String): Boolean {
             return if (pin.length == 4 && pin.all { it.isDigit() }) {
