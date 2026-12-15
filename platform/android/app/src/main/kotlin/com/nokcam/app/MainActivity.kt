@@ -1675,6 +1675,22 @@ class MainActivity : FragmentActivity() {
             }
         }
 
+        /** Запросить свежие дежурные обложки со всех камер системы для мультивью. */
+        @JavascriptInterface
+        fun refreshRemoteCovers(): Boolean {
+            return try {
+                val ctx = applicationContext
+                Thread {
+                    try { GuardEngine.requestStandbyCovers(ctx) } catch (e: Exception) {
+                        android.util.Log.w("nokcam", "Ошибка обновления обложек: ${e.message}")
+                    }
+                }.start()
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
+
         /** Поставить зону на охрану или снять с охраны (зонированная охрана, ТЗ 5.11). */
         @JavascriptInterface
         fun setZoneGuard(zone: String, armed: Boolean): Boolean {

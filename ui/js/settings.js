@@ -405,8 +405,14 @@
     setLang: function (l) { state.lang = l; NK.persist(); NK.render(); },
     setTheme: function (th) { state.theme = th; NK.persist(); NK.applyTheme(); NK.render(); },
     setPalette: function (pl) { state.palette = pl; NK.persist(); NK.applyTheme(); NK.render(); },
-    toggleZoneGuard: function (zone, armed) {
-      if (bridge && bridge.setZoneGuard) {
+    refreshCovers: function () {
+      if (bridge && bridge.refreshRemoteCovers) {
+        bridge.refreshRemoteCovers();
+        NK.toast(state.lang === "ru" ? "Запрашиваем свежие кадры с камер…" : "Requesting fresh frames from cameras…");
+        setTimeout(function () { NK.refreshCore(); NK.render(); }, 3000);
+      }
+    },
+    toggleZoneGuard: function (zone, armed) {      if (bridge && bridge.setZoneGuard) {
         var ok = bridge.setZoneGuard(zone, !!armed);
         if (ok) {
           NK.toast(armed
