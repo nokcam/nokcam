@@ -95,6 +95,9 @@
         '<button class="btn secondary" onclick="NokcamUI.openUrl(\'https://t.me/BotFather?text=/newbot\')">1. @BotFather → /newbot</button>' +
         '<label class="field-label">2. API Token</label>' +
         '<input type="password" id="tgToken" placeholder="123456789:AA..." autocomplete="off">' +
+        '<p class="muted" style="font-size:12.5px;margin-top:8px">' + (lang === "ru"
+          ? "Важно: после сохранения откройте диалог с вашим ботом в Telegram и нажмите «Запустить» (/start) — без этого бот не сможет отправлять вам тревоги."
+          : "Important: after saving, open your bot chat in Telegram and tap Start (/start) — otherwise the bot cannot send you alerts.") + '</p>' +
         '<p id="tokenError" class="danger-text" style="display:none;font-size:13px"></p>' +
         '<button class="btn" onclick="NokcamUI.saveToken()">' + t("save") + "</button></div>";
     } else if (state.step === "nowhere") {
