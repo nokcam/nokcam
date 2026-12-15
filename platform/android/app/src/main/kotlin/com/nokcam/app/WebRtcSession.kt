@@ -557,11 +557,10 @@ object WebRtcSession {
                         pc.setRemoteDescription(SdpObserver { }, SessionDescription(SessionDescription.Type.ANSWER, answer.optString("sdp")))
                         // В части сборок WebRTC колбэк onAddTrack не вызывается — забираем треки напрямую из ресиверов.
                         pc.receivers?.forEach { attachTrack(it.track()) }
-                        // Если UDP не проходит через симметричный NAT 4G без TURN, ICE может висеть бесконечно.
-                        // Через 9 с закрываем чёрный экран и откатываемся на MJPEG через P2P-туннель.
+                        // Если UDP не проходит через NAT (ICE подключился, но кадров нет), через 9 с откатываемся.
                         main.postDelayed({
-                            if (viewerRenderer != null && !viewerIceConnected && viewerFramesReceived == 0) {
-                                Log.w(TAG, "WebRTC ICE не подключился за 9 с — откат на MJPEG")
+                            if (viewerRenderer != null && viewerFramesReceived == 0) {
+                                Log.w(TAG, "WebRTC не дал кадров за 9 с (ICE=$viewerIceConnected) — откат на H.264/MJPEG")
                                 stopViewer()
                                 onError()
                             }

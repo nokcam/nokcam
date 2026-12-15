@@ -1107,9 +1107,9 @@ class MainActivity : FragmentActivity() {
             runOnUiThread {
                 container.addView(panel, lp)
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    // Если WebRTC через 6 с не дал медиа (например, CGNAT на 4G) — включаем H.264 через P2P.
-                    if (liveOverlay === panel && !WebRtcSession.isViewerConnected() && WebRtcSession.viewerFramesReceived == 0) {
-                        Log.w("nokcam", "WebRTC не дал медиа за 6 с — переключаемся на H.264 через P2P")
+                    // Если за 6 с не пришло ни одного кадра (CGNAT, NAT-хот-спот или мёртвый UDP) — включаем H.264 через P2P.
+                    if (liveOverlay === panel && WebRtcSession.viewerFramesReceived == 0) {
+                        Log.w("nokcam", "WebRTC не дал ни одного кадра за 6 с (ICE=${WebRtcSession.isViewerConnected()}) — переключаемся на H.264 через P2P")
                         stopWebRtcLive()
                         if (!startH264Live(deviceId)) {
                             webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
