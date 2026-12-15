@@ -178,6 +178,10 @@
           '<div class="row"><span class="label">' + (lang === "ru" ? "Язык" : "Language") + '</span><div class="chips" style="margin:0"><button class="chip ' + (lang === "ru" ? "active" : "") + '" onclick="NokcamUI.setLang(\'ru\')">RU</button><button class="chip ' + (lang === "en" ? "active" : "") + '" onclick="NokcamUI.setLang(\'en\')">EN</button></div></div>' +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Тема оформления" : "Theme") + '</span><div class="chips" style="margin:0">' +
             [["auto", "Auto"], ["light", "☀"], ["dark", "◐"]].map(function (th) { return '<button class="chip ' + (state.theme === th[0] ? "active" : "") + '" onclick="NokcamUI.setTheme(\'' + th[0] + '\')">' + th[1] + "</button>"; }).join("") + "</div></div>" +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Цветовое направление" : "Color palette") + '</span><div class="chips" style="margin:0">' +
+            [["forest", lang === "ru" ? "Лес" : "Forest"], ["graphite", lang === "ru" ? "Графит" : "Graphite"], ["home", lang === "ru" ? "Очаг" : "Home"]].map(function (pl) {
+              return '<button class="chip ' + ((state.palette || "forest") === pl[0] ? "active" : "") + '" onclick="NokcamUI.setPalette(\'' + pl[0] + '\')">' + pl[1] + '</button>';
+            }).join("") + "</div></div>" +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Режим «Незаметно»" : "Stealth mode") + '</span>' + toggleHtml(!!st.stealth_mode, "NokcamUI.toggleStealth()") + "</div>" +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Перенос настроек" : "Transfer settings") + '</span><div style="display:flex;gap:6px"><button class="btn sm secondary" onclick="NokcamUI.exportSettings()">' + (lang === "ru" ? "Выгрузить" : "Export") + '</button><button class="btn sm secondary" onclick="NokcamUI.importSettings()">' + (lang === "ru" ? "Загрузить" : "Import") + "</button></div></div>" +
           '<p class="muted">nokcam 0.1.0 · AGPL-3.0 · github.com/nokcam/nokcam</p>') +
@@ -400,6 +404,7 @@
     },
     setLang: function (l) { state.lang = l; NK.persist(); NK.render(); },
     setTheme: function (th) { state.theme = th; NK.persist(); NK.applyTheme(); NK.render(); },
+    setPalette: function (pl) { state.palette = pl; NK.persist(); NK.applyTheme(); NK.render(); },
     enableCam: function () { if (bridge) bridge.startCamera(); else { state.cameraGranted = true; NK.persist(); NK.render(); } },
     enableMic: function () { if (bridge && bridge.requestMicrophonePermission) bridge.requestMicrophonePermission(); },
     startPreFlight: function () {
