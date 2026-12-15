@@ -897,7 +897,13 @@ object GuardEngine {
                         val zonePrefix = if (zone.isNotBlank() && zone != "Основная") "$zone · " else ""
                         val caption = "🚨 Движение · $zonePrefix$place"
                         val sent = NativeBridge.sendTelegramAlert(token, ownerId, pending.id, caption, pending.thumb, pending.path)
-                        if (sent) removeUnsentAlert(ctx, pending.id) else noteOutageStart(ctx)
+                        if (sent) {
+                            Log.i("nokcam", "Тревога ${pending.id} отправлена в Telegram")
+                            removeUnsentAlert(ctx, pending.id)
+                        } else {
+                            Log.w("nokcam", "Не удалось отправить тревогу ${pending.id} в Telegram — остаётся в очереди")
+                            noteOutageStart(ctx)
+                        }
                     }
                 }
                 // Перепроверяем роль прямо перед запросом: узел мог уступить управление, пока задача ждала в очереди.
