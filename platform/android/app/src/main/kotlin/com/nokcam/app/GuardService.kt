@@ -91,16 +91,22 @@ class GuardService : Service() {
         GuardWatchdog.ensureWakeOnChargeJob(applicationContext)
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasCamera = androidx.core.content.ContextCompat.checkSelfPermission(
-                this, android.Manifest.permission.CAMERA,
+            val hasCamera = GuardEngine.hasCameraPermission()
+            val hasMic = GuardEngine.isRecordAudioEnabled() && androidx.core.content.ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.RECORD_AUDIO,
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            val type = if (hasCamera && GuardEngine.hasCameraPermission()) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                // Android 14+: фоновый старт с типом camera запрещён без активного доступа к камере.
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            } else {
-                0
+            var type = 0
+            if (hasCamera) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (hasMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            if (type == 0) {
+                type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    // Android 14+: фоновый старт с типом camera/microphone запрещён без видимого окна.
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                } else {
+                    0
+                }
             }
             try {
                 startForeground(NOTIFICATION_ID, notification, type)
