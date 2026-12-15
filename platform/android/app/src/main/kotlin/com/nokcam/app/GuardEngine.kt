@@ -358,7 +358,9 @@ object GuardEngine {
                     org.json.JSONObject()
                         .put("device_id", "hub")
                         .put("epoch", sync.optLong("epoch", 1L))
-                        .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
+                        .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray())
+                        // Передаём актуальный P2P-адрес хаба (включая релей после перехода на 4G).
+                        .put("hub_p2p", P2pTransport.peerAddrJson() ?: ""),
                     secret,
                 )
                 // Если преемник уже принял роль хаба с большей эпохой — возвращаем управление ему.
