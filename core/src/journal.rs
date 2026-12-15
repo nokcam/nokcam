@@ -21,6 +21,7 @@ pub struct JournalEntry {
 pub struct EventJournal {
     path: PathBuf,
     max_entries: usize,
+    write_lock: std::sync::Mutex<()>,
 }
 
 impl EventJournal {
@@ -30,10 +31,21 @@ impl EventJournal {
         Ok(Self {
             path: root.join("journal.jsonl"),
             max_entries,
+            write_lock: std::sync::Mutex::new(()),
         })
     }
 
-    pub fn append(&self, entry: &JournalEntry) -> io::Result<()> {
+    /// Идемпотентная запись: повторная досылка того же `event_id` (camera_id + event_seq)
+    /// после разрыва или при встрече изолированных веток не создаёт дубль.
+    /// Возвращает `true`, если запись добавлена, и `false`, если `event_id` уже есть в журнале.
+    pub fn append(&self, entry: &JournalEntry) -> io::Result<bool> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| io::Error::other("Журнал событий заблокирован после паники"))?;
+        if !entry.event_id.is_empty() && self.contains_id(&entry.event_id)? {
+            return Ok(false);
+        }
         let mut line = serde_json::to_string(entry)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         line.push('\n');
@@ -43,7 +55,23 @@ impl EventJournal {
             .open(&self.path)?;
         file.write_all(line.as_bytes())?;
         file.sync_data()?;
-        self.trim_if_needed()
+        self.trim_if_needed()?;
+        Ok(true)
+    }
+
+    fn contains_id(&self, event_id: &str) -> io::Result<bool> {
+        if !self.path.exists() {
+            return Ok(false);
+        }
+        let file = fs::File::open(&self.path)?;
+        for line in io::BufReader::new(file).lines().map_while(Result::ok) {
+            if let Ok(entry) = serde_json::from_str::<JournalEntry>(&line) {
+                if entry.event_id == event_id {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Последние `limit` записей, свежие первыми; повреждённые строки пропускаются.
@@ -117,5 +145,27 @@ mod tests {
         assert_eq!(recent.len(), 3);
         assert_eq!(recent[0].event_id, "e5");
         assert_eq!(journal.count_since(400).unwrap(), 2);
+    }
+
+    #[test]
+    fn duplicate_event_id_is_ignored_on_resend() {
+        let tmp = TempDir::new().unwrap();
+        let journal = EventJournal::new(tmp.path(), 10).unwrap();
+        let entry = JournalEntry {
+            event_id: "cam-1:42".to_string(),
+            timestamp_ms: 1_000,
+            place: "Прихожая".to_string(),
+            kind: "motion".to_string(),
+            snapshot: None,
+            video: None,
+        };
+        assert!(journal.append(&entry).unwrap());
+        assert!(!journal.append(&entry).unwrap());
+        // Повторная досылка после перезапуска узла тоже не должна создавать дубль.
+        let reopened = EventJournal::new(tmp.path(), 10).unwrap();
+        assert!(!reopened.append(&entry).unwrap());
+        let recent = journal.recent(10).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].event_id, "cam-1:42");
     }
 }
