@@ -431,6 +431,16 @@ object LanHubServer {
                                         "Hub", sync.optString("system_id", ""), secret, newEpoch, order, System.currentTimeMillis(),
                                     )
                                     prefs.edit().putLong("epoch", newEpoch).putString("successor_order", order).apply()
+                                    val botToken = req.optString("bot_token", "")
+                                    if (botToken.isNotBlank()) {
+                                        // Токен пришёл по защищённому каналу от предыдущего головного — сохраняем в Keystore, не логируя.
+                                        SecretStore(ctx).putToken(botToken)
+                                        ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).edit()
+                                            .putLong("owner_chat_id", req.optLong("owner_chat_id", 0L))
+                                            .putLong("update_offset", req.optLong("update_offset", 0L))
+                                            .apply()
+                                        Log.i("nokcam", "Токен Telegram-бота передан новому головному узлу")
+                                    }
                                     GuardEngine.onBecameHub(ctx)
                                     Log.i("nokcam", "Узел назначен новым головным по команде владельца (эпоха $newEpoch)")
                                     respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("epoch", newEpoch))
