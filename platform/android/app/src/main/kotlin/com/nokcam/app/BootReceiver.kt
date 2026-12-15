@@ -11,9 +11,10 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         GuardWatchdog.ensureWakeOnChargeJob(context)
         GuardWatchdog.schedule(context)
-        if (!context.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
-                .getBoolean("guard_armed", false)
-        ) {
+        val armed = context.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
+            .getBoolean("guard_armed", false)
+        Log.i("nokcam", "BootReceiver: BOOT_COMPLETED получен, охрана armed=$armed")
+        if (!armed) {
             return
         }
         try {
