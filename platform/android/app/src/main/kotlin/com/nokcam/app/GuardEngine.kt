@@ -345,11 +345,12 @@ object GuardEngine {
         val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
         val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
         val secret = LanHubServer.sharedSecret
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         for (i in 0 until devices.length()) {
             val d = devices.optJSONObject(i) ?: continue
             if (d.optString("role") == "Console") continue
             try {
-                LanCameraClient.callCamera(
+                val resp = LanCameraClient.callCamera(
                     ctx, d, "/remote/hub_claim",
                     org.json.JSONObject()
                         .put("device_id", "hub")
@@ -357,6 +358,26 @@ object GuardEngine {
                         .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
                     secret,
                 )
+                // Если преемник уже принял роль хаба с большей эпохой — возвращаем управление ему.
+                if (resp.optBoolean("ok") && !resp.optBoolean("stepped_down") && resp.optBoolean("is_hub")) {
+                    val peerEpoch = resp.optLong("current_epoch", 0L)
+                    val orderArr = resp.optJSONArray("successor_order") ?: org.json.JSONArray()
+                    val localId = prefs.getString("device_id", "").orEmpty()
+                    if (peerEpoch > sync.optLong("epoch", 1L) &&
+                        NativeBridge.syncFromHub(localId, d.optString("id"), peerEpoch, orderArr.toString(), System.currentTimeMillis())
+                    ) {
+                        Log.w("nokcam", "Камера ${d.optString("id")} уже является хабом с эпохой $peerEpoch — уступаем ей управление")
+                        val peerAddr = d.optString("p2p_addr", "").takeIf { it.isNotBlank() && it != "null" } ?: ""
+                        prefs.edit()
+                            .putString("hub_ip", d.optString("address", ""))
+                            .putString("hub_p2p", peerAddr)
+                            .putLong("epoch", peerEpoch)
+                            .putString("successor_order", orderArr.toString())
+                            .apply()
+                        onSteppedDownToCamera(ctx)
+                        return
+                    }
+                }
             } catch (e: Exception) {
                 Log.w("nokcam", "Не удалось уведомить камеру ${d.optString("id")} о хабе: ${e.message}")
             }

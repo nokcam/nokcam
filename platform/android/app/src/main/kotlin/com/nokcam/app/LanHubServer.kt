@@ -315,7 +315,17 @@ object LanHubServer {
                                     Log.w("nokcam", "Получен вышестоящий хаб — уступаем роль координатора")
                                     GuardEngine.onSteppedDownToCamera(ctx)
                                 }
-                                respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("stepped_down", steppedDown))
+                                val resp = JSONObject().put("ok", true).put("stepped_down", steppedDown)
+                                // Если мы сами уже приняли роль хаба, сообщаем старому хабу свою эпоху, чтобы он уступил управление.
+                                if (!steppedDown && ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                                        .getString("local_role", "Hub") == "Hub"
+                                ) {
+                                    val sync = JSONObject(NativeBridge.getHubSyncJson())
+                                    resp.put("is_hub", true)
+                                        .put("current_epoch", sync.optLong("epoch", 1L))
+                                        .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray())
+                                }
+                                respond(s.getOutputStream(), 200, resp)
                             }
                             "/remote/guard" -> {
                                 val armed = JSONObject(body).optBoolean("armed", false)
