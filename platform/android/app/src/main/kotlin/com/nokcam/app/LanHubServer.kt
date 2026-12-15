@@ -436,6 +436,10 @@ object LanHubServer {
                                     NativeBridge.adoptSystemTicket(
                                         "Hub", sync.optString("system_id", ""), secret, newEpoch, order, System.currentTimeMillis(),
                                     )
+                                    req.optJSONArray("peer_devices")?.let { arr ->
+                                        val imported = NativeBridge.importHubDevices(arr.toString())
+                                        Log.i("nokcam", "Импортировано камер от предыдущего хаба: $imported")
+                                    }
                                     prefs.edit().putLong("epoch", newEpoch).putString("successor_order", order).apply()
                                     val botToken = req.optString("bot_token", "")
                                     if (botToken.isNotBlank()) {

@@ -29,6 +29,16 @@ object LanCameraClient {
         // Поднимаем P2P-клиент заранее, чтобы передать «мозгу» наш настоящий публичный ключ и p2p_addr.
         // Даже при вводе кода вручную или поиске через NSD камера получает адрес для прямого P2P-эфира.
         P2pTransport.ensureClient(ctx, p2pAddrJson.orEmpty())
+        if (p2pAddrJson?.contains("\"Relay\"") == true) {
+            // При сопряжении с удалённым хабом (4G) ждём выбора собственного релея (до 2,5 с),
+            // чтобы в реестр хаба не уходил «сырой» адрес только с локальным IP до готовности релея.
+            val waitUntil = System.currentTimeMillis() + 2_500L
+            while (System.currentTimeMillis() < waitUntil) {
+                val cur = P2pTransport.clientPeerAddrJson() ?: break
+                if (cur.contains("\"Relay\"")) break
+                Thread.sleep(150)
+            }
+        }
         val ownKey = P2pTransport.clientStatus().optString("endpoint_id", "").ifEmpty {
             "local-${android.os.Build.MODEL}"
         }

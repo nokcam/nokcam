@@ -54,6 +54,7 @@ object GuardEngine {
     @Volatile private var homePreviewActive = false
     @Volatile private var smoothLoopRunning = false
     private val p2pCheckRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val tgPollInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val previewExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var lowPowerTier = false
     @Volatile private var lastNetworkChangeAtMs = 0L
@@ -353,8 +354,21 @@ object GuardEngine {
 
     /** Узел принял роль нового головного по команде владельца: поднимаем сервер и P2P-координатор. */
     fun onBecameHub(ctx: Context) {
+        val state = org.json.JSONObject(NativeBridge.homeStateJson())
+        val localId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .getString("device_id", "").orEmpty()
+        val peers = org.json.JSONArray()
+        val arr = state.optJSONArray("devices")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val d = arr.optJSONObject(i) ?: continue
+                if (d.optString("role") == "Console" || d.optString("id") == localId) continue
+                if (d.optString("p2p_addr").isNotBlank()) peers.put(d)
+            }
+        }
         ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-            .edit().putString("local_role", "Hub").remove("hub_ip").remove("hub_p2p").apply()
+            .edit().putString("local_role", "Hub").remove("hub_ip").remove("hub_p2p")
+            .putString("peer_directory", peers.toString()).apply()
         P2pTransport.stop()
         LanHubServer.start(ctx)
         P2pTransport.ensureHub(ctx)
@@ -392,10 +406,17 @@ object GuardEngine {
 
         // Передаём управление ботом новому головному (токен идёт только по защищённому shared_secret каналу).
         val tgPrefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
+        val peerDevices = org.json.JSONArray()
+        for (i in 0 until devices.length()) {
+            val d = devices.optJSONObject(i) ?: continue
+            if (d.optString("id") != targetDeviceId) peerDevices.put(d)
+        }
         val becomeReq = org.json.JSONObject()
             .put("hub_id", targetDeviceId)
             .put("epoch", newEpoch)
             .put("successor_order", newOrder)
+            // Переносим реестр камер старого хаба, чтобы новый головной сразу видел всю систему.
+            .put("peer_devices", peerDevices)
         SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() }?.let { token ->
             becomeReq.put("bot_token", token)
                 .put("owner_chat_id", tgPrefs.getLong("owner_chat_id", 0L))
@@ -861,6 +882,7 @@ object GuardEngine {
             return
         }
 
+        if (!tgPollInFlight.compareAndSet(false, true)) return
         ioExecutor.execute {
             try {
                 ensureTelegramIp()
@@ -877,9 +899,10 @@ object GuardEngine {
                         if (sent) removeUnsentAlert(ctx, pending.id) else noteOutageStart(ctx)
                     }
                 }
-                if (!isHub) {
-                    // Команды бота и getUpdates обрабатывает только активный головной узел,
-                    // чтобы подчинённая камера не сдвигала offset и не перехватывала команды.
+                // Перепроверяем роль прямо перед запросом: узел мог уступить управление, пока задача ждала в очереди.
+                val stillHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                    .getString("local_role", "Hub") == "Hub"
+                if (!isHub || !stillHub) {
                     NativeBridge.setConnectionState(lastTgError == null, readUnsentAlerts(ctx).size)
                     return@execute
                 }
@@ -887,12 +910,17 @@ object GuardEngine {
                 val response = org.json.JSONObject(NativeBridge.pollTelegram(token, ownerId, offset))
                 if (!response.optBoolean("ok")) {
                     noteOutageStart(ctx)
-                    if (response.optBoolean("fatal")) {
+                    val errText = response.optString("error", "неизвестная ошибка")
+                    if (errText.contains("409")) {
+                        // Другой узел ещё дожимает getUpdates после смены роли — короткая пауза вместо гонки запросов.
+                        fatalTgUntil = System.currentTimeMillis() + 5_000L
+                        Log.w("nokcam", "Telegram 409 Conflict при смене хаба — пауза опроса на 5 с")
+                    } else if (response.optBoolean("fatal")) {
                         // Отозванный ключ или заблокированный бот: не долбимся каждые 2 с, повтор через минуту.
                         fatalTgUntil = System.currentTimeMillis() + 60_000L
                         Log.w("nokcam", "Фатальная ошибка Telegram — повтор опроса через 60 с")
                     }
-                    lastTgError = response.optString("error", "неизвестная ошибка")
+                    lastTgError = errText
                     Log.w("nokcam", "Опрос Telegram не удался: $lastTgError")
                 } else {
                     lastTgOkAt = System.currentTimeMillis()
@@ -955,6 +983,8 @@ object GuardEngine {
                 }
             } catch (e: Exception) {
                 Log.w("nokcam", "Сбой фонового опроса Telegram", e)
+            } finally {
+                tgPollInFlight.set(false)
             }
         }
     }
