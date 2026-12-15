@@ -63,6 +63,7 @@
     motionOk: false,
     settings: saved.settings || { nightFrom: "22:00", nightTo: "07:00", quotaMb: 512 },
     theme: saved.theme || "auto",
+    palette: saved.palette || "forest",
     lang: saved.lang || ((navigator.language || "ru").slice(0, 2) === "en" ? "en" : "ru"),
     core: null,
     storage: null,
@@ -111,6 +112,7 @@
   function applyTheme() {
     var dark = state.theme === "dark" || (state.theme === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    document.documentElement.setAttribute("data-palette", state.palette || "forest");
   }
   if (window.matchMedia) {
     var mq = window.matchMedia("(prefers-color-scheme: dark)");

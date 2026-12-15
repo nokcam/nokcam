@@ -69,6 +69,35 @@
   --scrim: rgba(0, 0, 0, 0.6);
 }
 
+/* Альтернативная палитра B: Студийный графит (Anker Soundcore / Audio-Technica). */
+[data-palette="graphite"] {
+  --primary: #a8642c; --on-primary: #ffffff; --primary-container: #f0e2d3; --on-primary-container: #5c320e;
+  --secondary-container: #e8e6e1; --on-secondary-container: #2b2a27;
+  --surface: #f3f2ef; --surface-lowest: #fbfaf8; --surface-low: #edebe6; --surface-container: #e5e2dc; --surface-high: #dbd7cf;
+  --on-surface: #1e1e1c; --on-surface-variant: #66645e; --outline: #8a877f; --outline-variant: #ddd9d2;
+}
+[data-palette="graphite"][data-theme="dark"] {
+  --primary: #e0a372; --on-primary: #2a1709; --primary-container: #33261c; --on-primary-container: #f0c39d;
+  --secondary-container: #26282c; --on-secondary-container: #e6e4df;
+  --surface: #121315; --surface-lowest: #1a1c1f; --surface-low: #1e2125; --surface-container: #222529; --surface-high: #2c3035;
+  --on-surface: #eceae6; --on-surface-variant: #9b9d9f; --outline: #76797d; --outline-variant: #2c3035;
+}
+
+/* Альтернативная палитра C: Домашний очаг (Apple Home / Яндекс Умный дом). */
+[data-palette="home"] {
+  --primary: #2f6fed; --on-primary: #ffffff; --primary-container: #e2ebfd; --on-primary-container: #163f96;
+  --secondary-container: #e7e9ed; --on-secondary-container: #26282c;
+  --surface: #f2f3f5; --surface-lowest: #ffffff; --surface-low: #eceef1; --surface-container: #e4e7eb; --surface-high: #dadee3;
+  --on-surface: #1c1c1e; --on-surface-variant: #6e6e73; --outline: #7c7f86; --outline-variant: #e2e4e8;
+  --shape-md: 14px; --shape-lg: 20px; --shape-xl: 28px;
+}
+[data-palette="home"][data-theme="dark"] {
+  --primary: #7aa5ff; --on-primary: #0c1b38; --primary-container: #1b2c4d; --on-primary-container: #c2d6ff;
+  --secondary-container: #24272e; --on-secondary-container: #e6e9ef;
+  --surface: #101114; --surface-lowest: #1b1d22; --surface-low: #1f2228; --surface-container: #24272e; --surface-high: #2d313a;
+  --on-surface: #f2f3f5; --on-surface-variant: #9a9ea7; --outline: #7a7e87; --outline-variant: #2a2d34;
+}
+
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; padding: 0; }
 body {
