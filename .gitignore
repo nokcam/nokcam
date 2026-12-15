@@ -46,3 +46,4 @@ Thumbs.db
 __pycache__/
 *.pyc
 .playwright-mcp/
+tools-scratch/
