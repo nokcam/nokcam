@@ -374,7 +374,6 @@ object LanHubServer {
                                 )
                                 if (steppedDown) {
                                     Log.w("nokcam", "Получен вышестоящий хаб — уступаем роль координатора")
-                                    GuardEngine.onSteppedDownToCamera(ctx)
                                 } else if (LanCameraClient.isPaired(ctx)) {
                                     // Хаб прислал актуальный P2P-адрес (например, появился релей после перехода на 4G).
                                     val newHubP2p = req.optString("hub_p2p", "").takeIf { it.isNotBlank() && it != "null" }
@@ -396,6 +395,13 @@ object LanHubServer {
                                         .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray())
                                 }
                                 respond(s.getOutputStream(), 200, resp)
+                                if (steppedDown) {
+                                    // Сначала отдаём ответ в туннель, и только потом останавливаем P2P-узел.
+                                    Thread {
+                                        Thread.sleep(400)
+                                        GuardEngine.onSteppedDownToCamera(ctx)
+                                    }.start()
+                                }
                             }
                             "/remote/guard" -> {
                                 val req = JSONObject(body)
@@ -441,9 +447,13 @@ object LanHubServer {
                                             .apply()
                                         Log.i("nokcam", "Токен Telegram-бота передан новому головному узлу")
                                     }
-                                    GuardEngine.onBecameHub(ctx)
                                     Log.i("nokcam", "Узел назначен новым головным по команде владельца (эпоха $newEpoch)")
                                     respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("epoch", newEpoch))
+                                    // Не разрываем P2P-туннель до отправки ответа старому хабу.
+                                    Thread {
+                                        Thread.sleep(400)
+                                        GuardEngine.onBecameHub(ctx)
+                                    }.start()
                                 }
                             }
                             "/remote/live" -> {
