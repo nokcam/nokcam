@@ -105,6 +105,15 @@ object P2pTransport {
     fun clientPeerAddrJson(): String? =
         NativeBridge.getP2pClientAddr().takeIf { it.isNotBlank() && it.startsWith("{") && !it.contains("\"error\"") }
 
+    /** Передать в iroh сигнал ConnectivityManager о смене Wi-Fi/4G без пересоздания QUIC-узла. */
+    fun notifyNetworkChange() {
+        try {
+            NativeBridge.notifyP2pNetworkChange()
+        } catch (e: Exception) {
+            Log.w(TAG, "Ошибка уведомления P2P о смене сети: ${e.message}")
+        }
+    }
+
     /** Открыть отдельный P2P-туннель с головного устройства к конкретной камере. */
     fun ensurePeerTunnel(deviceId: String, peerAddrJson: String): Int {
         val ctx = appContext ?: return 0
