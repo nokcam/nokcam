@@ -25,6 +25,13 @@ import java.io.File
 
 class MainActivity : FragmentActivity() {
 
+    companion object {
+        const val EXTRA_BOOT_RECOVERY = "com.nokcam.app.EXTRA_BOOT_RECOVERY"
+    }
+
+    @Volatile private var userInteracted = false
+    private var recoveryMinimizeRunnable: Runnable? = null
+
     private lateinit var webView: WebView
     private var rootLayout: FrameLayout? = null
     private val prefs by lazy { getSharedPreferences("nokcam", Context.MODE_PRIVATE) }
@@ -179,12 +186,44 @@ class MainActivity : FragmentActivity() {
         root.addView(webView, FrameLayout.LayoutParams(-1, -1))
         webView.loadUrl("file:///android_asset/index.html")
         webView.postDelayed({ handleOAuthIntent(intent) }, 600)
+        handleBootRecovery(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleOAuthIntent(intent)
+        handleBootRecovery(intent)
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.action == android.view.MotionEvent.ACTION_DOWN) userInteracted = true
+        return super.dispatchTouchEvent(ev)
+    }
+
+    /** Автоподъём охраны на Android 14/15+: окно по FSI легально запускает FGS, затем сворачивается, чтобы экран погас. */
+    private fun handleBootRecovery(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_BOOT_RECOVERY, false) != true) return
+        intent.removeExtra(EXTRA_BOOT_RECOVERY)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
+        Log.i("nokcam", "Запуск по полноэкранному вызову: восстанавливаем охрану из видимого окна")
+        GuardEngine.init(applicationContext)
+        syncGuardFromCore()
+        recoveryMinimizeRunnable?.let { rootLayout?.removeCallbacks(it) }
+        val task = Runnable {
+            if (!userInteracted && !isFinishing) {
+                Log.i("nokcam", "Охрана восстановлена — сворачиваем окно, чтобы экран погас")
+                moveTaskToBack(true)
+            }
+        }
+        recoveryMinimizeRunnable = task
+        rootLayout?.postDelayed(task, 10_000L)
     }
 
     private fun handleOAuthIntent(intent: Intent?) {
