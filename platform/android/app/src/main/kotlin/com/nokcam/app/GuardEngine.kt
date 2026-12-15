@@ -640,6 +640,10 @@ object GuardEngine {
             val state = org.json.JSONObject(NativeBridge.homeStateJson())
             val settings = state.optJSONObject("settings")
             val guardMode = state.optString("guard", "off")
+            // Держим флаг для BootReceiver/GuardWatchdog всегда свежим: охрану могли включить через
+            // armNow(), /remote/guard или Telegram, когда onResume() активности не вызывался.
+            ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
+                .edit().putBoolean("guard_armed", guardMode != "off").apply()
             if (settings != null) {
                 cameraController?.recordAudioEnabled = settings.optBoolean("record_audio", false)
                 recordAudioWanted = settings.optBoolean("record_audio", false)
