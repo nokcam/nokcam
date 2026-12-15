@@ -485,6 +485,16 @@
       }
       NK.toast(lang === "ru" ? "Хаб недоступен по сети" : "Hub unreachable");
     },
+    peerCamLive: function (peerId) {
+      var lang = state.lang;
+      if (bridge && bridge.startPeerCameraLive) {
+        if (bridge.startPeerCameraLive(peerId)) {
+          NK.toast(lang === "ru" ? "H.264 · прямой эфир с камеры через P2P" : "H.264 · direct P2P camera live");
+          return;
+        }
+      }
+      NK.toast(lang === "ru" ? "Камера недоступна по P2P" : "Camera unreachable over P2P");
+    },
     remoteCamLive: function (id) {
       var lang = state.lang;
       state.lastLiveCamId = id;
