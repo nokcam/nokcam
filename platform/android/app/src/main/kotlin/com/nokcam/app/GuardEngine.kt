@@ -390,13 +390,19 @@ object GuardEngine {
         }
         if (localId.isNotEmpty()) newOrder.put(localId)
 
+        // Передаём управление ботом новому головному (токен идёт только по защищённому shared_secret каналу).
+        val tgPrefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
+        val becomeReq = org.json.JSONObject()
+            .put("hub_id", targetDeviceId)
+            .put("epoch", newEpoch)
+            .put("successor_order", newOrder)
+        SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() }?.let { token ->
+            becomeReq.put("bot_token", token)
+                .put("owner_chat_id", tgPrefs.getLong("owner_chat_id", 0L))
+                .put("update_offset", tgPrefs.getLong("update_offset", 0L))
+        }
         val resp = LanCameraClient.callCamera(
-            ctx, cam, "/remote/become_hub",
-            org.json.JSONObject()
-                .put("hub_id", targetDeviceId)
-                .put("epoch", newEpoch)
-                .put("successor_order", newOrder),
-            LanHubServer.sharedSecret,
+            ctx, cam, "/remote/become_hub", becomeReq, LanHubServer.sharedSecret,
         )
         if (!resp.optBoolean("ok")) {
             return org.json.JSONObject().put("ok", false)
@@ -793,18 +799,7 @@ object GuardEngine {
                         }
                         if (localId.isNotEmpty() && NativeBridge.checkHubFailover(localId, reachable.toString(), now)) {
                             Log.w("nokcam", "Хаб молчит >45 с — этот узел принимает роль головного устройства")
-                            // Синхронизируем роль в настройках и UI: иначе устройство осталось бы «камерой» без хаба.
-                            prefs.edit()
-                                .putString("local_role", "Hub")
-                                .remove("hub_ip")
-                                .remove("hub_p2p")
-                                .apply()
-                            P2pTransport.stop()
-                            LanHubServer.start(ctx)
-                            P2pTransport.ensureHub(ctx)
-                            webView?.post {
-                                webView?.evaluateJavascript("window.onHubRoleChanged && window.onHubRoleChanged()", null)
-                            }
+                            onBecameHub(ctx)
                         }
                     }
                 }
@@ -852,6 +847,8 @@ object GuardEngine {
         val token = SecretStore(ctx).getToken()
         val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
         val ownerId = prefs.getLong("owner_chat_id", 0L)
+        val isHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .getString("local_role", "Hub") == "Hub"
         if (token == null) {
             // Без Telegram устройство всё равно «на связи», если у него есть интернет или живой P2P-туннель до «мозга».
             val linked = EmergencyCellular.hasInternet(ctx) || P2pTransport.clientStatus().optBoolean("running")
@@ -879,6 +876,12 @@ object GuardEngine {
                         val sent = NativeBridge.sendTelegramAlert(token, ownerId, pending.id, caption, pending.thumb, pending.path)
                         if (sent) removeUnsentAlert(ctx, pending.id) else noteOutageStart(ctx)
                     }
+                }
+                if (!isHub) {
+                    // Команды бота и getUpdates обрабатывает только активный головной узел,
+                    // чтобы подчинённая камера не сдвигала offset и не перехватывала команды.
+                    NativeBridge.setConnectionState(lastTgError == null, readUnsentAlerts(ctx).size)
+                    return@execute
                 }
 
                 val response = org.json.JSONObject(NativeBridge.pollTelegram(token, ownerId, offset))
