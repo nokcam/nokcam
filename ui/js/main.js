@@ -113,13 +113,11 @@
             '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.renameRemoteCam(\'' + esc(dev.id) + '\')">✏️ ' + (lang === "ru" ? "Переименовать" : "Rename") + '</button>' +
             '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.remoteCamRemove(\'' + esc(dev.id) + '\')">' + (lang === "ru" ? "Удалить" : "Remove") + '</button></div>'
           : "";
-        var dot = dev.online ? "🟢" : "🔴";
         var connCls = dev.online ? "ok" : "err";
         if (dev.online && bridge && bridge.getLinkQuality) {
           try {
             var lq = JSON.parse(bridge.getLinkQuality(dev.id, true));
-            if (lq.level === "fair") { dot = "🟡"; connCls = "warn"; }
-            if (lq.level === "poor") { dot = "🟠"; connCls = "warn"; }
+            if (lq.level === "fair" || lq.level === "poor") connCls = "warn";
           } catch (e) {}
         }
         var ago = fmtAgo(dev.last_seen_ms, lang);
