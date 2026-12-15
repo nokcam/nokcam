@@ -399,7 +399,8 @@ object GuardEngine {
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
                 lastNetworkChangeAtMs = System.currentTimeMillis()
-                Log.i("nokcam", "Сеть изменилась (onAvailable) — обновим P2P-адреса через 3 с")
+                Log.i("nokcam", "Сеть изменилась (onAvailable) — уведомляем iroh и обновим P2P-адреса через 3 с")
+                ioExecutor.execute { P2pTransport.notifyNetworkChange() }
                 mainHandler.postDelayed({
                     ioExecutor.execute {
                         try {
@@ -417,7 +418,8 @@ object GuardEngine {
 
             override fun onLost(network: android.net.Network) {
                 lastNetworkChangeAtMs = System.currentTimeMillis()
-                Log.i("nokcam", "Сеть потеряна (onLost) — ждём переподключения, роль узла не меняем")
+                Log.i("nokcam", "Сеть потеряна (onLost) — уведомляем iroh для переключения на живой путь, роль узла не меняем")
+                ioExecutor.execute { P2pTransport.notifyNetworkChange() }
             }
         }
         try {
