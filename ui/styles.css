@@ -147,7 +147,7 @@ p { margin: 0 0 10px; color: var(--on-surface-variant); }
   width: 100%; min-height: 48px; padding: 12px 20px; margin-top: 8px;
   border-radius: 999px; background: var(--primary); color: var(--on-primary);
   font-weight: 600; font-size: var(--fs-title-md); letter-spacing: -0.01em;
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
   box-shadow: 0 3px 10px rgba(15, 107, 87, 0.18);
   transition: background 0.2s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, opacity 0.15s ease;
 }
@@ -365,15 +365,15 @@ body.standby-active main { padding: 0; max-width: none; }
   color: inherit; opacity: 0.85; font-size: 12px; font-weight: 500; text-decoration: underline;
 }
 [data-theme="dark"] .home-control { border-color: rgba(255,255,255,0.05); box-shadow: 0 4px 14px rgba(0,0,0,0.18); }
-.hc-status { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.hc-status { display: flex; align-items: center; flex: 1; min-width: 0; overflow: hidden; }
 .hc-icon {
-  width: 38px; height: 38px; border-radius: 12px; flex: none;
+  width: 38px; height: 38px; border-radius: 12px; flex: none; margin-right: 10px;
   display: flex; align-items: center; justify-content: center;
   background: var(--primary-container); color: var(--on-primary-container);
 }
 .hc-icon svg.ic { width: 21px; height: 21px; }
-.hc-text { display: flex; flex-direction: column; min-width: 0; }
-.hc-text b { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }
+.hc-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.hc-text b { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hc-text span { font-size: 12px; color: var(--on-surface-variant); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hc-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .hc-siren {
@@ -386,7 +386,7 @@ body.standby-active main { padding: 0; max-width: none; }
 
 .home-quick { display: flex; gap: 6px; margin-bottom: 8px; flex: none; }
 .hq-btn {
-  flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px;
+  flex: 1; display: flex; align-items: center; justify-content: center;
   min-height: 36px; padding: 0 8px; border-radius: 12px;
   background: var(--surface-low); border: 1px solid var(--outline-variant);
   color: var(--on-surface-variant); font-size: 12px; font-weight: 500;
@@ -537,10 +537,9 @@ body.standby-active main { padding: 0; max-width: none; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
-/* WebView Android 7 (Chrome < 84) игнорирует flex gap — отступы иконкам задаём через margin. */
-@supports not (gap: 8px) {
-  .btn svg.ic, .hq-btn svg.ic, .hc-status .hc-icon + div { margin-right: 6px; }
-}
+/* Отступ иконки от текста в кнопках через margin: Chrome 66–83 поддерживает gap только в Grid, но не в Flexbox. */
+.btn svg.ic { flex-shrink: 0; margin-right: 8px; }
+.hq-btn svg.ic { flex-shrink: 0; margin-right: 6px; }
 
 @media (min-width: 860px) {
   body { padding-left: 224px; }
