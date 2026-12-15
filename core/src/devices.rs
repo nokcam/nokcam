@@ -407,6 +407,36 @@ impl DeviceRegistry {
         self.pairing = None;
     }
 
+    /// Перенос реестра камер от предыдущего хаба при назначении нового головного:
+    /// новый «мозг» сразу видит все камеры системы, не дожидаясь их повторного сопряжения.
+    pub fn import_peer_directory(&mut self, peers: Vec<PeerDevice>) -> usize {
+        let mut imported = 0;
+        for peer in peers {
+            if peer.id.trim().is_empty() || peer.role == DeviceRole::Console {
+                continue;
+            }
+            if let Some(existing) = self.devices.iter_mut().find(|d| d.id == peer.id) {
+                if peer.last_seen_ms >= existing.last_seen_ms {
+                    existing.online = peer.online;
+                    existing.last_seen_ms = peer.last_seen_ms;
+                }
+                if peer.p2p_addr.is_some() {
+                    existing.p2p_addr = peer.p2p_addr;
+                }
+                if peer.address.is_some() {
+                    existing.address = peer.address;
+                }
+                existing.name = peer.name;
+                existing.zone = peer.zone;
+                existing.epoch = peer.epoch;
+            } else {
+                self.devices.push(peer);
+            }
+            imported += 1;
+        }
+        imported
+    }
+
     /// Камера получила сигнал от текущего «мозга».
     pub fn note_hub_alive(&mut self, epoch: u64, now_ms: i64) -> bool {
         if epoch < self.current_epoch {
@@ -669,6 +699,33 @@ mod tests {
         ));
         assert_eq!(reg.current_epoch, 2);
         assert_eq!(reg.local_role, DeviceRole::Hub);
+    }
+
+    #[test]
+    fn import_peer_directory_merges_hub_cameras() {
+        let mut reg = DeviceRegistry::default();
+        let peer = PeerDevice {
+            id: "cam-garage".into(),
+            name: "Гараж".into(),
+            role: DeviceRole::Camera,
+            zone: "Гараж".into(),
+            address: Some("192.168.1.20".into()),
+            public_key: "pk-garage".into(),
+            p2p_addr: Some("{\"id\":\"abc\"}".into()),
+            last_seen_ms: 1_000,
+            online: true,
+            watchdog_alerted: false,
+            epoch: 2,
+        };
+        assert_eq!(reg.import_peer_directory(vec![peer.clone()]), 1);
+        assert_eq!(reg.devices.len(), 1);
+        assert_eq!(reg.devices[0].name, "Гараж");
+        // Повторный импорт обновляет существующую запись, а не плодит дубли.
+        let mut updated = peer;
+        updated.name = "Гараж №2".into();
+        assert_eq!(reg.import_peer_directory(vec![updated]), 1);
+        assert_eq!(reg.devices.len(), 1);
+        assert_eq!(reg.devices[0].name, "Гараж №2");
     }
 
     #[test]

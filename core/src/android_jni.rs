@@ -927,6 +927,26 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_adoptSystemTicket(
     1
 }
 
+/// Импорт реестра камер от предыдущего хаба при передаче роли нового головного.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_importHubDevices(
+    mut env: JNIEnv,
+    _class: JClass,
+    peers_json: JString,
+) -> jint {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let Ok(raw) = env.get_string(&peers_json).map(String::from) else {
+        return 0;
+    };
+    let peers: Vec<crate::devices::PeerDevice> = serde_json::from_str(&raw).unwrap_or_default();
+    let count = rt.devices.import_peer_directory(peers);
+    let _ = rt.persist();
+    count as jint
+}
+
 /// Синхронизация от вышестоящего хаба: возвращает true, если этот узел должен уступить роль координатора.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_syncFromHub(
