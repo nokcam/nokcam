@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use iroh::RelayMode;
-use iroh::{Endpoint, EndpointAddr, SecretKey, endpoint::presets};
+use iroh::{Endpoint, EndpointAddr, SecretKey, Watcher as _, endpoint::presets};
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
+use tokio::time::Duration;
 
 const ALPN: &[u8] = b"nokcam-p2p/1";
 const KEY_FILE: &str = "p2p_key.bin";
@@ -43,6 +44,7 @@ pub struct P2pNode {
     mode: P2pMode,
     local_port: u16,
     last_error: Arc<std::sync::Mutex<Option<String>>>,
+    latest_addr: Arc<std::sync::Mutex<EndpointAddr>>,
 }
 
 fn load_or_create_key(root: &Path) -> Result<SecretKey, String> {
@@ -239,12 +241,15 @@ impl P2pNode {
             (P2pMode::Hub, ep, 0)
         };
 
+        let latest_addr = spawn_addr_tracker(&endpoint, &runtime);
+
         Ok(Self {
             runtime,
             endpoint,
             mode,
             local_port,
             last_error,
+            latest_addr,
         })
     }
 
@@ -261,8 +266,25 @@ impl P2pNode {
     }
 
     pub fn endpoint_addr_json(&self) -> Result<String, String> {
-        serde_json::to_string(&self.endpoint.addr())
-            .map_err(|e| format!("Ошибка сериализации P2P-адреса: {e}"))
+        let guard = self
+            .latest_addr
+            .lock()
+            .map_err(|_| "Кэш P2P-адреса временно заблокирован".to_string())?;
+        serde_json::to_string(&*guard).map_err(|e| format!("Ошибка сериализации P2P-адреса: {e}"))
+    }
+
+    /// Уведомить iroh о смене сети ОС (Wi-Fi ↔ 4G): netwatch перечитает интерфейсы и релей.
+    pub fn notify_network_change(&self) {
+        self.runtime.block_on(self.endpoint.network_change());
+    }
+
+    /// Дождаться подключения к домашнему релею (чтобы адрес для QR содержал Relay).
+    pub fn wait_online(&self, timeout: Duration) -> bool {
+        self.runtime.block_on(async {
+            tokio::time::timeout(timeout, self.endpoint.online())
+                .await
+                .is_ok()
+        })
     }
 
     pub fn status(&self) -> P2pStatus {
@@ -282,6 +304,29 @@ impl P2pNode {
     pub fn shutdown(self) {
         self.runtime.block_on(self.endpoint.close());
     }
+}
+
+/// Следит за `endpoint.watch_addr()` и обновляет кэш адреса при выборе релея или смене сети.
+fn spawn_addr_tracker(
+    endpoint: &Endpoint,
+    runtime: &Runtime,
+) -> Arc<std::sync::Mutex<EndpointAddr>> {
+    let latest = Arc::new(std::sync::Mutex::new(endpoint.addr()));
+    let slot = Arc::clone(&latest);
+    let mut watcher = endpoint.watch_addr();
+    let closed = endpoint.closed();
+    runtime.spawn(async move {
+        closed
+            .run_until(async move {
+                while let Ok(addr) = watcher.updated().await {
+                    if let Ok(mut guard) = slot.lock() {
+                        *guard = addr;
+                    }
+                }
+            })
+            .await;
+    });
+    latest
 }
 
 async fn run_hub_loop(
@@ -395,6 +440,25 @@ mod tests {
 
         let second = P2pNode::start_local(dir.path(), None, 0, allow).unwrap();
         assert_eq!(id1, second.endpoint_id());
+    }
+
+    #[test]
+    fn network_change_keeps_endpoint_id_and_cached_addr() {
+        let dir = tempfile::tempdir().unwrap();
+        let allow: PeerAllowlist = Arc::new(|_| true);
+        let node = P2pNode::start_local(dir.path(), None, 0, allow).unwrap();
+        let before_id = node.endpoint_id();
+        let before_addr = node.endpoint_addr_json().unwrap();
+
+        // Имитируем сигнал Android ConnectivityManager: узел остаётся тем же,
+        // а кэшированный адрес остаётся валидным EndpointAddr с тем же ключом.
+        node.notify_network_change();
+        let parsed: EndpointAddr =
+            serde_json::from_str(&node.endpoint_addr_json().unwrap()).unwrap();
+        assert_eq!(node.endpoint_id(), before_id);
+        assert_eq!(parsed.id.to_string(), before_id);
+        assert!(before_addr.contains(&before_id));
+        assert!(!node.wait_online(Duration::from_millis(100)));
     }
 
     #[test]

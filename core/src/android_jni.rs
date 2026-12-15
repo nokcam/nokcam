@@ -1290,6 +1290,27 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pClientStatus(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_notifyP2pNetworkChange(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    // На Android нативный netwatch не получает события ConnectivityManager сам:
+    // вызываем network_change() на всех живых QUIC-узлах (без пересоздания ключей и портов).
+    for cell in [p2p_hub_cell(), p2p_client_cell()] {
+        if let Ok(guard) = cell.lock() {
+            if let Some(node) = guard.as_ref() {
+                node.notify_network_change();
+            }
+        }
+    }
+    if let Ok(tunnels) = peer_tunnels_cell().lock() {
+        for (_, (_, node)) in tunnels.iter() {
+            node.notify_network_change();
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopP2pClient(
     _env: JNIEnv,
     _class: JClass,
