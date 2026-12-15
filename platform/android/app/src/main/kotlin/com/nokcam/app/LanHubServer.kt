@@ -314,6 +314,15 @@ object LanHubServer {
                                 if (steppedDown) {
                                     Log.w("nokcam", "Получен вышестоящий хаб — уступаем роль координатора")
                                     GuardEngine.onSteppedDownToCamera(ctx)
+                                } else if (LanCameraClient.isPaired(ctx)) {
+                                    // Хаб прислал актуальный P2P-адрес (например, появился релей после перехода на 4G).
+                                    val newHubP2p = req.optString("hub_p2p", "").takeIf { it.isNotBlank() && it != "null" }
+                                    val oldHubP2p = prefs.getString("hub_p2p", "").orEmpty()
+                                    if (newHubP2p != null && newHubP2p != oldHubP2p) {
+                                        prefs.edit().putString("hub_p2p", newHubP2p).apply()
+                                        Log.i("nokcam", "Получен обновлённый P2P-адрес хаба — переподключаем туннель")
+                                        Thread { P2pTransport.ensureClient(ctx, newHubP2p) }.start()
+                                    }
                                 }
                                 val resp = JSONObject().put("ok", true).put("stepped_down", steppedDown)
                                 // Если мы сами уже приняли роль хаба, сообщаем старому хабу свою эпоху, чтобы он уступил управление.
