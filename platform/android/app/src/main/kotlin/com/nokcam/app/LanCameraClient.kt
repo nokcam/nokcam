@@ -297,6 +297,21 @@ object LanCameraClient {
             val list = (0 until arr.length()).map { arr.getString(it) }
             editor.putString("successor_order", org.json.JSONArray(list).toString())
         }
+        // Обновляем список соседних камер: уже подключённые устройства узнают о новых камерах без повторного сопряжения.
+        json.optJSONArray("devices")?.let { arr ->
+            val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            val localId = prefs.getString("device_id", "").orEmpty()
+            val peers = org.json.JSONArray()
+            for (i in 0 until arr.length()) {
+                val d = arr.optJSONObject(i) ?: continue
+                val p2p = d.optString("p2p_addr")
+                if (d.optString("role") == "Console") continue
+                if (d.optString("id") == localId) continue
+                if (p2p.isNullOrBlank() || p2p == "null") continue
+                peers.put(d)
+            }
+            editor.putString("peer_directory", peers.toString())
+        }
         editor.putLong("hub_last_seen_ms", now)
         editor.apply()
     }

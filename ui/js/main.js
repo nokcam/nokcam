@@ -79,8 +79,8 @@
             ? '<div class="cam-tile-actions">' +
               '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.peerCamLive(\'' + esc(p.id) + '\')">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button></div>'
             : "";
-          pushZone(localZone);
-          groups[localZone].push(
+          pushZone(p.zone || localZone);
+          groups[p.zone || localZone].push(
             '<div class="cam-tile' + (pExpanded ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'' + esc(pKey) + '\')">' +
             '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Прямой P2P" : "Direct P2P") + '</span></div>' +
             '<div class="cam-tile-meta"><b>' + esc(p.name || "Camera") + '</b>' +
