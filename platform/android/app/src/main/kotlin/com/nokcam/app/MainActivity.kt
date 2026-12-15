@@ -1401,20 +1401,37 @@ class MainActivity : FragmentActivity() {
                 setBackgroundColor(0x99000000.toInt())
             }
             val player = H264PlayerView(this@MainActivity)
-            var gotFirstFrame = false
-            player.onError = { err ->
-                Log.w("nokcam", "H.264 ($label) ошибка: $err")
-                runOnUiThread {
-                    stopWebRtcLive()
-                    android.widget.Toast.makeText(this@MainActivity, "Камера недоступна: $err", android.widget.Toast.LENGTH_SHORT).show()
-                }
-            }
-            player.onFirstFrame = { gotFirstFrame = true }
             val statsView = android.widget.TextView(this@MainActivity).apply {
                 textSize = 12f
                 setTextColor(android.graphics.Color.WHITE)
                 setBackgroundColor(0x99000000.toInt())
                 setPadding(14, 6, 14, 6)
+            }
+            var gotFirstFrame = false
+            var retryCount = 0
+            player.onError = { err ->
+                Log.w("nokcam", "H.264 ($label) ошибка: $err (повтор $retryCount)")
+                if (retryCount < 4 && h264Player === player) {
+                    // Переход Wi-Fi ↔ 4G занимает несколько секунд на миграцию QUIC — ждём туннель, а не закрываем эфир.
+                    retryCount++
+                    runOnUiThread {
+                        if (h264Player === player) {
+                            statsView.text = "H.264 ($label) · переподключение… ($retryCount/4)"
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                if (h264Player === player) player.start(url)
+                            }, 3_000L)
+                        }
+                    }
+                } else {
+                    runOnUiThread {
+                        stopWebRtcLive()
+                        android.widget.Toast.makeText(this@MainActivity, "Камера недоступна: $err", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            player.onFirstFrame = {
+                gotFirstFrame = true
+                retryCount = 0
             }
             player.onStats = { fps, kbps, delayMs, rot ->
                 runOnUiThread {
