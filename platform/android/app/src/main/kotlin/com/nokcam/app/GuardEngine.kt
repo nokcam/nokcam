@@ -55,6 +55,8 @@ object GuardEngine {
     private val p2pCheckRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private val previewExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var lowPowerTier = false
+    @Volatile private var lastNetworkChangeAtMs = 0L
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
     fun latestLiveFrame(): Pair<ByteArray, Long>? {
         val bytes = latestLiveJpeg ?: return null
@@ -205,6 +207,7 @@ object GuardEngine {
         val flash = cameras.any { it.hasFlashUnit() }
         NativeBridge.initRuntime(File(app.filesDir, "events").absolutePath, flash)
         P2pTransport.init(app)
+        registerNetworkMonitor(app)
         // WebRTC инициализируется лениво при первом открытии «Вживую», чтобы не держать нативный стек в памяти на 2 ГБ устройствах.
 
         val owner = ServiceLifecycleOwner().also { it.start() }
@@ -381,6 +384,45 @@ object GuardEngine {
             } catch (e: Exception) {
                 Log.w("nokcam", "Не удалось уведомить камеру ${d.optString("id")} о хабе: ${e.message}")
             }
+        }
+    }
+
+    /** Отслеживаем переключения Wi-Fi ↔ 4G: даём iroh время на миграцию и сразу обновляем адреса у соседей. */
+    private fun registerNetworkMonitor(app: Context) {
+        if (networkCallback != null) return
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val request = android.net.NetworkRequest.Builder()
+            .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                lastNetworkChangeAtMs = System.currentTimeMillis()
+                Log.i("nokcam", "Сеть изменилась (onAvailable) — обновим P2P-адреса через 3 с")
+                mainHandler.postDelayed({
+                    ioExecutor.execute {
+                        try {
+                            if (LanCameraClient.isPaired(app)) {
+                                LanCameraClient.pingHub(app)
+                            } else if (P2pTransport.status().optBoolean("running")) {
+                                announceHubPresence(app)
+                            }
+                        } catch (e: Exception) {
+                            Log.w("nokcam", "Ошибка обновления P2P после смены сети: ${e.message}")
+                        }
+                    }
+                }, 3_000L)
+            }
+
+            override fun onLost(network: android.net.Network) {
+                lastNetworkChangeAtMs = System.currentTimeMillis()
+                Log.i("nokcam", "Сеть потеряна (onLost) — ждём переподключения, роль узла не меняем")
+            }
+        }
+        try {
+            cm.registerNetworkCallback(request, callback)
+            networkCallback = callback
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось зарегистрировать сетевой монитор: ${e.message}")
         }
     }
 
@@ -626,10 +668,17 @@ object GuardEngine {
                 ioExecutor.execute {
                     val pingOk = LanCameraClient.pingHub(ctx)
                     // Если хаб молчит >45 с и этот узел следующий в очереди — принимаем роль головного.
+                    // Но только если собственная сеть стабильна ≥30 с и у нас есть выход в интернет:
+                    // иначе при переключении Wi-Fi ↔ 4G или пропаже своего WAN камера создавала бы ложный хаб.
                     val now = System.currentTimeMillis()
                     val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                     val lastSeen = prefs.getLong("hub_last_seen_ms", 0L)
+                    val networkStable = now - lastNetworkChangeAtMs > 30_000L
                     if (!pingOk && lastSeen > 0L && now - lastSeen > 45_000L && !H264StreamSession.active) {
+                        if (!networkStable || !EmergencyCellular.hasInternet(ctx)) {
+                            Log.i("nokcam", "Хаб молчит >45 с, но сеть нестабильна или нет интернета — откладываем смену роли")
+                            return@execute
+                        }
                         val localId = prefs.getString("device_id", "").orEmpty()
                         // Проверяем, жив ли кто-то из предшественников в очереди, чтобы каскад мог перейти дальше.
                         val reachable = org.json.JSONArray()
