@@ -455,6 +455,9 @@ object LanHubServer {
                             req.optString("role", "Camera"),
                             req.optString("zone", "Основная"),
                         )
+                        if (res.optBoolean("ok")) {
+                            GuardEngine.notifyLanPaired(res)
+                        }
                         respond(s.getOutputStream(), 200, res)
                     }
                     method == "POST" && path == "/hub/camera/live" -> {

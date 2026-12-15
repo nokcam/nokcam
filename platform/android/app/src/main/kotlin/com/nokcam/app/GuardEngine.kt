@@ -332,6 +332,13 @@ object GuardEngine {
     /** Текущий кадр PreviewView для лёгкой обложки на главной (вызывать из главного потока). */
     fun currentPreviewBitmap(): android.graphics.Bitmap? = previewView?.bitmap
 
+    /** Уведомить открытый WebView об успешном сопряжении из debug-эндпоинта стенда. */
+    fun notifyLanPaired(res: org.json.JSONObject) {
+        webView?.post {
+            webView?.evaluateJavascript("window.onLanPaired && window.onLanPaired($res)", null)
+        }
+    }
+
     /** Преемник уступил роль вышестоящему хабу: переключаем настройки и возвращаем клиентский туннель. */
     fun onSteppedDownToCamera(ctx: Context) {
         ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
