@@ -178,6 +178,12 @@ input[type="text"], input[type="password"], input[type="number"], input[type="ti
   background: var(--surface-lowest); color: var(--on-surface); font-size: var(--fs-title-md); outline: none;
 }
 input:focus { border: 2px solid var(--primary); padding: 11px 13px; }
+select.input {
+  width: 100%; min-height: 48px; padding: 10px 12px; margin-top: 6px;
+  border-radius: var(--shape-sm); border: 1px solid var(--outline);
+  background: var(--surface-lowest); color: var(--on-surface); font-size: var(--fs-title-md); outline: none;
+}
+select.input:focus { border: 2px solid var(--primary); padding: 9px 11px; }
 input[type="range"] { width: 100%; accent-color: var(--primary); margin: 10px 0 4px; }
 .field-label { font-size: var(--fs-label); font-weight: 500; color: var(--on-surface-variant); display: block; margin-top: 12px; }
 
