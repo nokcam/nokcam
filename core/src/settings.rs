@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::motion::{CELL_COUNT, MotionConfig};
 use crate::night::{NightConfig, NightSchedule};
 
+/// Текущая версия схемы настроек (v1 → v2: автозаполнение новых полей из значений по умолчанию).
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RestartReason {
     CameraChanged,
@@ -68,7 +71,7 @@ fn default_auto_emergency() -> u32 {
 impl Default for DeviceSettings {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: CURRENT_SCHEMA_VERSION,
             place_name: "Камера 1".to_string(),
             place_outside: false,
             camera_id: None,
@@ -160,11 +163,53 @@ impl DeviceSettings {
     }
 
     pub fn import_public_json(json: &str) -> Result<Self, String> {
-        let mut parsed: Self =
+        let mut raw: serde_json::Value =
             serde_json::from_str(json).map_err(|e| format!("Файл настроек повреждён: {e}"))?;
+        let obj = raw
+            .as_object_mut()
+            .ok_or_else(|| "Файл настроек должен быть JSON-объектом".to_string())?;
+        let file_version = obj
+            .get("schema_version")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1) as u32;
+        if file_version > CURRENT_SCHEMA_VERSION {
+            return Err(format!(
+                "Файл настроек создан в более новой версии nokcam (схема {file_version} > {CURRENT_SCHEMA_VERSION})"
+            ));
+        }
+        // Автозаполнение отсутствующих полей (включая вложенные night_schedule/night_config)
+        // значениями по умолчанию: старые конфиги не требуют ручной донастройки после обновления.
+        let defaults = serde_json::to_value(DeviceSettings::default())
+            .map_err(|e| format!("Ошибка шаблона настроек: {e}"))?;
+        fill_missing_fields(&mut raw, &defaults);
+        if let Some(obj) = raw.as_object_mut() {
+            obj.insert(
+                "schema_version".to_string(),
+                serde_json::Value::from(CURRENT_SCHEMA_VERSION),
+            );
+        }
+        let mut parsed: Self =
+            serde_json::from_value(raw).map_err(|e| format!("Файл настроек повреждён: {e}"))?;
         parsed.place_name = parsed.place_name.trim().to_string();
         parsed.validate()?;
         Ok(parsed)
+    }
+}
+
+/// Рекурсивно заполняет отсутствующие поля объекта значениями из шаблона по умолчанию.
+fn fill_missing_fields(target: &mut serde_json::Value, defaults: &serde_json::Value) {
+    if let (Some(t), Some(d)) = (target.as_object_mut(), defaults.as_object()) {
+        for (key, def_val) in d {
+            match t.get_mut(key) {
+                Some(existing) if existing.is_object() && def_val.is_object() => {
+                    fill_missing_fields(existing, def_val);
+                }
+                Some(_) => {}
+                None => {
+                    t.insert(key.clone(), def_val.clone());
+                }
+            }
+        }
     }
 }
 
@@ -211,6 +256,41 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn legacy_config_v1_gets_missing_fields_from_defaults() {
+        // Старый экспорт v1 без flash_in_dark, таймаутов ролика и вложенных полей night_config.
+        let legacy = r#"{
+            "schema_version": 1,
+            "place_name": "  Дача  ",
+            "sensitivity": 70,
+            "night_config": {}
+        }"#;
+        let migrated = DeviceSettings::import_public_json(legacy).unwrap();
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(migrated.place_name, "Дача");
+        assert_eq!(migrated.sensitivity, 70);
+        assert_eq!(migrated.quota_mb, 512);
+        assert_eq!(migrated.exit_delay_secs, 60);
+        assert_eq!(migrated.event_clip_secs, 15);
+        assert!(!migrated.flash_in_dark);
+        assert_eq!(migrated.night_config, NightConfig::default());
+
+        // Даже если schema_version отсутствует совсем (самый ранний формат) — файл читается.
+        let ancient = DeviceSettings::import_public_json(r#"{"place_name":"Гараж"}"#).unwrap();
+        assert_eq!(ancient.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(ancient.place_name, "Гараж");
+    }
+
+    #[test]
+    fn config_from_newer_app_version_is_rejected() {
+        let future = format!(
+            r#"{{"schema_version": {}, "place_name": "Дом"}}"#,
+            CURRENT_SCHEMA_VERSION + 1
+        );
+        let err = DeviceSettings::import_public_json(&future).unwrap_err();
+        assert!(err.contains("более новой версии"));
+    }
 
     #[test]
     fn settings_roundtrip_and_hot_vs_restart() {
