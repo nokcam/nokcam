@@ -532,6 +532,13 @@ body.standby-active main { padding: 0; max-width: none; }
 h1, h2, .hero-title, .hc-text b { letter-spacing: -0.015em; }
 .hab-timer, .standby-rec, .hab-timer small { font-variant-numeric: tabular-nums; }
 
+.status-pill { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.status-pill.sp-warn { background: var(--warning-container); color: var(--on-warning-container); }
+.status-pill.sp-ok { background: var(--primary-container); color: var(--on-primary-container); }
+.status-pill.sp-muted { background: var(--surface-container); color: var(--on-surface-variant); }
+.event-row { margin: 0 -10px; padding-left: 10px; padding-right: 10px; border-radius: 12px; transition: background 0.15s ease; }
+.event-row:active { background: var(--state-press); }
+
 /* Планшет и большие экраны: настоящее мультивью 2×2 с широкими обложками 16:9. */
 @media (min-width: 720px) {
   .home-cam-area .cam-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

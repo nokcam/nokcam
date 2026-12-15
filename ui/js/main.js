@@ -381,13 +381,13 @@
     var list = filtered.length === 0
       ? '<p class="muted" style="margin:8px 0 0">' + (lang === "ru" ? "Под выбранный фильтр ничего не попало." : "Nothing matches this filter.") + "</p>"
       : filtered.map(function (e) {
-          var st = e.status === "false_alarm" ? '<span class="muted">' + (lang === "ru" ? "Ложная" : "False") + "</span>"
-            : e.status === "confirmed" ? '<span class="ok-text">' + (lang === "ru" ? "Подтверждена" : "Confirmed") + "</span>"
-            : e.status === "active" ? '<span class="warn-text">' + (lang === "ru" ? "Ждёт реакции" : "Active") + "</span>"
-            : '<span class="muted">' + (lang === "ru" ? "Закрыта" : "Closed") + "</span>";
-          return '<div class="row" style="cursor:pointer" onclick="NokcamUI.openEvent(\'' + e.id + '\')">' +
+          var st = e.status === "false_alarm" ? '<span class="status-pill sp-muted">' + (lang === "ru" ? "Ложная" : "False") + "</span>"
+            : e.status === "confirmed" ? '<span class="status-pill sp-ok">' + (lang === "ru" ? "Подтверждена" : "Confirmed") + "</span>"
+            : e.status === "active" ? '<span class="status-pill sp-warn">' + (lang === "ru" ? "Ждёт реакции" : "Active") + "</span>"
+            : '<span class="status-pill sp-muted">' + (lang === "ru" ? "Закрыта" : "Closed") + "</span>";
+          return '<div class="row event-row" style="cursor:pointer" onclick="NokcamUI.openEvent(\'' + e.id + '\')">' +
             '<div style="display:flex;gap:12px;align-items:center;min-width:0">' + NK.thumbFor(e) +
-            '<div><b>' + fmtTime(e.started_at_ms) + ' · ' + (lang === "ru" ? "Движение" : "Motion") + '</b><div style="font-size:13px">' + st + '</div></div></div>' +
+            '<div><b style="font-variant-numeric:tabular-nums">' + fmtTime(e.started_at_ms) + ' · ' + (lang === "ru" ? "Движение" : "Motion") + '</b><div style="margin-top:4px">' + st + '</div></div></div>' +
             ic("chevron", true) + "</div>";
         }).join("");
 
