@@ -629,7 +629,31 @@ object GuardEngine {
                     val lastSeen = prefs.getLong("hub_last_seen_ms", 0L)
                     if (!pingOk && lastSeen > 0L && now - lastSeen > 45_000L && !H264StreamSession.active) {
                         val localId = prefs.getString("device_id", "").orEmpty()
-                        if (localId.isNotEmpty() && NativeBridge.checkHubFailover(localId, "[]", now)) {
+                        // Проверяем, жив ли кто-то из предшественников в очереди, чтобы каскад мог перейти дальше.
+                        val reachable = org.json.JSONArray()
+                        val orderJson = org.json.JSONObject(NativeBridge.getHubSyncJson()).optJSONArray("successor_order")
+                        val dir = org.json.JSONArray(prefs.getString("peer_directory", "[]") ?: "[]")
+                        val hubSecret = SecretStore(ctx).getSecret("hub_shared_secret")
+                        if (orderJson != null && !hubSecret.isNullOrEmpty()) {
+                            for (j in 0 until orderJson.length()) {
+                                val candId = orderJson.optString(j)
+                                if (candId == localId) break
+                                for (k in 0 until dir.length()) {
+                                    val peer = dir.optJSONObject(k) ?: continue
+                                    if (peer.optString("id") == candId &&
+                                        LanCameraClient.callCamera(ctx, peer, "/ping", org.json.JSONObject(), hubSecret).optBoolean("ok")
+                                    ) {
+                                        reachable.put(candId)
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        if (reachable.length() == 0 && localId.isNotEmpty()) {
+                            // Все предшественники молчат — текущий узел является первым доступным в очереди.
+                            reachable.put(localId)
+                        }
+                        if (localId.isNotEmpty() && NativeBridge.checkHubFailover(localId, reachable.toString(), now)) {
                             Log.w("nokcam", "Хаб молчит >45 с — этот узел принимает роль головного устройства")
                             // Синхронизируем роль в настройках и UI: иначе устройство осталось бы «камерой» без хаба.
                             prefs.edit()

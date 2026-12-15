@@ -98,6 +98,9 @@ object LanCameraClient {
                     editor.putString("peer_directory", peers.toString())
                 }
                 ticket.optJSONObject("config")?.let { cfg ->
+                    cfg.optJSONArray("successor_order")?.let { order ->
+                        editor.putString("successor_order", order.toString())
+                    }
                     editor.putInt("analysis_fps", cfg.optInt("analysis_fps", 4))
                         .putBoolean("prefer_webrtc", cfg.optBoolean("prefer_webrtc", true))
                         .putInt("clip_secs", cfg.optInt("clip_secs", 15))
