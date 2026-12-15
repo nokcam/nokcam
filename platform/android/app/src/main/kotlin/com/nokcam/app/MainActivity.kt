@@ -1364,7 +1364,37 @@ class MainActivity : FragmentActivity() {
             if (hubState.optBoolean("ok")) {
                 prefs.edit().putString("hub_place_name", hubState.optString("place_name", "Головное устройство")).apply()
             }
-            val url = "http://127.0.0.1:$port/preview/h264"
+            showPeerH264Overlay("http://127.0.0.1:$port/preview/h264", "хаб")
+            return true
+        }
+
+        /** Список соседних камер системы, полученный при сопряжении (для прямого просмотра без хаба). */
+        @JavascriptInterface
+        fun getPeerDirectory(): String {
+            val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            val raw = prefs.getString("peer_directory", "[]") ?: "[]"
+            return org.json.JSONObject().put("peers", org.json.JSONArray(raw)).toString()
+        }
+
+        /** Прямой просмотр соседней камеры через её P2P-адрес из списка соседей. */
+        @JavascriptInterface
+        fun startPeerCameraLive(peerId: String): Boolean {
+            val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            val peers = org.json.JSONArray(prefs.getString("peer_directory", "[]") ?: "[]")
+            var peer: org.json.JSONObject? = null
+            for (i in 0 until peers.length()) {
+                val p = peers.optJSONObject(i)
+                if (p?.optString("id") == peerId) { peer = p; break }
+            }
+            val p2pAddr = peer?.optString("p2p_addr")?.takeIf { it.isNotBlank() } ?: return false
+            val port = P2pTransport.ensurePeerTunnel(peerId, p2pAddr)
+            if (port <= 0) return false
+            showPeerH264Overlay("http://127.0.0.1:$port/preview/h264", peer.optString("name", "камера"))
+            return true
+        }
+
+        private fun showPeerH264Overlay(url: String, label: String) {
+            val container = rootLayout ?: return
             val panel = android.widget.LinearLayout(this@MainActivity).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
                 setPadding(12, 8, 12, 8)
@@ -1373,10 +1403,10 @@ class MainActivity : FragmentActivity() {
             val player = H264PlayerView(this@MainActivity)
             var gotFirstFrame = false
             player.onError = { err ->
-                Log.w("nokcam", "H.264 hub live ошибка: $err")
+                Log.w("nokcam", "H.264 ($label) ошибка: $err")
                 runOnUiThread {
                     stopWebRtcLive()
-                    android.widget.Toast.makeText(this@MainActivity, "Камера хаба недоступна: $err", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(this@MainActivity, "Камера недоступна: $err", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
             player.onFirstFrame = { gotFirstFrame = true }
@@ -1388,7 +1418,7 @@ class MainActivity : FragmentActivity() {
             }
             player.onStats = { fps, kbps, delayMs, rot ->
                 runOnUiThread {
-                    statsView.text = "H.264 (хаб) · $fps к/с · $kbps кбит/с · задержка ${delayMs} мс · поворот $rot°"
+                    statsView.text = "H.264 ($label) · $fps к/с · $kbps кбит/с · задержка ${delayMs} мс · поворот $rot°"
                 }
             }
             val soundBtn = android.widget.TextView(this@MainActivity).apply {
@@ -1433,11 +1463,10 @@ class MainActivity : FragmentActivity() {
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     if (h264Player === player && !gotFirstFrame) {
                         stopWebRtcLive()
-                        android.widget.Toast.makeText(this@MainActivity, "Хаб не отдал кадры за 15 с", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(this@MainActivity, "Камера не отдала кадры за 15 с", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }, 15_000L)
             }
-            return true
         }
 
         @JavascriptInterface

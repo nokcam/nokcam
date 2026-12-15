@@ -66,6 +66,29 @@
         }
       } catch (e) {}
     }
+    // Соседние камеры из списка сопряжения: прямой P2P-эфир, даже если головное устройство недоступно.
+    if (bridge && bridge.getPeerDirectory) {
+      try {
+        var dirPeers = JSON.parse(bridge.getPeerDirectory()).peers || [];
+        var knownIds = devices.map(function (d) { return d.id; });
+        dirPeers.forEach(function (p) {
+          if (!p || !p.id || knownIds.indexOf(p.id) >= 0) return;
+          var pKey = "peer:" + p.id;
+          var pExpanded = state.expandedCam === pKey;
+          var pActions = pExpanded
+            ? '<div class="cam-tile-actions">' +
+              '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.peerCamLive(\'' + esc(p.id) + '\')">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button></div>'
+            : "";
+          pushZone(localZone);
+          groups[localZone].push(
+            '<div class="cam-tile' + (pExpanded ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'' + esc(pKey) + '\')">' +
+            '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Прямой P2P" : "Direct P2P") + '</span></div>' +
+            '<div class="cam-tile-meta"><b>' + esc(p.name || "Camera") + '</b>' +
+            '<span class="standby-conn local"><i></i>' + (lang === "ru" ? "Соседняя камера" : "Peer camera") + "</span></div>" + pActions + "</div>"
+          );
+        });
+      } catch (e) {}
+    }
     for (var i = 0; i < devices.length; i++) {
       var d = devices[i];
       pushZone(d.zone || (lang === "ru" ? "Основная" : "Main"));
