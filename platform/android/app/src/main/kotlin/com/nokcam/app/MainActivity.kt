@@ -587,7 +587,7 @@ class MainActivity : FragmentActivity() {
 
         @JavascriptInterface
         fun requestControlUnlock(pin: String) {
-            runOnUiThread { requestControlUnlock(pin) }
+            runOnUiThread { this@MainActivity.requestControlUnlock(pin) }
         }
 
         @JavascriptInterface
