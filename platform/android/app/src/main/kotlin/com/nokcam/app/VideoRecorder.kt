@@ -45,6 +45,7 @@ class VideoRecorder(
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
     private var recordingIsRing = false
+    private var stoppingRing: Recording? = null
     private var ringWanted = false
     private var emergencyMode = false
     private var activeAlertId: String? = null
@@ -127,8 +128,9 @@ class VideoRecorder(
             val file = File(ringDir, "pre_${System.currentTimeMillis()}.mp4")
             recordingIsRing = true
             val pending = capture.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
+            var myRecording: Recording? = null
             try {
-                recording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                val started = pending.start(ContextCompat.getMainExecutor(context)) { event ->
                     when (event) {
                         is VideoRecordEvent.Start -> {
                             mainHandler.removeCallbacks(rotateSegment)
@@ -136,14 +138,24 @@ class VideoRecorder(
                         }
                         is VideoRecordEvent.Finalize -> {
                             mainHandler.removeCallbacks(rotateSegment)
-                            recording = null
-                            recordingIsRing = false
+                            if (stoppingRing === myRecording) stoppingRing = null
+                            if (recording === myRecording) {
+                                recording = null
+                                recordingIsRing = false
+                            }
                             if (event.hasError()) file.delete() else trimRing()
-                            if (ringWanted) maybeStartRing()
+                            if (segmentStartPending && activeAlertId != null) {
+                                // Буфер полностью остановлен и Recorder свободен — начинаем ролик тревоги.
+                                startSegment(capture)
+                            } else if (ringWanted) {
+                                maybeStartRing()
+                            }
                         }
                         else -> Unit
                     }
                 }
+                myRecording = started
+                recording = started
             } catch (e: IllegalStateException) {
                 recordingIsRing = false
                 Log.w("nokcam", "Кольцевая запись отложена — Recorder занят: ${e.message}")
@@ -182,6 +194,9 @@ class VideoRecorder(
         segmentRetries = 0
         mainHandler.post {
             if (recordingIsRing) {
+                // Держим ссылку на буфер до его Finalize: иначе CameraX вернёт ERROR_RECORDING_GARBAGE_COLLECTED (10),
+                // а новый сегмент упрётся в ещё занятый Recorder.
+                stoppingRing = recording
                 recording?.stop()
                 recording = null
                 recordingIsRing = false
@@ -190,7 +205,18 @@ class VideoRecorder(
             activeAlertId = alertId
             withAudioEnabled = withAudio
             onSegmentReady = listener
-            startSegment(capture)
+            if (stoppingRing == null) {
+                startSegment(capture)
+            } else {
+                // Страховка, если Finalize буфера задержится дольше 1,5 с.
+                mainHandler.postDelayed({
+                    if (segmentStartPending && recording == null) {
+                        Log.w("nokcam", "Finalize кольцевого буфера задержался — запускаем сегмент тревоги по таймауту")
+                        stoppingRing = null
+                        startSegment(capture)
+                    }
+                }, 1_500L)
+            }
         }
     }
 
@@ -222,8 +248,9 @@ class VideoRecorder(
             pending.withAudioEnabled()
         }
         recordingIsRing = false
+        var myRecording: Recording? = null
         try {
-            recording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+            val started = pending.start(ContextCompat.getMainExecutor(context)) { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
                     Log.i("nokcam", "Начата запись сегмента ${file.name} (событие $alertId)")
@@ -237,8 +264,10 @@ class VideoRecorder(
                 }
                 is VideoRecordEvent.Finalize -> {
                     mainHandler.removeCallbacks(rotateSegment)
-                    recording = null
-                    recordingStartedAtMs = 0L
+                    if (recording === myRecording) {
+                        recording = null
+                        recordingStartedAtMs = 0L
+                    }
                     if (event.hasError()) {
                         consecutiveSegmentErrors++
                         Log.e("nokcam", "Сегмент завершился с ошибкой ${event.error} (#$consecutiveSegmentErrors): ${file.name}")
@@ -264,6 +293,8 @@ class VideoRecorder(
                 else -> Unit
             }
         }
+            myRecording = started
+            recording = started
         } catch (e: IllegalStateException) {
             if (++segmentRetries > 8) {
                 Log.e("nokcam", "CAM-02: Не удалось запустить запись сегмента $alertId после 8 попыток: ${e.message}")
@@ -321,6 +352,7 @@ class VideoRecorder(
             mainHandler.removeCallbacks(rotateSegment)
             recording?.stop()
             recording = null
+            stoppingRing = null
             recordingIsRing = false
             recordingStartedAtMs = 0L
         }
