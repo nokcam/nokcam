@@ -170,7 +170,10 @@
         accItem("sec", lang === "ru" ? "Безопасность и PIN" : "Security & PIN",
           '<button class="btn secondary" onclick="NokcamUI.changePin()">' + (lang === "ru" ? "Задать / изменить PIN" : "Set / change PIN") + "</button>" +
           '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Полный сброс системы" : "Factory reset") + '<span class="sub">' + (lang === "ru" ? "Удаляет ключ бота, настройки и связи с камерами" : "Wipes bot token, settings and pairings") + '</span></span><button class="btn sm danger" onclick="NokcamUI.factoryReset()">' + (lang === "ru" ? "Сбросить" : "Reset") + '</button></div>') +
-        accItem("cams", lang === "ru" ? "Камеры системы" : "System cameras", '<p class="muted">' + (lang === "ru" ? "Подключено дополнительных камер: " : "Extra cameras connected: ") + ((core.devices || []).length) + '</p><button class="btn secondary" onclick="NokcamUI.openPairSheet()">' + (lang === "ru" ? "Добавить камеру по QR или коду" : "Add camera via QR or code") + "</button>") +
+        accItem("cams", lang === "ru" ? "Камеры системы" : "System cameras", '<p class="muted">' + (lang === "ru" ? "Подключено дополнительных камер: " : "Extra cameras connected: ") + ((core.devices || []).length) + '</p><button class="btn secondary" onclick="NokcamUI.openPairSheet()">' + (lang === "ru" ? "Добавить камеру по QR или коду" : "Add camera via QR or code") + '</button>' +
+          ((core.devices || []).filter(function (d) { return d.role !== "Console"; }).length > 0 && state.role !== "Camera"
+            ? '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Передать управление" : "Transfer control") + '<span class="sub">' + (lang === "ru" ? "Назначить другую камеру головной по PIN" : "Make another camera the hub with PIN") + '</span></span><button class="btn sm secondary" onclick="NokcamUI.openHubTransfer()">' + (lang === "ru" ? "Выбрать" : "Choose") + '</button></div>'
+            : "")) +
         accItem("app", lang === "ru" ? "Приложение и тема" : "App & theme",
           '<div class="row"><span class="label">' + (lang === "ru" ? "Язык" : "Language") + '</span><div class="chips" style="margin:0"><button class="chip ' + (lang === "ru" ? "active" : "") + '" onclick="NokcamUI.setLang(\'ru\')">RU</button><button class="chip ' + (lang === "en" ? "active" : "") + '" onclick="NokcamUI.setLang(\'en\')">EN</button></div></div>' +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Тема оформления" : "Theme") + '</span><div class="chips" style="margin:0">' +
@@ -494,6 +497,40 @@
         }
       }
       NK.toast(lang === "ru" ? "Камера недоступна по P2P" : "Camera unreachable over P2P");
+    },
+    openHubTransfer: function () {
+      var lang = state.lang;
+      var cams = ((state.core && state.core.devices) || []).filter(function (d) { return d.role !== "Console"; });
+      if (!cams.length) { NK.toast(lang === "ru" ? "Нет доступных камер для передачи управления" : "No cameras available"); return; }
+      var opts = cams.map(function (d) {
+        return '<option value="' + esc(d.id) + '">' + esc(d.name || d.id) + (d.online ? "" : (lang === "ru" ? " (нет связи)" : " (offline)")) + '</option>';
+      }).join("");
+      NK.openSheet('<h2>' + (lang === "ru" ? "Передать управление" : "Transfer control") + '</h2>' +
+        '<p class="warn-text">' + (lang === "ru"
+          ? "На время переключения (5–15 секунд) управление системой будет частично деградировано: локальная охрана камер продолжит работать, но просмотр и команды могут кратковременно прерваться."
+          : "During the switch (5–15 seconds) system control will be partially degraded: local guard keeps working, but live view and commands may briefly pause.") + '</p>' +
+        '<label class="field-label">' + (lang === "ru" ? "Новое головное устройство" : "New hub device") + '</label>' +
+        '<select id="transferHubTarget" class="input">' + opts + '</select>' +
+        '<label class="field-label">PIN</label>' +
+        '<input type="password" id="transferHubPin" class="input" maxlength="4" inputmode="numeric" placeholder="••••">' +
+        '<button class="btn" onclick="NokcamUI.submitHubTransfer()">' + (lang === "ru" ? "Подтвердить передачу" : "Confirm transfer") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Отмена" : "Cancel") + '</button>');
+    },
+    submitHubTransfer: function () {
+      var lang = state.lang;
+      var sel = document.getElementById("transferHubTarget");
+      var pin = document.getElementById("transferHubPin");
+      if (!sel || !pin || !bridge || !bridge.assignNewHub) return;
+      var res = JSON.parse(bridge.assignNewHub(sel.value, pin.value.trim()));
+      pin.value = "";
+      if (res.ok) {
+        NK.closeSheet();
+        NK.toast(lang === "ru" ? "Управление передано новому головному устройству" : "Control transferred to the new hub");
+        if (bridge.getHubSyncJson) state.role = "Camera";
+        NK.render();
+      } else {
+        NK.toast(res.error || (lang === "ru" ? "Не удалось передать управление" : "Transfer failed"));
+      }
     },
     remoteCamLive: function (id) {
       var lang = state.lang;
