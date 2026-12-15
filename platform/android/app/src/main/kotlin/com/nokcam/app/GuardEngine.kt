@@ -727,8 +727,9 @@ object GuardEngine {
             if (guardMode == "armed") motionMonitor?.start() else motionMonitor?.stop()
             if (guardMode == "armed" && cameraRunning) checkLensCover(ctx)
             // Сторож зависшей камеры (ТЗ, п. 5.10 CAM-01): нет кадров > 12 с при активной охране.
-            // Во время WebRTC-эфира сессия перестраивается под второй Preview, поэтому автопереключение не трогаем.
-            if (guardMode == "armed" && cameraRunning && !WebRtcSession.isOutgoingActive()) {
+            // Во время WebRTC или H.264-эфира вторая сессия CameraX может приостанавливать ImageAnalysis —
+            // сам эфир уже подтверждает, что сенсор камеры работает, поэтому автопереключение не трогаем.
+            if (guardMode == "armed" && cameraRunning && !WebRtcSession.isOutgoingActive() && !H264StreamSession.active) {
                 val lastFrame = cameraController?.lastAnalysisAtMs ?: 0L
                 if (lastFrame > 0L && System.currentTimeMillis() - lastFrame > 12_000L) {
                     val cams = cameraController?.listCameras().orEmpty()
