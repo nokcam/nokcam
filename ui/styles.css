@@ -500,6 +500,20 @@ body.standby-active main { padding: 0; max-width: none; }
 .standby-conn.local { color: var(--on-surface-variant); }
 .standby-conn.local i { background: var(--primary); box-shadow: none; }
 .pair-code, .countdown, .quota-bar + .row .value { font-variant-numeric: tabular-nums; }
+h1, h2, .hero-title, .hc-text b { letter-spacing: -0.015em; }
+.hab-timer, .standby-rec, .hab-timer small { font-variant-numeric: tabular-nums; }
+
+/* Планшет и большие экраны: настоящее мультивью 2×2 с широкими обложками 16:9. */
+@media (min-width: 720px) {
+  .home-cam-area .cam-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .home-cam-area .cam-cover, .home-cam-area .cam-tile-empty { height: 132px; }
+  @supports (aspect-ratio: 16 / 9) {
+    .home-cam-area .cam-cover { aspect-ratio: 16 / 9; height: auto; }
+  }
+  .home-cam-area .cam-tile.expanded .cam-cover { height: 220px; }
+  .home-cam-area .cam-tile-meta { padding: 10px 12px; font-size: 13px; }
+  h1 { font-size: 28px; letter-spacing: -0.02em; }
+}
 .qr-img { width: 220px; height: 220px; display: block; margin: 10px auto; border-radius: 12px; background: #fff; padding: 8px; }
 .pair-code { text-align: center; font-size: 28px; font-weight: 700; letter-spacing: 6px; color: var(--primary); margin: 4px 0; }
 
