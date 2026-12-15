@@ -227,6 +227,8 @@ object LanHubServer {
                                 notePairSuccess(remoteAddr)
                                 val ticket = result.optJSONObject("ticket")
                                 setSecret(ticket?.optString("shared_secret") ?: "")
+                                // Передаём адрес P2P-узла хаба, чтобы камера получила его даже без QR (ручной код или NSD).
+                                P2pTransport.peerAddrJson()?.let { result.put("hub_p2p", it) }
                                 respond(s.getOutputStream(), 200, result)
                             } else {
                                 notePairFailure(remoteAddr)

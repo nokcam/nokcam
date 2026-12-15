@@ -26,10 +26,9 @@ object LanCameraClient {
         role: String = "Camera",
         zone: String = "Основная",
     ): JSONObject {
-        // Поднимаем P2P-клиент заранее, чтобы передать «мозгу» наш настоящий публичный ключ.
-        if (!p2pAddrJson.isNullOrBlank()) {
-            P2pTransport.ensureClient(ctx, p2pAddrJson)
-        }
+        // Поднимаем P2P-клиент заранее, чтобы передать «мозгу» наш настоящий публичный ключ и p2p_addr.
+        // Даже при вводе кода вручную или поиске через NSD камера получает адрес для прямого P2P-эфира.
+        P2pTransport.ensureClient(ctx, p2pAddrJson.orEmpty())
         val ownKey = P2pTransport.clientStatus().optString("endpoint_id", "").ifEmpty {
             "local-${android.os.Build.MODEL}"
         }
@@ -89,8 +88,10 @@ object LanCameraClient {
                     .remove("shared_secret")
                     .putLong("epoch", ticket.optLong("epoch", 1L))
                     .putLong("hub_last_seen_ms", System.currentTimeMillis())
-                if (!p2pAddrJson.isNullOrBlank()) {
-                    editor.putString("hub_p2p", p2pAddrJson)
+                val effectiveHubP2p = p2pAddrJson?.takeIf { it.isNotBlank() }
+                    ?: res.optString("hub_p2p").takeIf { it.isNotBlank() && it != "null" }
+                if (effectiveHubP2p != null) {
+                    editor.putString("hub_p2p", effectiveHubP2p)
                 }
                 // Сохраняем адреса остальных камер системы для прямого P2P-взаимодействия без посредника.
                 ticket.optJSONArray("peers")?.let { peers ->
