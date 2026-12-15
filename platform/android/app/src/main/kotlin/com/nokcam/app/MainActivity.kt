@@ -937,30 +937,7 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun getPairingQr(): String {
             return try {
-                LanHubServer.start(applicationContext)
-                val p2p = P2pTransport.ensureHub(applicationContext)
-                val offer = org.json.JSONObject(NativeBridge.createPairingOffer())
-                // Сразу после запуска iroh ещё не успевает получить адрес релея n0 —
-                // без него QR сработает только в одной локальной сети, но не через 4G.
-                if (p2p.optBoolean("ok") && !p2p.optString("addr").contains("\"Relay\"")) {
-                    val waitUntil = System.currentTimeMillis() + 2_500L
-                    while (System.currentTimeMillis() < waitUntil) {
-                        Thread.sleep(150)
-                        val fresh = P2pTransport.peerAddrJson() ?: break
-                        if (fresh.contains("\"Relay\"")) {
-                            p2p.put("addr", fresh)
-                            break
-                        }
-                    }
-                }
-                val payload = org.json.JSONObject()
-                    .put("v", 1)
-                    .put("ip", LanHubServer.localIp)
-                    .put("port", LanHubServer.PORT)
-                    .put("code", offer.optString("code"))
-                if (p2p.optBoolean("ok")) {
-                    payload.put("p2p", p2p.optString("addr"))
-                }
+                val payload = LanHubServer.buildPairingPayload(applicationContext)
                 val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
                     payload.toString(), com.google.zxing.BarcodeFormat.QR_CODE, 512, 512,
                 )
@@ -973,12 +950,12 @@ class MainActivity : FragmentActivity() {
                 bmp.recycle()
                 org.json.JSONObject()
                     .put("ok", true)
-                    .put("code", offer.optString("code"))
-                    .put("ip", LanHubServer.localIp)
-                    .put("p2pOk", p2p.optBoolean("ok"))
-                    .put("p2p", p2p.optString("addr", ""))
+                    .put("code", payload.optString("code"))
+                    .put("ip", payload.optString("ip"))
+                    .put("p2pOk", payload.has("p2p"))
+                    .put("p2p", payload.optString("p2p", ""))
                     .put("payload", payload.toString())
-                    .put("p2pError", p2p.optString("error", ""))
+                    .put("p2pError", if (payload.has("p2p")) "" else "P2P-узел не готов")
                     .put("png", "data:image/png;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP))
                     .toString()
             } catch (e: Exception) {
