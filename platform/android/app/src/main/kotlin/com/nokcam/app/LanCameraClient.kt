@@ -141,6 +141,13 @@ object LanCameraClient {
 
     /** Вызов на подключённой камере с головного устройства: LAN напрямую или через P2P-туннель. */
     fun callCamera(ctx: Context, device: JSONObject, path: String, body: JSONObject, secret: String): JSONObject {
+        if (path.startsWith("/remote/") && !body.has("hub_epoch")) {
+            // Подписываем команду эпохой и ID отправителя, чтобы камера могла отсеять старый хаб (fencing).
+            val sync = JSONObject(NativeBridge.getHubSyncJson())
+            val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            body.put("hub_epoch", sync.optLong("epoch", 1L))
+            body.put("hub_id", prefs.getString("device_id", ""))
+        }
         val id = device.optString("id")
         val ip = device.optString("address", "").takeIf {
             it.isNotBlank() && it != "127.0.0.1" && it != "localhost" && it != LanHubServer.localIp

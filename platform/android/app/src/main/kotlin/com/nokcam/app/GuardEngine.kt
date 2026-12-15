@@ -351,12 +351,78 @@ object GuardEngine {
         }
     }
 
+    /** Узел принял роль нового головного по команде владельца: поднимаем сервер и P2P-координатор. */
+    fun onBecameHub(ctx: Context) {
+        ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .edit().putString("local_role", "Hub").remove("hub_ip").remove("hub_p2p").apply()
+        P2pTransport.stop()
+        LanHubServer.start(ctx)
+        P2pTransport.ensureHub(ctx)
+        webView?.post {
+            webView?.evaluateJavascript("window.onHubRoleChanged && window.onHubRoleChanged()", null)
+        }
+    }
+
+    /**
+     * Передача управления выбранной камере по PIN владельца.
+     * Вызывать из фонового потока: сначала новый узел принимает роль с эпохой +1, затем старый уступает.
+     */
+    fun transferHubTo(ctx: Context, targetDeviceId: String): org.json.JSONObject {
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        val localId = prefs.getString("device_id", "").orEmpty().orEmpty()
+        val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
+        val state = org.json.JSONObject(NativeBridge.homeStateJson())
+        val devices = state.optJSONArray("devices") ?: org.json.JSONArray()
+        var target: org.json.JSONObject? = null
+        for (i in 0 until devices.length()) {
+            val d = devices.optJSONObject(i) ?: continue
+            if (d.optString("id") == targetDeviceId) { target = d; break }
+        }
+        val cam = target ?: return org.json.JSONObject().put("ok", false).put("error", "Устройство не найдено")
+        val oldEpoch = sync.optLong("epoch", 1L)
+        val newEpoch = oldEpoch + 1
+        val oldOrder = sync.optJSONArray("successor_order") ?: org.json.JSONArray()
+        val newOrder = org.json.JSONArray()
+        newOrder.put(targetDeviceId)
+        for (i in 0 until oldOrder.length()) {
+            val id = oldOrder.optString(i)
+            if (id != targetDeviceId && id != localId) newOrder.put(id)
+        }
+        if (localId.isNotEmpty()) newOrder.put(localId)
+
+        val resp = LanCameraClient.callCamera(
+            ctx, cam, "/remote/become_hub",
+            org.json.JSONObject()
+                .put("hub_id", targetDeviceId)
+                .put("epoch", newEpoch)
+                .put("successor_order", newOrder),
+            LanHubServer.sharedSecret,
+        )
+        if (!resp.optBoolean("ok")) {
+            return org.json.JSONObject().put("ok", false)
+                .put("error", resp.optString("error", "Новый головной недоступен"))
+        }
+        val systemId = sync.optString("system_id", "")
+        val secret = LanHubServer.sharedSecret
+        NativeBridge.adoptSystemTicket("Camera", systemId, secret, newEpoch, newOrder.toString(), System.currentTimeMillis())
+        prefs.edit()
+            .putString("hub_ip", cam.optString("address", ""))
+            .putString("hub_p2p", cam.optString("p2p_addr", ""))
+            .putLong("epoch", newEpoch)
+            .putString("successor_order", newOrder.toString())
+            .apply()
+        onSteppedDownToCamera(ctx)
+        Log.i("nokcam", "Управление передано узлу $targetDeviceId (эпоха $newEpoch)")
+        return org.json.JSONObject().put("ok", true).put("epoch", newEpoch)
+    }
+
     /** Оживший хаб уведомляет известные камеры о своём присутствии для разрешения иерархии по эпохам и рангам. */
     private fun announceHubPresence(ctx: Context) {
         val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
         val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
         val secret = LanHubServer.sharedSecret
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        val localId = prefs.getString("device_id", "").orEmpty()
         for (i in 0 until devices.length()) {
             val d = devices.optJSONObject(i) ?: continue
             if (d.optString("role") == "Console") continue
@@ -364,7 +430,8 @@ object GuardEngine {
                 val resp = LanCameraClient.callCamera(
                     ctx, d, "/remote/hub_claim",
                     org.json.JSONObject()
-                        .put("device_id", "hub")
+                        .put("device_id", localId.ifEmpty { "hub" })
+                        .put("hub_id", localId)
                         .put("epoch", sync.optLong("epoch", 1L))
                         .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray())
                         // Передаём актуальный P2P-адрес хаба (включая релей после перехода на 4G).
@@ -375,7 +442,7 @@ object GuardEngine {
                 if (resp.optBoolean("ok") && !resp.optBoolean("stepped_down") && resp.optBoolean("is_hub")) {
                     val peerEpoch = resp.optLong("current_epoch", 0L)
                     val orderArr = resp.optJSONArray("successor_order") ?: org.json.JSONArray()
-                    val localId = prefs.getString("device_id", "").orEmpty()
+                    val localId = prefs.getString("device_id", "").orEmpty().orEmpty()
                     if (peerEpoch > sync.optLong("epoch", 1L) &&
                         NativeBridge.syncFromHub(localId, d.optString("id"), peerEpoch, orderArr.toString(), System.currentTimeMillis())
                     ) {
@@ -695,7 +762,7 @@ object GuardEngine {
                             Log.i("nokcam", "Хаб молчит >45 с, но сеть нестабильна или нет интернета — откладываем смену роли")
                             return@execute
                         }
-                        val localId = prefs.getString("device_id", "").orEmpty()
+                        val localId = prefs.getString("device_id", "").orEmpty().orEmpty()
                         // Проверяем, жив ли кто-то из предшественников в очереди, чтобы каскад мог перейти дальше.
                         val reachable = org.json.JSONArray()
                         val orderJson = org.json.JSONObject(NativeBridge.getHubSyncJson()).optJSONArray("successor_order")

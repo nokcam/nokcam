@@ -1627,6 +1627,30 @@ class MainActivity : FragmentActivity() {
             }
         }
 
+        /**
+         * Назначение нового головного устройства по PIN системы.
+         * На время переключения (~5–15 с) управление частично деградировано: старый хаб ждёт подтверждения нового.
+         */
+        @JavascriptInterface
+        fun assignNewHub(deviceId: String, pin: String): String {
+            return try {
+                if (!prefs.getBoolean("pin_set", false)) {
+                    return org.json.JSONObject().put("ok", false)
+                        .put("error", "Сначала задайте 4-значный PIN в настройках безопасности").toString()
+                }
+                val check = org.json.JSONObject(NativeBridge.verifyOwnerPin(pin, true))
+                when (check.optString("result")) {
+                    "unlocked" -> GuardEngine.transferHubTo(applicationContext, deviceId).toString()
+                    "wait" -> org.json.JSONObject().put("ok", false)
+                        .put("error", "Слишком много попыток. Подождите ${check.optLong("remaining_ms") / 1000 + 1} с").toString()
+                    else -> org.json.JSONObject().put("ok", false).put("error", "Неверный PIN").toString()
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("nokcam", "Ошибка назначения нового головного: ${e.message}")
+                org.json.JSONObject().put("ok", false).put("error", e.message ?: "transfer error").toString()
+            }
+        }
+
         @JavascriptInterface
         fun getPeerThumb(deviceId: String): String {
             return try {

@@ -75,6 +75,32 @@ object LanHubServer {
         return SecretStore(ctx).getSecret("hub_shared_secret")?.let { it.isNotEmpty() && token == it } == true
     }
 
+    /** Fencing старого «мозга»: камера не принимает команды от узла с эпохой ниже текущей или младшего при равной. */
+    private fun fencedResponse(ctx: Context, req: JSONObject): JSONObject? {
+        val reqEpoch = req.optLong("hub_epoch", req.optLong("epoch", 0L))
+        if (reqEpoch <= 0L) return null
+        val sync = JSONObject(NativeBridge.getHubSyncJson())
+        val localEpoch = sync.optLong("epoch", 1L)
+        if (reqEpoch < localEpoch) {
+            Log.w("nokcam", "Fencing: отклонена команда от старого хаба (эпоха $reqEpoch < $localEpoch)")
+            return JSONObject().put("ok", false).put("error", "fenced: устаревшая эпоха хаба").put("current_epoch", localEpoch)
+        }
+        val reqHubId = req.optString("hub_id", req.optString("device_id", ""))
+        val order = sync.optJSONArray("successor_order")
+        if (reqEpoch == localEpoch && reqHubId.isNotEmpty() && LanCameraClient.isPaired(ctx) && order != null && order.length() > 0) {
+            val localId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                .getString("device_id", "").orEmpty()
+            val ids = (0 until order.length()).map { order.optString(it) }
+            val senderRank = ids.indexOf(reqHubId)
+            val localRank = ids.indexOf(localId)
+            if (senderRank > 0 && (localRank < 0 || senderRank > localRank)) {
+                Log.w("nokcam", "Fencing: отклонена команда от младшего узла $reqHubId при равной эпохе $localEpoch")
+                return JSONObject().put("ok", false).put("error", "fenced: младший узел при равной эпохе").put("current_epoch", localEpoch)
+            }
+        }
+        return null
+    }
+
     fun start(context: Context) {
         if (serverSocket != null) return
         val app = context.applicationContext
@@ -332,6 +358,11 @@ object LanHubServer {
                             }
                             "/remote/hub_claim" -> {
                                 val req = JSONObject(body)
+                                val fenced = fencedResponse(ctx, req)
+                                if (fenced != null) {
+                                    respond(s.getOutputStream(), 409, fenced)
+                                    return@handle
+                                }
                                 val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                                 val localId = prefs.getString("device_id", "").orEmpty()
                                 val steppedDown = NativeBridge.syncFromHub(
@@ -367,7 +398,13 @@ object LanHubServer {
                                 respond(s.getOutputStream(), 200, resp)
                             }
                             "/remote/guard" -> {
-                                val armed = JSONObject(body).optBoolean("armed", false)
+                                val req = JSONObject(body)
+                                val fenced = fencedResponse(ctx, req)
+                                if (fenced != null) {
+                                    respond(s.getOutputStream(), 409, fenced)
+                                    return@handle
+                                }
+                                val armed = req.optBoolean("armed", false)
                                 if (armed) {
                                     NativeBridge.armNow()
                                     GuardEngine.startCamera()
@@ -375,6 +412,29 @@ object LanHubServer {
                                     NativeBridge.disarm()
                                 }
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("armed", armed))
+                            }
+                            "/remote/become_hub" -> {
+                                val req = JSONObject(body)
+                                val sync = JSONObject(NativeBridge.getHubSyncJson())
+                                val newEpoch = req.optLong("epoch", 0L)
+                                val currentEpoch = sync.optLong("epoch", 1L)
+                                if (newEpoch < currentEpoch) {
+                                    respond(s.getOutputStream(), 409, JSONObject().put("ok", false)
+                                        .put("error", "Устаревшая эпоха").put("current_epoch", currentEpoch))
+                                } else {
+                                    val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                                    val order = req.optJSONArray("successor_order")?.toString() ?: "[]"
+                                    val secret = sharedSecret.ifEmpty {
+                                        SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
+                                    }
+                                    NativeBridge.adoptSystemTicket(
+                                        "Hub", sync.optString("system_id", ""), secret, newEpoch, order, System.currentTimeMillis(),
+                                    )
+                                    prefs.edit().putLong("epoch", newEpoch).putString("successor_order", order).apply()
+                                    GuardEngine.onBecameHub(ctx)
+                                    Log.i("nokcam", "Узел назначен новым головным по команде владельца (эпоха $newEpoch)")
+                                    respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("epoch", newEpoch))
+                                }
                             }
                             "/remote/live" -> {
                                 val res = JSONObject(NativeBridge.startLiveSession("hub"))
