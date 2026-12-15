@@ -95,6 +95,9 @@ object NativeBridge {
     external fun importHubDevices(peersJson: String): Int
 
     @JvmStatic
+    external fun setZoneGuard(zone: String, armed: Boolean): Boolean
+
+    @JvmStatic
     external fun syncFromHub(localDeviceId: String, fromDeviceId: String, epoch: Long, orderJson: String, nowMs: Long): Boolean
 
     @JvmStatic

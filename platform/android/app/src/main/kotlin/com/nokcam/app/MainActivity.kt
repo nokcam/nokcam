@@ -1675,6 +1675,15 @@ class MainActivity : FragmentActivity() {
             }
         }
 
+        /** Поставить зону на охрану или снять с охраны (зонированная охрана, ТЗ 5.11). */
+        @JavascriptInterface
+        fun setZoneGuard(zone: String, armed: Boolean): Boolean {
+            return try { NativeBridge.setZoneGuard(zone, armed) } catch (e: Exception) {
+                android.util.Log.w("nokcam", "Ошибка переключения охраны зоны: ${e.message}")
+                false
+            }
+        }
+
         /**
          * Назначение нового головного устройства по PIN системы.
          * На время переключения (~5–15 с) управление частично деградировано: старый хаб ждёт подтверждения нового.
