@@ -94,6 +94,9 @@ struct PersistedRuntime {
     pending_telegram_edits: Vec<String>,
     #[serde(default)]
     devices: crate::devices::DeviceRegistry,
+    /// Зоны, снятые с охраны при активной общей охране (пустой список — охраняются все зоны).
+    #[serde(default)]
+    disarmed_zones: Vec<String>,
 }
 
 impl Default for PersistedRuntime {
@@ -104,6 +107,7 @@ impl Default for PersistedRuntime {
             adaptive: AdaptiveProfile::default(),
             pending_telegram_edits: Vec::new(),
             devices: crate::devices::DeviceRegistry::default(),
+            disarmed_zones: Vec::new(),
         }
     }
 }
@@ -119,6 +123,8 @@ pub struct CoreRuntime {
     pub hearing: crate::night::NightHearing,
     pub tamper: crate::tamper::TamperDetector,
     pub devices: crate::devices::DeviceRegistry,
+    /// Зоны, снятые с охраны при активной общей охране (ТЗ 5.11: зонированная охрана).
+    pub disarmed_zones: Vec<String>,
     /// Последние миниатюры удалённых камер (только в памяти, для сетки на «мозге»).
     pub peer_thumbs: std::collections::HashMap<String, String>,
     pub pending_telegram_edits: Vec<String>,
@@ -170,6 +176,7 @@ impl CoreRuntime {
             hearing,
             tamper: crate::tamper::TamperDetector::default(),
             devices: persisted.devices,
+            disarmed_zones: persisted.disarmed_zones,
             peer_thumbs: std::collections::HashMap::new(),
             pending_telegram_edits: persisted.pending_telegram_edits,
             recording_started_at_ms: None,
@@ -194,6 +201,27 @@ impl CoreRuntime {
         &self.storage
     }
 
+    /// Поставить зону на охрану или снять с охраны (при активной общей охране системы).
+    pub fn set_zone_armed(&mut self, zone: &str, armed: bool) -> io::Result<()> {
+        let zone = zone.trim();
+        if zone.is_empty() {
+            return Ok(());
+        }
+        let present = self.disarmed_zones.iter().any(|z| z == zone);
+        if armed && present {
+            self.disarmed_zones.retain(|z| z != zone);
+            self.persist()?;
+        } else if !armed && !present {
+            self.disarmed_zones.push(zone.to_string());
+            self.persist()?;
+        }
+        Ok(())
+    }
+
+    pub fn is_zone_armed(&self, zone: &str) -> bool {
+        !self.disarmed_zones.iter().any(|z| z == zone)
+    }
+
     /// Атомарная запись состояния охраны и самообучения.
     pub fn persist(&self) -> io::Result<()> {
         let payload = PersistedRuntime {
@@ -202,6 +230,7 @@ impl CoreRuntime {
             adaptive: self.adaptive.clone(),
             pending_telegram_edits: self.pending_telegram_edits.clone(),
             devices: self.devices.clone(),
+            disarmed_zones: self.disarmed_zones.clone(),
         };
         let tmp = self.state_path.with_extension("json.tmp");
         let data = serde_json::to_string(&payload)
@@ -746,6 +775,22 @@ mod tests {
         }
         let rt = CoreRuntime::open(tmp.path()).unwrap();
         assert_eq!(rt.guard, GuardMode::Off);
+    }
+
+    #[test]
+    fn zone_guard_persists_disarmed_zone_across_reopen() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        assert!(rt.is_zone_armed("Гостиная"));
+        rt.set_zone_armed("Гостиная", false).unwrap();
+        assert!(!rt.is_zone_armed("Гостиная"));
+        assert!(rt.is_zone_armed("Прихожая"));
+        drop(rt);
+
+        let mut reopened = CoreRuntime::open(tmp.path()).unwrap();
+        assert!(!reopened.is_zone_armed("Гостиная"));
+        reopened.set_zone_armed("Гостиная", true).unwrap();
+        assert!(reopened.is_zone_armed("Гостиная"));
     }
 
     #[test]

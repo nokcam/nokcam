@@ -122,6 +122,7 @@ struct HomeStateJson<'a> {
     connection_online: bool,
     pending_telegram_count: usize,
     devices: &'a [crate::devices::PeerDevice],
+    disarmed_zones: &'a [String],
     settings: &'a crate::settings::DeviceSettings,
 }
 
@@ -395,6 +396,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_homeStateJson(
         connection_online: rt.connection_online,
         pending_telegram_count: rt.pending_telegram_count,
         devices: &rt.devices.devices,
+        disarmed_zones: &rt.disarmed_zones,
         settings: &rt.settings,
     };
     let json =
@@ -1507,8 +1509,43 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_ingestPeerEvent(
         // Дежурная обложка плитки: обновляем время контакта и снимок, но не создаём событие в журнале.
         return 1;
     }
+    // Зонированная охрана (ТЗ 5.11): камера из снятой с охраны зоны обновляет статус, но не поднимает тревогу.
+    let zone = rt
+        .devices
+        .devices
+        .iter()
+        .find(|d| d.id == device_id)
+        .map(|d| d.zone.as_str())
+        .unwrap_or("");
+    if !rt.is_zone_armed(zone) {
+        return 1;
+    }
     let _ = rt.record_event(&format!("peer:{device_id}:{kind}"), 0, now, [0; 3], 0.0);
     1
+}
+
+/// Поставить зону на охрану или снять с охраны (зонированная охрана).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setZoneGuard(
+    mut env: JNIEnv,
+    _class: JClass,
+    zone: JString,
+    armed: jboolean,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let Ok(zone) = env.get_string(&zone).map(String::from) else {
+        return 0;
+    };
+    match rt.set_zone_armed(&zone, armed != 0) {
+        Ok(()) => 1,
+        Err(e) => {
+            eprintln!("Не удалось сохранить охрану зоны: {e}");
+            0
+        }
+    }
 }
 
 /// Камера при пинге сообщает свой актуальный P2P-адрес (с релеем, если он появился после сопряжения).

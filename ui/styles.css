@@ -538,6 +538,8 @@ h1, h2, .hero-title, .hc-text b { letter-spacing: -0.015em; }
 .status-pill.sp-muted { background: var(--surface-container); color: var(--on-surface-variant); }
 .event-row { margin: 0 -10px; padding-left: 10px; padding-right: 10px; border-radius: 12px; transition: background 0.15s ease; }
 .event-row:active { background: var(--state-press); }
+.zone-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 2px 6px; font-size: var(--fs-label); font-weight: 600; color: var(--on-surface-variant); }
+.zone-guard-chip { padding: 3px 10px; font-size: 11px; min-height: 26px; }
 
 /* Планшет и большие экраны: настоящее мультивью 2×2 с широкими обложками 16:9. */
 @media (min-width: 720px) {

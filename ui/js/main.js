@@ -131,7 +131,15 @@
           (!thumb && ago ? ' · ' + esc(ago) : "") + "</span></div>" + camActions + "</div>");
       }
       if (zoneTiles.length) {
-        if (multiZone) html += '<div class="zone-label">' + esc(zoneName) + '</div>';
+        if (multiZone) {
+          var disarmedZones = core.disarmed_zones || [];
+          var zoneArmed = disarmedZones.indexOf(zoneName) < 0;
+          var zoneToggle = (state.role !== "Camera" && bridge && bridge.setZoneGuard)
+            ? '<button type="button" class="chip zone-guard-chip ' + (zoneArmed ? "active" : "") + '" onclick="NokcamUI.toggleZoneGuard(\'' + esc(zoneName) + '\',' + (!zoneArmed) + ')">' +
+              (zoneArmed ? (lang === "ru" ? "Охрана вкл" : "Armed") : (lang === "ru" ? "Снята" : "Disarmed")) + '</button>'
+            : "";
+          html += '<div class="zone-label">' + esc(zoneName) + zoneToggle + '</div>';
+        }
         html += '<div class="cam-grid">' + zoneTiles.join("") + "</div>";
       }
     }

@@ -405,6 +405,18 @@
     setLang: function (l) { state.lang = l; NK.persist(); NK.render(); },
     setTheme: function (th) { state.theme = th; NK.persist(); NK.applyTheme(); NK.render(); },
     setPalette: function (pl) { state.palette = pl; NK.persist(); NK.applyTheme(); NK.render(); },
+    toggleZoneGuard: function (zone, armed) {
+      if (bridge && bridge.setZoneGuard) {
+        var ok = bridge.setZoneGuard(zone, !!armed);
+        if (ok) {
+          NK.toast(armed
+            ? (state.lang === "ru" ? "Зона «" + zone + "» поставлена на охрану" : "Zone \"" + zone + "\" armed")
+            : (state.lang === "ru" ? "Зона «" + zone + "» снята с охраны" : "Zone \"" + zone + "\" disarmed"));
+          NK.refreshCore();
+          NK.render();
+        }
+      }
+    },
     enableCam: function () { if (bridge) bridge.startCamera(); else { state.cameraGranted = true; NK.persist(); NK.render(); } },
     enableMic: function () { if (bridge && bridge.requestMicrophonePermission) bridge.requestMicrophonePermission(); },
     startPreFlight: function () {
