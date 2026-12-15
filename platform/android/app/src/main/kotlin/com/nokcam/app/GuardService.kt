@@ -64,7 +64,10 @@ class GuardService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val armed = getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("guard_armed", false)
-        if (armed) GuardWatchdog.schedule(applicationContext)
+        if (armed) {
+            GuardWatchdog.schedule(applicationContext)
+            BootRecoveryNotifier.notifyRecovery(applicationContext)
+        }
         super.onTaskRemoved(rootIntent)
     }
 

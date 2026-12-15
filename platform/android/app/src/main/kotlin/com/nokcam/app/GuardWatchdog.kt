@@ -85,7 +85,8 @@ class GuardWatchdogReceiver : BroadcastReceiver() {
             GuardService.start(context)
             GuardWatchdog.schedule(context)
         } catch (e: IllegalStateException) {
-            Log.w("nokcam", "Сторож не смог поднять сервис в фоне", e)
+            Log.w("nokcam", "Сторож не смог поднять сервис в фоне — пробуем полноэкранный вызов", e)
+            BootRecoveryNotifier.notifyRecovery(context)
         }
     }
 }

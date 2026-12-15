@@ -19,9 +19,10 @@ class BootReceiver : BroadcastReceiver() {
         try {
             GuardService.start(context)
         } catch (e: IllegalStateException) {
-            // На Android 12+ фоновый запуск камеры после перезагрузки может быть ограничен —
-            // фиксируем и откладываем до аварийного клапана / первого открытия (ТЗ, 5.11).
-            Log.w("nokcam", "Автозапуск охраны после перезагрузки ограничен системой", e)
+            // На Android 14/15+ фоновый запуск FGS camera/microphone после перезагрузки запрещён.
+            Log.w("nokcam", "Фоновый автозапуск после перезагрузки ограничен системой — используем полноэкранный вызов", e)
         }
+        // На новых версиях Android система сама выведет окно поверх блокировки для легального старта FGS.
+        BootRecoveryNotifier.notifyRecovery(context)
     }
 }
