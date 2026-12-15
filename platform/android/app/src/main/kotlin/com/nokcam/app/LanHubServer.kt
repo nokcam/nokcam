@@ -136,6 +136,33 @@ object LanHubServer {
         sharedSecret = secret
     }
 
+    /** Формирует содержимое QR-кода сопряжения (используется UI и debug-эндпоинтом стенда). */
+    fun buildPairingPayload(ctx: Context): JSONObject {
+        start(ctx)
+        val p2p = P2pTransport.ensureHub(ctx)
+        val offer = JSONObject(NativeBridge.createPairingOffer() ?: "{}")
+        // Ждём выбора релея n0, иначе QR/токен будет работать только внутри одной Wi-Fi сети.
+        if (p2p.optBoolean("ok") && !p2p.optString("addr").contains("\"Relay\"")) {
+            val waitUntil = System.currentTimeMillis() + 2_500L
+            while (System.currentTimeMillis() < waitUntil) {
+                Thread.sleep(150)
+                val fresh = P2pTransport.peerAddrJson() ?: break
+                if (fresh.contains("\"Relay\"")) {
+                    p2p.put("addr", fresh)
+                    break
+                }
+            }
+        }
+        return JSONObject()
+            .put("v", 1)
+            .put("ip", localIp)
+            .put("port", PORT)
+            .put("code", offer.optString("code"))
+            .apply {
+                if (p2p.optBoolean("ok")) put("p2p", p2p.optString("addr"))
+            }
+    }
+
     private fun handle(ctx: Context, socket: Socket) {
         try {
             socket.use { s ->
@@ -186,6 +213,7 @@ object LanHubServer {
                                     .put("ok", true)
                                     .put("guard", state.optString("guard"))
                                     .put("epoch", sync.optLong("epoch", 1L))
+                                    .put("hub_endpoint_id", P2pTransport.status().optString("endpoint_id"))
                                     .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
                             )
                         }
@@ -200,6 +228,7 @@ object LanHubServer {
                                 .put("ok", true)
                                 .put("guard", state.optString("guard"))
                                 .put("epoch", sync.optLong("epoch", 1L))
+                                .put("hub_endpoint_id", P2pTransport.status().optString("endpoint_id"))
                                 .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
                         )
                     }
@@ -229,6 +258,7 @@ object LanHubServer {
                                 setSecret(ticket?.optString("shared_secret") ?: "")
                                 // Передаём адрес P2P-узла хаба, чтобы камера получила его даже без QR (ручной код или NSD).
                                 P2pTransport.peerAddrJson()?.let { result.put("hub_p2p", it) }
+                                result.put("hub_endpoint_id", P2pTransport.status().optString("endpoint_id"))
                                 respond(s.getOutputStream(), 200, result)
                             } else {
                                 notePairFailure(remoteAddr)
@@ -408,6 +438,24 @@ object LanHubServer {
                     method == "POST" && path == "/lab/webrtc/stop" && BuildConfig.DEBUG -> {
                         WebRtcSession.stopOutgoing()
                         respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                    }
+                    method == "GET" && path == "/lab/pair_payload" && BuildConfig.DEBUG -> {
+                        // Только debug-сборка: выдача токена сопряжения для автоматизации стенда без сканирования камерой.
+                        respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("payload", buildPairingPayload(ctx)))
+                    }
+                    method == "POST" && path == "/lab/pair" && BuildConfig.DEBUG -> {
+                        // Только debug-сборка: приём токена сопряжения по ADB (adb forward) без открытия камеры сканера.
+                        val req = JSONObject(body)
+                        val res = LanCameraClient.pair(
+                            ctx,
+                            req.optString("ip", ""),
+                            req.optString("code", ""),
+                            req.optString("name", android.os.Build.MODEL),
+                            req.optString("p2p", "").takeIf { it.isNotBlank() && it != "null" },
+                            req.optString("role", "Camera"),
+                            req.optString("zone", "Основная"),
+                        )
+                        respond(s.getOutputStream(), 200, res)
                     }
                     method == "POST" && path == "/hub/camera/live" -> {
                         val id = JSONObject(body).optString("device_id")
