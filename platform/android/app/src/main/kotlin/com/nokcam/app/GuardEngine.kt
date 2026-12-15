@@ -598,10 +598,12 @@ object GuardEngine {
             }
             // Поддерживаем P2P-канал без VPS: статус iroh опрашиваем только в фоне,
             // чтобы синхронный JNI-вызов никогда не блокировал главный поток UI и съём кадров.
-            if ((guardMode == "armed" || LanCameraClient.isPaired(ctx)) && p2pCheckRunning.compareAndSet(false, true)) {
-                val hasCameras = state.optJSONArray("devices")?.let { arr ->
-                    (0 until arr.length()).any { arr.optJSONObject(it)?.optString("role") != "Console" }
-                } == true
+            // Координатор головного устройства с зарегистрированными камерами живёт и при снятой охране,
+            // иначе камеры теряют связь с «мозгом», пока его собственная камера отдыхает.
+            val hasCameras = state.optJSONArray("devices")?.let { arr ->
+                (0 until arr.length()).any { arr.optJSONObject(it)?.optString("role") != "Console" }
+            } == true
+            if ((guardMode == "armed" || LanCameraClient.isPaired(ctx) || hasCameras) && p2pCheckRunning.compareAndSet(false, true)) {
                 val paired = LanCameraClient.isPaired(ctx)
                 ioExecutor.execute {
                     try {
