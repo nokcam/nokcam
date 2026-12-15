@@ -649,7 +649,7 @@ object GuardEngine {
         }
     }
 
-    private fun requestStandbyCovers(ctx: Context) {
+    internal fun requestStandbyCovers(ctx: Context) {
         val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
         val secret = LanHubServer.sharedSecret
         for (i in 0 until devices.length()) {

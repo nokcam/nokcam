@@ -94,7 +94,12 @@
       pushZone(d.zone || (lang === "ru" ? "Основная" : "Main"));
     }
     var multiZone = order.length > 1;
+    var totalTiles = order.reduce(function (acc, zn) { return acc + groups[zn].length; }, 0);
     var html = "";
+    if (totalTiles > 1 && state.role !== "Camera") {
+      html += '<div class="multiview-bar"><span class="muted">' + (lang === "ru" ? "Мультивью · " : "Multiview · ") + totalTiles + '</span>' +
+        '<button type="button" class="chip" onclick="NokcamUI.refreshCovers()">↻ ' + (lang === "ru" ? "Обновить кадры" : "Refresh frames") + '</button></div>';
+    }
     for (var z = 0; z < order.length; z++) {
       var zoneName = order[z];
       var zoneTiles = groups[zoneName].slice();
