@@ -837,10 +837,24 @@ class MainActivity : FragmentActivity() {
             links.put(org.json.JSONObject().put("kind", "Память").put("ok", freeMb > 64)
                 .put("code", if (freeMb > 64) "" else "MEM-01").put("detail", "Свободно $freeMb МБ"))
             val dbm = wifiDbm()
-            val netOk = dbm > -90
+            val onWifi = GuardEngine.isOnWifi(applicationContext)
+            val netOk = !onWifi || dbm > -90
             val signalWord = if (dbm >= -60) "отлично" else if (dbm >= -70) "хорошо" else if (dbm >= -80) "слабо" else "плохо"
             links.put(org.json.JSONObject().put("kind", "Сеть").put("ok", netOk)
-                .put("code", if (netOk) "" else "NET-01").put("detail", "Wi-Fi: $signalWord ($dbm дБм)"))
+                .put("code", if (netOk) "" else "NET-01")
+                .put("detail", if (onWifi) "Wi-Fi: $signalWord ($dbm дБм)" else "Мобильная сеть (4G)"))
+            // Нейтральная диагностика VPN (ТЗ 4.6): только информируем, никогда не отключаем и не настраиваем VPN.
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val vpnActive = cm.allNetworks.any { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+            links.put(org.json.JSONObject().put("kind", "VPN").put("ok", true).put("idle", true)
+                .put("code", "")
+                .put("detail", if (vpnActive) {
+                    "Активен VPN — трафик идёт через него. Если P2P нестабилен, проверьте настройки VPN (nokcam не изменяет VPN)."
+                } else {
+                    "Не используется — прямое P2P-соединение"
+                }))
             val hasToken = secretStore.hasToken()
             links.put(org.json.JSONObject().put("kind", "Telegram").put("ok", hasToken)
                 .put("code", if (hasToken) "" else "TG-01")
