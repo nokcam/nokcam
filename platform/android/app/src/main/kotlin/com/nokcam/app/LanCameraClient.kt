@@ -252,23 +252,16 @@ object LanCameraClient {
             false
         }
         if (!ok) {
-            val savedHubP2p = prefs.getString("hub_p2p", null)
             val port = P2pTransport.restoreIfNeeded(app)
             if (port > 0) {
                 ok = pingBase("http://127.0.0.1:$port", 12_000)?.let {
                     syncJson = it; true
                 } ?: false
-                if (!ok && !savedHubP2p.isNullOrBlank()) {
-                    // Во время активного эфира таймаут фонового пинга не должен рвать живой туннель с видео.
-                    val streaming = H264StreamSession.active || WebRtcSession.isOutgoingActive()
-                    if (!streaming) {
-                        // Таймаут по локальному порту означает мёртвый QUIC/релей после смены сети —
-                        // пересоздаём клиентский узел, чтобы следующий пинг пошёл по живому туннелю.
-                        Log.w(TAG, "P2P-пинг завис — пересоздаём клиентский туннель")
-                        P2pTransport.resetClient(app, savedHubP2p)
-                    } else {
-                        Log.i(TAG, "P2P-пинг задержался во время эфира — туннель сохраняем")
-                    }
+                if (!ok) {
+                    // Не уничтожаем P2P-узел при единичном таймауте: iroh сам мигрирует
+                    // между Wi-Fi и 4G и переподключается через релеи. Пересоздание узла
+                    // здесь обрывало живую миграцию и превращало моргание сети в долгий разрыв.
+                    Log.w(TAG, "P2P-пинг до «мозга» не прошёл — узел сохранён, повторим на следующем тике")
                 }
             }
         }
