@@ -93,6 +93,9 @@ object LanCameraClient {
                 if (effectiveHubP2p != null) {
                     editor.putString("hub_p2p", effectiveHubP2p)
                 }
+                res.optString("hub_endpoint_id").takeIf { it.isNotBlank() }?.let {
+                    editor.putString("hub_endpoint_id", it)
+                }
                 // Сохраняем адреса остальных камер системы для прямого P2P-взаимодействия без посредника.
                 ticket.optJSONArray("peers")?.let { peers ->
                     editor.putString("peer_directory", peers.toString())
@@ -244,9 +247,18 @@ object LanCameraClient {
             return pingUrl("$base/ping", timeoutMs)
         }
         var syncJson: JSONObject? = null
+        val knownHubId = prefs.getString("hub_endpoint_id", "").orEmpty()
         var ok = if (hubIp.isNotBlank() && GuardEngine.isOnWifi(app)) {
-            pingBase("http://$hubIp:${LanHubServer.PORT}", 1_800)?.let {
-                syncJson = it; true
+            pingBase("http://$hubIp:${LanHubServer.PORT}", 1_800)?.let { resp ->
+                val responderId = resp.optString("hub_endpoint_id", "")
+                if (knownHubId.isNotEmpty() && responderId.isNotEmpty() && responderId != knownHubId) {
+                    // Роутер выдал старый IP хаба другому устройству — не принимаем его за наш «мозг».
+                    Log.w(TAG, "По адресу $hubIp отвечает другой узел ($responderId) — сбрасываем устаревший hub_ip")
+                    prefs.edit().remove("hub_ip").apply()
+                    false
+                } else {
+                    syncJson = resp; true
+                }
             } ?: false
         } else {
             false
@@ -290,6 +302,9 @@ object LanCameraClient {
         }
         val editor = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
         if (json.has("epoch")) editor.putLong("epoch", json.optLong("epoch"))
+        json.optString("hub_endpoint_id").takeIf { it.isNotBlank() }?.let {
+            editor.putString("hub_endpoint_id", it)
+        }
         json.optJSONArray("successor_order")?.let { arr ->
             val list = (0 until arr.length()).map { arr.getString(it) }
             editor.putString("successor_order", org.json.JSONArray(list).toString())

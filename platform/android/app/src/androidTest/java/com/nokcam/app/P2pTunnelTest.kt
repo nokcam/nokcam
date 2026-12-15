@@ -66,4 +66,31 @@ class P2pTunnelTest {
             p2pStatus.isNull("last_error") || p2pStatus.optString("last_error").isEmpty(),
         )
     }
+
+    @Test
+    fun pingHubRejectsForeignEndpointOnSavedLanIp() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        // Ветка прямого LAN-пинга выполняется только при активном Wi-Fi на устройстве.
+        if (!GuardEngine.isOnWifi(ctx)) return
+        ctx.getSharedPreferences(P2pTransport.PREFS, android.content.Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { GuardEngine.init(ctx) }
+        val root = File(ctx.cacheDir, "p2p_test_root").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        assertTrue(NativeBridge.initRuntime(root.absolutePath, false))
+        LanHubServer.start(ctx)
+        val hub = P2pTransport.ensureHub(ctx)
+        assertTrue(hub.optBoolean("ok"))
+
+        // По 127.0.0.1:47833 отвечает локальный тестовый хаб, но с другим endpoint_id.
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, android.content.Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("hub_ip", "127.0.0.1")
+            .putString("hub_endpoint_id", "z6mksn3p7q9w2e4r6t8y1u3i5o7p9a2s4d6f8g1h3j5k7m9n1q3w5e7r9t1y3")
+            .commit()
+        assertTrue("Чужой endpoint_id на старом IP не должен считаться нашим хабом", !LanCameraClient.pingHub(ctx))
+        assertEquals("", prefs.getString("hub_ip", ""))
+    }
 }
