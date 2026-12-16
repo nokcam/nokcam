@@ -446,6 +446,7 @@
         if (err) { err.style.display = "block"; err.textContent = state.lang === "ru" ? "Ключ вставлен не полностью. Скопируйте его из @BotFather ещё раз." : "The token looks incomplete. Copy it from @BotFather again."; }
         return;
       }
+      if (ok) { state.dest = "telegram"; NK.persist(); }
       NK.go("place");
     },
     setKind: function (k) {

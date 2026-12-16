@@ -520,6 +520,9 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun hasBotToken(): Boolean = secretStore.getToken() != null
+
+        @JavascriptInterface
         fun saveBotToken(token: String): Boolean {
             return if (token.matches(Regex("^\\d{6,12}:[A-Za-z0-9_-]{30,}$"))) {
                 secretStore.putToken(token)
