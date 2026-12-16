@@ -256,9 +256,15 @@ object LanCameraClient {
         val deviceId = prefs.getString("device_id", "").orEmpty()
         val secret = SecretStore(app).getSecret("hub_shared_secret")
         val camP2p = P2pTransport.clientPeerAddrJson().orEmpty()
+        val localArmed = try {
+            org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off") != "off"
+        } catch (e: Exception) { false }
         fun pingBase(base: String, timeoutMs: Int): JSONObject? {
             if (deviceId.isNotEmpty() && camP2p.isNotEmpty() && !secret.isNullOrEmpty()) {
-                val body = JSONObject().put("device_id", deviceId).put("p2p_addr", camP2p)
+                val body = JSONObject()
+                    .put("device_id", deviceId)
+                    .put("p2p_addr", camP2p)
+                    .put("guard_armed", localArmed)
                 return postJson("$base/ping", body, secret, timeoutMs = timeoutMs).takeIf { it.optBoolean("ok") }
             }
             return pingUrl("$base/ping", timeoutMs)

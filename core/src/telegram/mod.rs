@@ -493,6 +493,19 @@ pub enum BotAction {
     ToggleGuard {
         chat_id: i64,
     },
+    SendGuardPanel {
+        chat_id: i64,
+        role: Role,
+    },
+    RefreshGuardPanel {
+        chat_id: i64,
+        message_id: i64,
+        role: Role,
+    },
+    SetDeviceGuard {
+        chat_id: i64,
+        device_id: String,
+    },
     ControlSiren {
         chat_id: i64,
         start: bool,
@@ -795,7 +808,7 @@ impl<T: Transport> BotEngine<T> {
                 });
             }
             "🛡 охрана" if role == Role::Full => {
-                actions.push(BotAction::ToggleGuard { chat_id })
+                actions.push(BotAction::SendGuardPanel { chat_id, role })
             }
             "🚨 сирена" if role == Role::Full => actions.push(BotAction::ControlSiren {
                 chat_id,
@@ -819,6 +832,9 @@ impl<T: Transport> BotEngine<T> {
                 "/status" => actions.push(BotAction::SendStatus { chat_id, role }),
                 "/arm" if role == Role::Full => {
                     actions.push(BotAction::SetGuard { chat_id, arm: true })
+                }
+                "/guard" if role == Role::Full => {
+                    actions.push(BotAction::SendGuardPanel { chat_id, role })
                 }
                 "/disarm" if role == Role::Full => actions.push(BotAction::SetGuard {
                     chat_id,
@@ -852,6 +868,53 @@ impl<T: Transport> BotEngine<T> {
         let person_chat_id = person.chat_id;
         let role = person.role;
         let name = person.display_name.clone();
+
+        // Инлайн-тумблеры охраны по устройствам: "g:all:on", "g:all:off", "g:dev:<device_id>".
+        if let Some(rest) = cb.data.strip_prefix("g:") {
+            if role != Role::Full {
+                return;
+            }
+            let message_id = cb.message.as_ref().map(|m| m.message_id);
+            if let Some(device_id) = rest.strip_prefix("dev:") {
+                if !device_id.is_empty() {
+                    actions.push(BotAction::SetDeviceGuard {
+                        chat_id: person_chat_id,
+                        device_id: device_id.to_string(),
+                    });
+                    if let Some(mid) = message_id {
+                        actions.push(BotAction::RefreshGuardPanel {
+                            chat_id: person_chat_id,
+                            message_id: mid,
+                            role,
+                        });
+                    }
+                }
+                return;
+            }
+            match rest {
+                "all:on" | "all:off" => {
+                    let arm = rest == "all:on";
+                    actions.push(BotAction::SetGuard {
+                        chat_id: person_chat_id,
+                        arm,
+                    });
+                    if let Some(mid) = message_id {
+                        actions.push(BotAction::RefreshGuardPanel {
+                            chat_id: person_chat_id,
+                            message_id: mid,
+                            role,
+                        });
+                    }
+                    actions.push(BotAction::AnswerCallback {
+                        callback_id: cb.id.clone(),
+                        text: if arm { "Ставлю все на охрану…" } else { "Снимаю все с охраны…" }.to_string(),
+                    });
+                }
+                _ => {}
+            }
+            return;
+        }
+
         let Some(alert) = self.alerts.iter_mut().find(|a| a.id == alert_id) else {
             return;
         };

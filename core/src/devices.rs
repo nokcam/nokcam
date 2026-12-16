@@ -34,6 +34,11 @@ pub struct PeerDevice {
     /// Сторож уже отправил тревогу о молчании этой камеры (сбрасывается при восстановлении).
     #[serde(default)]
     pub watchdog_alerted: bool,
+    /// Последнее известное хабу состояние охраны на камере (обновляется по /ping и командам охраны).
+    #[serde(default)]
+    pub guard_armed: bool,
+    #[serde(default)]
+    pub guard_known: bool,
     pub epoch: u64,
 }
 
@@ -269,6 +274,8 @@ impl DeviceRegistry {
             last_seen_ms: now_ms,
             online: true,
             watchdog_alerted: false,
+            guard_armed: false,
+            guard_known: false,
             epoch: self.current_epoch,
         };
         self.devices.retain(|d| d.id != peer.id);
@@ -316,6 +323,18 @@ impl DeviceRegistry {
             if d.p2p_addr.as_deref() != Some(p2p_addr) {
                 d.p2p_addr = Some(p2p_addr.to_string());
             }
+            return true;
+        }
+        false
+    }
+
+    /// Хаб узнал фактическое состояние охраны камеры (из /ping или ответа на команду).
+    pub fn update_peer_guard(&mut self, device_id: &str, armed: bool, now_ms: i64) -> bool {
+        if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
+            d.last_seen_ms = now_ms;
+            d.online = true;
+            d.guard_armed = armed;
+            d.guard_known = true;
             return true;
         }
         false
@@ -715,6 +734,8 @@ mod tests {
             last_seen_ms: 1_000,
             online: true,
             watchdog_alerted: false,
+            guard_armed: false,
+            guard_known: false,
             epoch: 2,
         };
         assert_eq!(reg.import_peer_directory(vec![peer.clone()]), 1);

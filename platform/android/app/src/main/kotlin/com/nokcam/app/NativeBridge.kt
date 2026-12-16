@@ -80,6 +80,7 @@ object NativeBridge {
     external fun getHubSyncJson(): String
 
     @JvmStatic
+    external fun notePeerGuard(deviceId: String, armed: Boolean, nowMs: Long): Boolean
     external fun noteHubAlive(epoch: Long, nowMs: Long): Boolean
 
     @JvmStatic
