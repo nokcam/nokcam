@@ -886,6 +886,30 @@ mod tests {
     }
 
     #[test]
+    fn guard_intent_and_disarm_reasons_are_persisted() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        assert!(!rt.devices.guard_intent_armed);
+
+        rt.arm_now_with_reason(1_000, "owner_pin").unwrap();
+        assert!(rt.devices.guard_intent_armed);
+        assert!(matches!(rt.guard, GuardMode::Armed { .. }));
+
+        rt.note_unauthorized_disarm("cam-1", 2_000);
+        rt.disarm_with_reason(3_000, "telegram").unwrap();
+        assert!(!rt.devices.guard_intent_armed);
+        assert!(matches!(rt.guard, GuardMode::Off));
+
+        let reopened = CoreRuntime::open(tmp.path()).unwrap();
+        assert!(!reopened.devices.guard_intent_armed);
+        let journal = crate::journal::EventJournal::new(tmp.path(), 2_000).unwrap();
+        let entries = journal.recent(5).unwrap();
+        assert_eq!(entries[0].reason.as_deref(), Some("telegram"));
+        assert!(entries.iter().any(|e| e.reason.as_deref() == Some("unauthorized_disarm:cam-1")));
+        assert!(entries.iter().any(|e| e.reason.as_deref() == Some("owner_pin")));
+    }
+
+    #[test]
     fn wrong_pin_backoff_blocks_even_correct_pin_temporarily() {
         let tmp = TempDir::new().unwrap();
         let mut rt = CoreRuntime::open(tmp.path()).unwrap();
