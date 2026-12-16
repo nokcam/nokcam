@@ -352,6 +352,98 @@ object GuardEngine {
         }
     }
 
+    private val pendingArmLock = Any()
+    private var pendingLocalArm: Runnable? = null
+    @Volatile private var armGeneration = 0L
+
+    /** Отложенная постановка локальной камеры после выхода владельца. Любая команда «Снять» отменяет её. */
+    fun scheduleLocalArm(delayMs: Long) {
+        synchronized(pendingArmLock) {
+            cancelPendingLocalArmLocked()
+            val gen = armGeneration
+            val task = Runnable {
+                synchronized(pendingArmLock) {
+                    if (gen != armGeneration) return@Runnable
+                    pendingLocalArm = null
+                }
+                NativeBridge.armNow()
+                startCamera()
+            }
+            pendingLocalArm = task
+            mainHandler.postDelayed(task, delayMs)
+        }
+    }
+
+    fun cancelPendingLocalArm() {
+        synchronized(pendingArmLock) { cancelPendingLocalArmLocked() }
+    }
+
+    private fun cancelPendingLocalArmLocked() {
+        armGeneration++
+        pendingLocalArm?.let { mainHandler.removeCallbacks(it) }
+        pendingLocalArm = null
+    }
+
+    /** Снять охрану на текущем узле, отменить отложенную постановку и разослать снятие всем камерам. */
+    fun disarmAll(ctx: Context) {
+        setGuardEverywhere(ctx, armed = false, localDelaySecs = 0)
+    }
+
+    /** Поставить или снять охрану на всех камерах системы и на локальном узле. */
+    fun setGuardEverywhere(ctx: Context, armed: Boolean, localDelaySecs: Int): org.json.JSONObject {
+        cancelPendingLocalArm()
+        if (!armed) {
+            NativeBridge.disarm()
+            ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
+                .edit().putBoolean("guard_armed", false).apply()
+            GuardFlags.setArmed(ctx, false)
+        }
+        var okCount = 0
+        var total = 0
+        try {
+            val state = org.json.JSONObject(NativeBridge.homeStateJson())
+            val devices = state.optJSONArray("devices") ?: org.json.JSONArray()
+            val localId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                .getString("device_id", "").orEmpty()
+            val secret = LanHubServer.sharedSecret
+            val targets = mutableListOf<org.json.JSONObject>()
+            for (i in 0 until devices.length()) {
+                val d = devices.optJSONObject(i) ?: continue
+                if (d.optString("role") == "Console" || d.optString("id") == localId || !d.optBoolean("online", false)) continue
+                targets.add(d)
+            }
+            total = targets.size
+            // Сетевые вызовы — только вне главного потока.
+            if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+                for (d in targets) {
+                    val r = LanCameraClient.callCamera(ctx, d, "/remote/guard", org.json.JSONObject().put("armed", armed), secret)
+                    if (r.optBoolean("ok")) okCount++
+                }
+            } else {
+                ioExecutor.execute {
+                    for (d in targets) {
+                        LanCameraClient.callCamera(ctx, d, "/remote/guard", org.json.JSONObject().put("armed", armed), secret)
+                    }
+                }
+            }
+            if (armed) {
+                if (localDelaySecs > 0) {
+                    scheduleLocalArm(localDelaySecs * 1000L)
+                } else {
+                    NativeBridge.armNow()
+                    startCamera()
+                }
+                ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
+                    .edit().putBoolean("guard_armed", true).apply()
+                GuardFlags.setArmed(ctx, true)
+                GuardService.start(ctx)
+            }
+        } catch (e: Exception) {
+            Log.w("nokcam", "Ошибка синхронизации охраны по узлам: ${e.message}", e)
+        }
+        return org.json.JSONObject().put("ok", true).put("armed_count", okCount).put("total", total)
+    }
+
     /** Узел принял роль нового головного по команде владельца: поднимаем сервер и P2P-координатор. */
     fun onBecameHub(ctx: Context) {
         val state = org.json.JSONObject(NativeBridge.homeStateJson())
@@ -973,6 +1065,9 @@ object GuardEngine {
                                     .edit().putBoolean("guard_armed", st != "off").apply()
                                 GuardFlags.setArmed(ctx, st != "off")
                                 if (st != "off") GuardService.start(ctx)
+                                if (action.optBoolean("broadcast")) {
+                                    setGuardEverywhere(ctx, action.optBoolean("arm", st != "off"), 0)
+                                }
                             }
                             when (action.optString("siren")) {
                                 "start" -> mainHandler.post { playSiren(30_000L, testQuiet = false) }

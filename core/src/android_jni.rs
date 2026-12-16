@@ -2114,9 +2114,20 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                     crate::telegram::BotAction::TakeSnapshot { chat_id, .. } => {
                         actions_json.push(format!(r#"{{"snapshot":{chat_id}}}"#));
                     }
-                    crate::telegram::BotAction::SetGuard { .. }
-                    | crate::telegram::BotAction::ToggleGuard { .. } => {
-                        actions_json.push(r#"{"guard_sync":true}"#.to_string());
+                    crate::telegram::BotAction::SetGuard { arm, .. } => {
+                        actions_json.push(format!(
+                            r#"{{"guard_sync":true,"broadcast":true,"arm":{arm}}}"#
+                        ));
+                    }
+                    crate::telegram::BotAction::ToggleGuard { .. } => {
+                        let armed_now = cell
+                            .lock()
+                            .ok()
+                            .map(|rt| !matches!(rt.guard, GuardMode::Off))
+                            .unwrap_or(false);
+                        actions_json.push(format!(
+                            r#"{{"guard_sync":true,"broadcast":true,"arm":{armed_now}}}"#
+                        ));
                     }
                     crate::telegram::BotAction::ControlSiren { chat_id, start } => {
                         let cmd = if start { "start" } else { "stop" };
