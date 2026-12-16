@@ -917,29 +917,33 @@ pub fn process_queue(
     max_tasks: usize,
     now_ms: i64,
 ) -> BackupTickReport {
-    let mut due: Vec<usize> = state
+    // Храним идентификаторы задач, а не индексы: удаление выполненной задачи
+    // сдвигает массив и делает заранее собранные индексы недействительными.
+    let mut due: Vec<(u8, i64, String)> = state
         .queue
         .iter()
-        .enumerate()
-        .filter(|(_, q)| q.next_retry_ms <= now_ms)
-        .map(|(i, _)| i)
+        .filter(|q| q.next_retry_ms <= now_ms)
+        .map(|q| (q.priority, q.created_at_ms, q.id.clone()))
         .collect();
-    due.sort_by_key(|&i| (state.queue[i].priority, state.queue[i].created_at_ms));
+    due.sort();
 
     let mut report = BackupTickReport {
         remaining: state.queue.len(),
         ..Default::default()
     };
 
-    for idx in due.into_iter().take(max_tasks) {
-        let task = state.queue[idx].clone();
+    for (_, _, task_id) in due.into_iter().take(max_tasks) {
+        let Some(pos) = state.queue.iter().position(|q| q.id == task_id) else {
+            continue;
+        };
+        let task = state.queue[pos].clone();
         let Some(mut target) = state
             .targets
             .iter()
             .find(|t| t.id == task.target_id)
             .cloned()
         else {
-            state.queue.remove(idx);
+            state.queue.remove(pos);
             continue;
         };
         if !target.enabled || (target.wifi_only && !on_wifi) {
@@ -1349,6 +1353,33 @@ mod tests {
         let mut plain = Vec::new();
         crate::vault::decrypt_stream(&mut &stored[..], &mut plain, &restored_key).unwrap();
         assert_eq!(plain, b"private-video-content");
+    }
+
+    #[test]
+    fn process_queue_removes_stale_targets_without_index_panic() {
+        // Регрессия краша на POCO F5 (16.12): удаление задач в цикле сдвигало
+        // массив, и следующий заранее собранный индекс выходил за границы.
+        let tmp = TempDir::new().unwrap();
+        let store = BackupStore::new(tmp.path());
+        let mut state = store.load();
+        for i in 0..4 {
+            state.queue.push(BackupTask {
+                id: format!("orphan-{i}"),
+                target_id: "missing-target".to_string(),
+                local_path: tmp.path().join(format!("{i}.jpg")).to_string_lossy().into_owned(),
+                remote_name: format!("events/{i}.jpg"),
+                is_video: false,
+                priority: 0,
+                size_bytes: 10,
+                attempts: 0,
+                next_retry_ms: 1_000,
+                created_at_ms: 1_000 + i as i64,
+            });
+        }
+        let report = process_queue(&store, &mut state, false, 4, 2_000);
+        assert_eq!(report.uploaded, 0);
+        assert_eq!(report.failed, 0);
+        assert!(state.queue.is_empty());
     }
 
     #[test]
