@@ -291,11 +291,14 @@ input[type="range"] { width: 100%; accent-color: var(--primary); margin: 10px 0 
   color: #9aa7b5; font-size: var(--fs-label); pointer-events: none;
 }
 .legend { display: flex; gap: 16px; align-items: center; font-size: var(--fs-label); color: var(--on-surface-variant); margin: 6px 0 10px; }
+.legend > * + * { margin-left: 16px; }
 .legend .swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; margin-right: 5px; vertical-align: -1px; }
 .progress-track { height: 3px; background: var(--outline-variant); border-radius: 2px; margin: 4px 0 14px; overflow: hidden; }
 .progress-fill { height: 100%; background: var(--primary); transition: width 0.25s ease; }
 .flow-diagram { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 14px 8px; margin-bottom: 12px; background: var(--surface-low); border-radius: var(--shape-md); }
+.flow-diagram > * + * { margin-left: 6px; }
 .flow-step { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: var(--fs-caption); color: var(--on-surface-variant); text-align: center; flex: 1; }
+.flow-step > * + * { margin-top: 6px; }
 .flow-step svg { color: var(--primary); width: 28px; height: 28px; }
 input[type="time"] { width: 112px !important; padding: 10px 8px !important; }
 .quota-bar { height: 6px; border-radius: 3px; background: var(--surface-container); overflow: hidden; margin: 8px 0 4px; }
