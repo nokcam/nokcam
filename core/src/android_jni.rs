@@ -1836,6 +1836,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramMessage(
     token: JString,
     chat_id: jlong,
     text: JString,
+    silent: jboolean,
 ) -> jboolean {
     let Ok(token) = env.get_string(&token) else {
         return 0;
@@ -1847,7 +1848,11 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramMessage(
     let text: String = text.into();
     let res = make_telegram_transport(token).call(
         "sendMessage",
-        &serde_json::json!({"chat_id": chat_id, "text": text}),
+        &serde_json::json!({
+            "chat_id": chat_id,
+            "text": text,
+            "disable_notification": silent != 0,
+        }),
     );
     if res.is_ok() { 1 } else { 0 }
 }
