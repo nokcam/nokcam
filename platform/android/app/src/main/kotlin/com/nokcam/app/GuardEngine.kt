@@ -971,6 +971,7 @@ object GuardEngine {
                                 val st = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off")
                                 ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
                                     .edit().putBoolean("guard_armed", st != "off").apply()
+                                GuardFlags.setArmed(ctx, st != "off")
                                 if (st != "off") GuardService.start(ctx)
                             }
                             when (action.optString("siren")) {

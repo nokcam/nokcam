@@ -136,6 +136,7 @@ object EmergencyCellular {
             "ARM" -> {
                 NativeBridge.armNow()
                 ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("guard_armed", true).apply()
+                GuardFlags.setArmed(ctx, true)
                 try {
                     GuardService.start(ctx)
                 } catch (e: IllegalStateException) {
@@ -153,6 +154,7 @@ object EmergencyCellular {
                     NativeBridge.cancelArm()
                     NativeBridge.disarm()
                     ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("guard_armed", false).apply()
+                    GuardFlags.setArmed(ctx, false)
                     "nokcam: охрана снята"
                 } else {
                     "nokcam: неверный PIN"
