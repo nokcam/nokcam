@@ -48,6 +48,17 @@ class BootReceiver : BroadcastReceiver() {
             BootRecoveryNotifier.notifyLockedBoot(context)
             return
         }
+        // До Android 14 (API < 34) фоновый запуск FGS с камерой из BOOT_COMPLETED разрешён:
+        // поднимаем сервис напрямую, не требуя оверлея и разблокировки экрана свайпом (важно для MIUI).
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                GuardService.start(context)
+                Log.i("nokcam", "Охрана восстановлена прямым запуском GuardService после загрузки")
+                return
+            } catch (e: RuntimeException) {
+                Log.w("nokcam", "Прямой запуск GuardService после загрузки отклонён (${e.message}) — используем оверлей")
+            }
+        }
         // Android 14/15+: камера стартует только из видимого окна. Если выдано разрешение
         // «Поверх других окон», поднимаем Activity после первого отрисованного кадра оверлея —
         // до отрисовки система считает окна невидимым и молча блокирует запуск (BAL_BLOCK).
