@@ -1152,8 +1152,8 @@ class MainActivity : FragmentActivity() {
             panel.addView(talkBtn)
             panel.addView(closeBtn)
             val lp = FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END).apply {
-                topMargin = 48
-                marginEnd = 24
+                topMargin = dp(56)
+                marginEnd = dp(16)
             }
             WebRtcSession.startViewer(
                 applicationContext,
@@ -1238,6 +1238,7 @@ class MainActivity : FragmentActivity() {
                 Log.i("nokcam", "H.264 live: первый кадр выведен на экран")
             }
             val statsView = android.widget.TextView(this@MainActivity).apply {
+                text = "H.264 · подключение…"
                 textSize = 12f
                 setTextColor(android.graphics.Color.WHITE)
                 setBackgroundColor(0x99000000.toInt())
@@ -1271,16 +1272,16 @@ class MainActivity : FragmentActivity() {
             panel.addView(soundBtn)
             panel.addView(closeBtn)
             val lp = FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END).apply {
-                topMargin = 48
-                marginEnd = 24
+                topMargin = dp(56)
+                marginEnd = dp(16)
             }
             runOnUiThread {
                 stopWebRtcLive()
                 container.addView(player, FrameLayout.LayoutParams(-1, -1, android.view.Gravity.CENTER))
                 container.addView(panel, lp)
                 container.addView(statsView, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.START).apply {
-                    topMargin = 48
-                    marginStart = 24
+                    topMargin = dp(56)
+                    marginStart = dp(16)
                 })
                 h264Player = player
                 h264Panel = panel
@@ -1323,6 +1324,8 @@ class MainActivity : FragmentActivity() {
 
         @Volatile private var liveOverlay: android.view.View? = null
         @Volatile private var audioMuted = false
+
+        private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
         @JavascriptInterface
         fun stopWebRtcLive() {
@@ -1469,6 +1472,7 @@ class MainActivity : FragmentActivity() {
             }
             val player = H264PlayerView(this@MainActivity)
             val statsView = android.widget.TextView(this@MainActivity).apply {
+                text = "H.264 · подключение…"
                 textSize = 12f
                 setTextColor(android.graphics.Color.WHITE)
                 setBackgroundColor(0x99000000.toInt())
@@ -1528,16 +1532,16 @@ class MainActivity : FragmentActivity() {
             panel.addView(soundBtn)
             panel.addView(closeBtn)
             val lp = FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END).apply {
-                topMargin = 48
-                marginEnd = 24
+                topMargin = dp(56)
+                marginEnd = dp(16)
             }
             runOnUiThread {
                 stopWebRtcLive()
                 container.addView(player, FrameLayout.LayoutParams(-1, -1, android.view.Gravity.CENTER))
                 container.addView(panel, lp)
                 container.addView(statsView, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.START).apply {
-                    topMargin = 48
-                    marginStart = 24
+                    topMargin = dp(56)
+                    marginStart = dp(16)
                 })
                 h264Player = player
                 h264Panel = panel
