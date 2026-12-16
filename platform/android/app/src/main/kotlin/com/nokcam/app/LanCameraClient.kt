@@ -322,6 +322,20 @@ object LanCameraClient {
         json.optString("hub_endpoint_id").takeIf { it.isNotBlank() }?.let {
             editor.putString("hub_endpoint_id", it)
         }
+        // Если «мозг» перезапустился или сменил NAT-порт (Wi-Fi ↔ 4G), его ответ /ping
+        // приносит свежий P2P-адрес — пересоздаём клиентский туннель без повторного сопряжения.
+        json.optString("p2p_addr").takeIf { it.startsWith("{") && it.contains("\"id\"") }?.let { freshHubP2p ->
+            val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            if (prefs.getString("hub_p2p", "") != freshHubP2p) {
+                editor.putString("hub_p2p", freshHubP2p)
+                Log.i(TAG, "Получен обновлённый P2P-адрес «мозга» — обновляем клиентский туннель")
+                try {
+                    P2pTransport.ensureClient(ctx, freshHubP2p)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Не удалось обновить P2P-туннель по адресу из /ping: ${e.message}")
+                }
+            }
+        }
         json.optJSONArray("successor_order")?.let { arr ->
             val list = (0 until arr.length()).map { arr.getString(it) }
             editor.putString("successor_order", org.json.JSONArray(list).toString())
