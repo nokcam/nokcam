@@ -214,6 +214,7 @@
           namedPinsHtml(lang) +
           '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Полный сброс системы" : "Factory reset") + '<span class="sub">' + (lang === "ru" ? "Удаляет ключ бота, настройки и связи с камерами" : "Wipes bot token, settings and pairings") + '</span></span><button class="btn sm danger" onclick="NokcamUI.factoryReset()">' + (lang === "ru" ? "Сбросить" : "Reset") + '</button></div>') +
         accItem("cams", lang === "ru" ? "Камеры системы" : "System cameras", '<p class="muted">' + (lang === "ru" ? "Подключено дополнительных камер: " : "Extra cameras connected: ") + ((core.devices || []).length) + '</p><button class="btn secondary" onclick="NokcamUI.openPairSheet()">' + (lang === "ru" ? "Добавить камеру по QR или коду" : "Add camera via QR or code") + '</button>' +
+          (bridge && bridge.testVpsSsh ? '<button class="btn secondary" style="margin-top:8px" onclick="NokcamUI.openVpsSheet()">' + ic("wifi", true) + (lang === "ru" ? "Головной на свой VPS (SSH)" : "Hub on your VPS (SSH)") + '</button>' : "") +
           ((core.devices || []).filter(function (d) { return d.role !== "Console"; }).length > 0 && state.role !== "Camera"
             ? '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Передать управление" : "Transfer control") + '<span class="sub">' + (lang === "ru" ? "Назначить другую камеру головной по PIN" : "Make another camera the hub with PIN") + '</span></span><button class="btn sm secondary" onclick="NokcamUI.openHubTransfer()">' + (lang === "ru" ? "Выбрать" : "Choose") + '</button></div>'
             : "")) +
@@ -431,6 +432,60 @@
         '<button class="btn" onclick="bridge.shareDiagnosticReport()">' + (ru ? "Поделиться отчётом" : "Share report") + '</button>' +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>'
       );
+    },
+    openVpsSheet: function () {
+      var ru = state.lang === "ru";
+      NK.openSheet(
+        '<h2>' + (ru ? "Головной узел на своём VPS" : "Hub on your own VPS") + '</h2>' +
+        '<p class="muted">' + (ru ? "Установим Docker-стек (Rust-головной + coturn) в ~/nokcam. При сбое выполним автоматический откат. Ключ хранится только в защищённом хранилище Android." : "Deploys the Docker stack (Rust hub + coturn) into ~/nokcam with automatic rollback on failure.") + '</p>' +
+        '<div id="vpsStep1">' +
+          '<label class="field-label">' + (ru ? "Адрес VPS (IP или домен)" : "VPS address (IP or domain)") + '</label><input type="text" id="vpsHost" placeholder="203.0.113.10">' +
+          '<label class="field-label">' + (ru ? "SSH-порт" : "SSH port") + '</label><input type="number" id="vpsPort" value="22" min="1" max="65535">' +
+          '<label class="field-label">' + (ru ? "Пользователь" : "User") + '</label><input type="text" id="vpsUser" placeholder="ubuntu">' +
+          '<label class="field-label">' + (ru ? "Приватный ключ (PEM / OpenSSH)" : "Private key (PEM / OpenSSH)") + '</label><textarea id="vpsKey" rows="5" style="width:100%" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>' +
+          '<p id="vpsMsg" class="muted"></p>' +
+          '<button class="btn" onclick="NokcamUI.testVps()">' + (ru ? "1. Проверить SSH и Docker" : "1. Test SSH & Docker") + '</button>' +
+          '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>' +
+        '</div>' +
+        '<div id="vpsStep2" style="display:none">' +
+          '<p class="ok-text" id="vpsDockerInfo"></p>' +
+          '<p class="muted">' + (ru ? "Сборка образа на VPS занимает 3–8 минут. Не закрывайте приложение." : "Building the image on the VPS takes 3–8 minutes. Keep the app open.") + '</p>' +
+          '<button class="btn" onclick="NokcamUI.deployVps()">' + (ru ? "2. Установить головной узел" : "2. Deploy hub") + '</button>' +
+          '<button class="btn ghost" onclick="NokcamUI.openVpsSheet()">' + t("back") + '</button>' +
+        '</div>'
+      );
+    },
+    testVps: function () {
+      var ru = state.lang === "ru";
+      var host = (document.getElementById("vpsHost") || {}).value || "";
+      var port = parseInt((document.getElementById("vpsPort") || {}).value || "22", 10);
+      var user = (document.getElementById("vpsUser") || {}).value || "";
+      var key = (document.getElementById("vpsKey") || {}).value || "";
+      var msg = document.getElementById("vpsMsg");
+      if (msg) msg.textContent = ru ? "Подключаемся…" : "Connecting…";
+      setTimeout(function () {
+        var res = JSON.parse(bridge.testVpsSsh(host.trim(), port, user.trim(), key));
+        if (res.ok) {
+          document.getElementById("vpsStep1").style.display = "none";
+          document.getElementById("vpsStep2").style.display = "block";
+          document.getElementById("vpsDockerInfo").textContent = "✓ " + (res.docker || "Docker OK");
+        } else if (msg) {
+          msg.textContent = res.error || "Error";
+        }
+      }, 50);
+    },
+    deployVps: function () {
+      var ru = state.lang === "ru";
+      NK.openSheet('<h2>' + (ru ? "Установка на VPS…" : "Deploying to VPS…") + '</h2><p class="muted">' + (ru ? "Клонируем репозиторий, собираем Docker-образ и запускаем coturn. Это может занять до 8 минут." : "Cloning repo, building Docker image and starting coturn. Up to 8 minutes.") + '</p>');
+      setTimeout(function () {
+        var res = JSON.parse(bridge.deployVps());
+        NK.openSheet(
+          '<h2>' + (res.ok ? (ru ? "Головной узел установлен" : "Hub deployed") : (ru ? "Ошибка установки" : "Deployment failed")) + '</h2>' +
+          '<p class="' + (res.ok ? "ok-text" : "warn-text") + '">' + esc(res.ok ? (ru ? "Сервер отвечает на /api/status. Секрет coturn сохранён на VPS." : "Server responds on /api/status.") : (res.error || "Error")) + '</p>' +
+          (res.ok ? '<p class="muted">' + esc(res.status || "") + '</p>' : "") +
+          '<button class="btn" onclick="NokcamUI.closeSheet()">' + t("save") + '</button>'
+        );
+      }, 50);
     },
     toggleDeviceGuard: function (id, armed) {
       if (!bridge || !bridge.setDeviceGuard) return;
