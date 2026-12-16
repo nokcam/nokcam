@@ -2136,16 +2136,16 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                         }
                         crate::telegram::BotAction::SetGuard { arm, .. } => {
                             if *arm {
-                                let _ = rt.arm_now(now_ms());
+                                let _ = rt.arm_now_with_reason(now_ms(), "telegram");
                             } else {
-                                let _ = rt.disarm(now_ms());
+                                let _ = rt.disarm_with_reason(now_ms(), "telegram");
                             }
                         }
                         crate::telegram::BotAction::ToggleGuard { .. } => {
                             if matches!(rt.guard, GuardMode::Off) {
-                                let _ = rt.arm_now(now_ms());
+                                let _ = rt.arm_now_with_reason(now_ms(), "telegram");
                             } else {
-                                let _ = rt.disarm(now_ms());
+                                let _ = rt.disarm_with_reason(now_ms(), "telegram");
                             }
                         }
                         _ => {}

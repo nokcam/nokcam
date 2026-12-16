@@ -426,11 +426,11 @@ object LanHubServer {
                                 val armed = req.optBoolean("armed", false)
                                 if (armed) {
                                     GuardEngine.cancelPendingLocalArm()
-                                    NativeBridge.armNow()
+                                    NativeBridge.armNowWithReason("remote_guard")
                                     GuardEngine.startCamera()
                                 } else {
                                     GuardEngine.cancelPendingLocalArm()
-                                    NativeBridge.disarm()
+                                    NativeBridge.disarmWithReason("remote_guard")
                                 }
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("armed", armed))
                             }
