@@ -49,6 +49,9 @@ class VideoRecorder(
     private var ringWanted = false
     private var emergencyMode = false
     private var activeAlertId: String? = null
+    private var continuousEventActive = false
+    private var continuousEventDeadlineMs = 0L
+    private val continuousSegments = mutableListOf<File>()
     private var withAudioEnabled = false
     private var onSegmentReady: ((String, File, Boolean) -> Unit)? = null
     private val rotateSegment = Runnable { finishSegment() }
@@ -109,6 +112,7 @@ class VideoRecorder(
         if (enabled) {
             maybeStartRing()
         } else {
+            if (continuousEventActive) finishContinuousEvent()
             mainHandler.post {
                 if (recordingIsRing) {
                     recording?.stop()
@@ -124,7 +128,7 @@ class VideoRecorder(
         mainHandler.post {
             if (!ringWanted || recording != null) return@post
             ringDir.mkdirs()
-            trimRing()
+            if (!continuousEventActive) trimRing()
             val file = File(ringDir, "pre_${System.currentTimeMillis()}.mp4")
             recordingIsRing = true
             val pending = capture.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
@@ -143,8 +147,19 @@ class VideoRecorder(
                                 recording = null
                                 recordingIsRing = false
                             }
-                            if (event.hasError()) file.delete() else trimRing()
-                            if (segmentStartPending && activeAlertId != null) {
+                            if (event.hasError()) {
+                                file.delete()
+                            } else if (continuousEventActive) {
+                                continuousSegments.add(file)
+                            } else {
+                                trimRing()
+                            }
+                            if (continuousEventActive) {
+                                if (System.currentTimeMillis() >= continuousEventDeadlineMs) {
+                                    finishContinuousEvent()
+                                }
+                                if (ringWanted) maybeStartRing()
+                            } else if (segmentStartPending && activeAlertId != null) {
                                 // Буфер полностью остановлен и Recorder свободен — начинаем ролик тревоги.
                                 startSegment(capture)
                             } else if (ringWanted) {
@@ -164,6 +179,28 @@ class VideoRecorder(
         }
     }
 
+    private fun finishContinuousEvent() {
+        continuousEventActive = false
+        val alertId = activeAlertId
+        activeAlertId = null
+        val listener = onSegmentReady
+        val segments = continuousSegments.toList()
+        continuousSegments.clear()
+        if (alertId == null || listener == null) return
+        ioExecutor.execute {
+            if (segments.isEmpty()) return@execute
+            val merged = File(outputDir, "event_${dateFormat.format(Date())}_merged.mp4")
+            if (Mp4Merger.concat(segments, merged)) {
+                segments.forEach { it.delete() }
+                Log.i("nokcam", "Непрерывный ролик события склеен без разрыва: ${merged.name} (${merged.length() / 1024} КБ)")
+                listener(alertId, merged, true)
+            } else {
+                Log.w("nokcam", "Склейка непрерывного события не удалась, сохраняем последний сегмент")
+                listener(alertId, segments.last(), true)
+            }
+        }
+    }
+
     private fun trimRing() {
         val files = ringDir.listFiles { f -> f.extension == "mp4" }?.sortedBy { it.lastModified() } ?: return
         val excess = files.size - RING_KEEP_SEGMENTS
@@ -178,6 +215,32 @@ class VideoRecorder(
         listener: (String, File, Boolean) -> Unit,
     ) {
         val capture = videoCapture ?: return
+        if (!emergency && ringWanted) {
+            // Непрерывный режим: не останавливаем Recorder, а сохраняем 2 сегмента до события
+            // и продолжаем писать 2-секундные сегменты до конца ролика — без разрыва потока.
+            if (continuousEventActive) {
+                onSegmentReady = listener
+                activeAlertId = alertId
+                return
+            }
+            continuousEventActive = true
+            continuousEventDeadlineMs = System.currentTimeMillis() + eventDurationSecs * 1_000L
+            activeAlertId = alertId
+            onSegmentReady = listener
+            outputDir.mkdirs()
+            val pre = ringDir.listFiles { f -> f.extension == "mp4" }
+                ?.sortedBy { it.lastModified() }
+                ?.takeLast(2)
+                .orEmpty()
+            continuousSegments.clear()
+            for (f in pre) {
+                val dst = File(outputDir, "pre_${f.name}")
+                if (f.renameTo(dst)) continuousSegments.add(dst)
+            }
+            recordingStartedAtMs = System.currentTimeMillis() - pre.size * RING_SEGMENT_MS
+            Log.i("nokcam", "Непрерывная запись события $alertId: буфер ${pre.size} сегм., длительность $eventDurationSecs с")
+            return
+        }
         if (emergency) emergencyMode = true
         if (recording != null && !recordingIsRing) {
             onSegmentReady = listener
@@ -337,6 +400,7 @@ class VideoRecorder(
     }
 
     fun stopEventRecording(keepEmergency: Boolean = false) {
+        if (continuousEventActive) finishContinuousEvent()
         if (!keepEmergency) emergencyMode = false
         mainHandler.post {
             mainHandler.removeCallbacks(rotateSegment)
@@ -345,6 +409,7 @@ class VideoRecorder(
     }
 
     fun stopAll() {
+        if (continuousEventActive) finishContinuousEvent()
         emergencyMode = false
         activeAlertId = null
         ringWanted = false

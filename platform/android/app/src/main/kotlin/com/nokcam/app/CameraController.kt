@@ -54,6 +54,9 @@ class CameraController(
     @Volatile var torchDurationMs = 7_000L
     @Volatile var selectedCameraId: String? = null
     private var lastPreviewAt = 0L
+    private var lastColorBufferAtMs = 0L
+    private val colorFrameBuffer = ArrayDeque<ColorFrame>()
+    private data class ColorFrame(val timestampMs: Long, val jpeg: ByteArray)
 
     /** Фактически активная камера CameraX (а не только сохранённый в настройках ID). */
     fun currentCameraId(): String? =
@@ -181,8 +184,9 @@ class CameraController(
                         androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
                             .setResolutionStrategy(
                                 androidx.camera.core.resolutionselector.ResolutionStrategy(
-                                    Size(160, 90),
-                                    androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+                                    // 640×360 нужен для цветного буфера момента события; детектор всё равно получает 160×90.
+                                    Size(640, 360),
+                                    androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                                 )
                             )
                             .build()
@@ -238,15 +242,24 @@ class CameraController(
             val gray = rotateLuma(rawGray, proxy.width, proxy.height, rotation)
             val width = if (rotation == 90 || rotation == 270) proxy.height else proxy.width
             val height = if (rotation == 90 || rotation == 270) proxy.width else proxy.height
+            // Детектор в ядре всегда получает лёгкий кадр 160×90 независимо от разрешения анализа.
+            val detectGray = downsampleLuma(gray, width, height, 160, 90)
+            val detectW = minOf(160, width)
+            val detectH = minOf(90, height)
             val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-            val motion = NativeBridge.processGrayFrame(gray, width, height, hour)
+            val motion = NativeBridge.processGrayFrame(detectGray, detectW, detectH, hour)
             if (previewEnabled) {
                 val now = System.currentTimeMillis()
                 if (now - lastPreviewAt >= 200) {
                     lastPreviewAt = now
-                    val jpeg = lumaToJpegBase64(gray, width, height)
+                    val jpeg = lumaToJpegBase64(detectGray, detectW, detectH)
                     if (jpeg != null) onPreviewFrame(jpeg, motion)
                 }
+            }
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastColorBufferAtMs >= COLOR_BUFFER_INTERVAL_MS) {
+                lastColorBufferAtMs = nowMs
+                bufferColorFrame(proxy, rotation, nowMs)
             }
             if (motion == 2) {
                 motionLatched = true
@@ -259,18 +272,12 @@ class CameraController(
                     setTorch(true, torchDurationMs)
                     mainHandler.postDelayed({
                         captureSnapshot(alertId)
-                        videoRecorder.eventDurationSecs = eventClipSecs
-                        videoRecorder.startEventRecording(alertId, withAudio = recordAudioEnabled, emergency = false) { id, file, ok ->
-                            if (ok) NativeBridge.markVideo(id, file.absolutePath)
-                        }
+                        startAlertRecording(alertId)
                         onNewAlert(alertId)
                     }, 400)
                 } else {
-                    captureSnapshot(alertId)
-                    videoRecorder.eventDurationSecs = eventClipSecs
-                    videoRecorder.startEventRecording(alertId, withAudio = recordAudioEnabled, emergency = false) { id, file, ok ->
-                        if (ok) NativeBridge.markVideo(id, file.absolutePath)
-                    }
+                    captureSnapshotFromBuffer(alertId)
+                    startAlertRecording(alertId)
                     onNewAlert(alertId)
                 }
             } else if (motion == 1) {
@@ -283,6 +290,130 @@ class CameraController(
         } finally {
             proxy.close()
         }
+    }
+
+    private fun startAlertRecording(alertId: String) {
+        videoRecorder.eventDurationSecs = eventClipSecs
+        videoRecorder.startEventRecording(alertId, withAudio = recordAudioEnabled, emergency = false) { id, file, ok ->
+            if (ok) NativeBridge.markVideo(id, file.absolutePath)
+        }
+    }
+
+    private fun downsampleLuma(src: ByteArray, width: Int, height: Int, targetW: Int, targetH: Int): ByteArray {
+        if (width <= targetW || height <= targetH) return src
+        val out = ByteArray(targetW * targetH)
+        for (y in 0 until targetH) {
+            val sy = (y * height) / targetH
+            for (x in 0 until targetW) {
+                out[y * targetW + x] = src[sy * width + (x * width) / targetW]
+            }
+        }
+        return out
+    }
+
+    /** Сохраняет цветной кадр из YUV_420_888 в кольцевой буфер последних секунд (для мгновенной тревоги). */
+    private fun bufferColorFrame(proxy: ImageProxy, rotation: Int, nowMs: Long) {
+        try {
+            val nv21 = yuv420ToNv21(proxy)
+            val rawJpeg = ByteArrayOutputStream()
+            android.graphics.YuvImage(nv21, android.graphics.ImageFormat.NV21, proxy.width, proxy.height, null)
+                .compressToJpeg(android.graphics.Rect(0, 0, proxy.width, proxy.height), 75, rawJpeg)
+            val jpeg = rotateJpegBytes(rawJpeg.toByteArray(), rotation)
+            synchronized(colorFrameBuffer) {
+                colorFrameBuffer.addLast(ColorFrame(nowMs, jpeg))
+                while (colorFrameBuffer.size > COLOR_BUFFER_MAX) colorFrameBuffer.removeFirst()
+            }
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось сохранить кадр в цветной буфер: ${e.message}")
+        }
+    }
+
+    private fun rotateJpegBytes(jpeg: ByteArray, rotation: Int): ByteArray {
+        if (rotation == 0) return jpeg
+        val src = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return jpeg
+        val matrix = android.graphics.Matrix().apply { postRotate(rotation.toFloat()) }
+        val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+        if (rotated != src) src.recycle()
+        val out = ByteArrayOutputStream()
+        rotated.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        rotated.recycle()
+        return out.toByteArray()
+    }
+
+    /** Конвертирует плоскости YUV_420_888 с учётом rowStride/pixelStride в полу-плоский NV21. */
+    private fun yuv420ToNv21(proxy: ImageProxy): ByteArray {
+        val width = proxy.width
+        val height = proxy.height
+        val out = ByteArray(width * height * 3 / 2)
+        val yPlane = proxy.planes[0]
+        val uPlane = proxy.planes[1]
+        val vPlane = proxy.planes[2]
+        val yBuf = yPlane.buffer.duplicate()
+        for (row in 0 until height) {
+            yBuf.position(row * yPlane.rowStride)
+            yBuf.get(out, row * width, width)
+        }
+        val chromaH = height / 2
+        val chromaW = width / 2
+        val vBuf = vPlane.buffer.duplicate()
+        val uBuf = uPlane.buffer.duplicate()
+        var pos = width * height
+        val rowV = ByteArray(vPlane.rowStride)
+        val rowU = ByteArray(uPlane.rowStride)
+        for (row in 0 until chromaH) {
+            vBuf.position(row * vPlane.rowStride)
+            vBuf.get(rowV, 0, minOf(rowV.size, vBuf.remaining()))
+            uBuf.position(row * uPlane.rowStride)
+            uBuf.get(rowU, 0, minOf(rowU.size, uBuf.remaining()))
+            for (col in 0 until chromaW) {
+                out[pos++] = rowV[col * vPlane.pixelStride]
+                out[pos++] = rowU[col * uPlane.pixelStride]
+            }
+        }
+        return out
+    }
+
+    /** Первым отправляет свежий кадр из цветного буфера (с движением), а полный снимок обновляет запись позже. */
+    private fun captureSnapshotFromBuffer(alertId: String) {
+        val frame = synchronized(colorFrameBuffer) { colorFrameBuffer.lastOrNull() }
+        val now = System.currentTimeMillis()
+        if (frame == null || now - frame.timestampMs > 1_500L) {
+            captureSnapshot(alertId)
+            return
+        }
+        try {
+            val dir = File(context.filesDir, "events/snapshots").apply { mkdirs() }
+            val file = File(dir, "event_${dateFormat.format(Date(frame.timestampMs))}_pre.jpg")
+            file.writeBytes(frame.jpeg)
+            MediaStamper.stampJpeg(file, currentPlaceName(), frame.timestampMs)
+            val thumb = makeLightThumb(file)
+            onMotionSnapshot(alertId, file, thumb)
+            // Полноразмерный снимок 1280×960 делаем чуть позже и обновляем локальный файл без дубля в Telegram.
+            mainHandler.postDelayed({ captureHiResSnapshot(alertId) }, 1_500L)
+        } catch (e: Exception) {
+            Log.w("nokcam", "Ошибка сохранения кадра из буфера: ${e.message}")
+            captureSnapshot(alertId)
+        }
+    }
+
+    private fun captureHiResSnapshot(alertId: String) {
+        val capture = imageCapture ?: return
+        val dir = File(context.filesDir, "events/snapshots").apply { mkdirs() }
+        val file = File(dir, "event_${dateFormat.format(Date())}_hi.jpg")
+        capture.takePicture(
+            ImageCapture.OutputFileOptions.Builder(file).build(),
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    MediaStamper.stampJpeg(file, currentPlaceName())
+                    NativeBridge.markSnapshot(alertId, file.absolutePath)
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    Log.w("nokcam", "Не удалось сохранить полный снимок после буфера: ${exception.message}")
+                }
+            },
+        )
     }
 
     /** В YUV_420_888 первый план — это и есть чёрно-белая яркость без лишних вычислений. */
@@ -408,5 +539,10 @@ class CameraController(
                 }
             },
         )
+    }
+
+    companion object {
+        private const val COLOR_BUFFER_INTERVAL_MS = 600L
+        private const val COLOR_BUFFER_MAX = 5
     }
 }
