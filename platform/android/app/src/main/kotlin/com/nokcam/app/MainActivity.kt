@@ -554,8 +554,13 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun wifiDbm(): Int {
             val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            // При выключенном Wi-Fi системный connectionInfo.rssi возвращает заглушку (-127/-1),
+            // которую UI не должен принимать за активное подключение.
+            if (!wifi.isWifiEnabled) return -999
             @Suppress("DEPRECATION")
-            return wifi.connectionInfo.rssi
+            val info = wifi.connectionInfo
+            if (info == null || info.networkId == -1) return -999
+            return info.rssi
         }
 
         /** Информация о свежем обновлении приложения для одноразовой шторки «Что нового» (ТЗ 5.13). */
@@ -1157,12 +1162,26 @@ class MainActivity : FragmentActivity() {
                 topMargin = dp(56)
                 marginEnd = dp(16)
             }
+            val uiHandler = android.os.Handler(android.os.Looper.getMainLooper())
             WebRtcSession.startViewer(
                 applicationContext,
                 container,
                 exchange = { offer ->
                     val ans = LanCameraClient.callCamera(applicationContext, device, "/remote/webrtc", org.json.JSONObject(offer), secret)
                     Log.i("nokcam", "WebRTC SDP exchange ok=${ans.optBoolean("ok")} err=${ans.optString("error")}")
+                    if (ans.optBoolean("ok")) {
+                        // Отсчитываем 6 с без кадров только ПОСЛЕ ответа камеры: на 4G P2P-рукопожатие
+                        // может занять ~5 с, и ранний таймер убивал ICE до первого кадра.
+                        uiHandler.postDelayed({
+                            if (liveOverlay === panel && WebRtcSession.viewerFramesReceived == 0) {
+                                Log.w("nokcam", "WebRTC не дал ни одного кадра за 6 с после SDP (ICE=${WebRtcSession.isViewerConnected()}) — переключаемся на H.264 через P2P")
+                                stopWebRtcLive()
+                                if (!startH264Live(deviceId)) {
+                                    webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
+                                }
+                            }
+                        }, 6_000L)
+                    }
                     ans
                 },
                 onError = {
@@ -1175,16 +1194,6 @@ class MainActivity : FragmentActivity() {
             liveOverlay = panel
             runOnUiThread {
                 container.addView(panel, lp)
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    // Если за 6 с не пришло ни одного кадра (CGNAT, NAT-хот-спот или мёртвый UDP) — включаем H.264 через P2P.
-                    if (liveOverlay === panel && WebRtcSession.viewerFramesReceived == 0) {
-                        Log.w("nokcam", "WebRTC не дал ни одного кадра за 6 с (ICE=${WebRtcSession.isViewerConnected()}) — переключаемся на H.264 через P2P")
-                        stopWebRtcLive()
-                        if (!startH264Live(deviceId)) {
-                            webView.evaluateJavascript("window.onWebRtcFallback && window.onWebRtcFallback()", null)
-                        }
-                    }
-                }, 6_000L)
             }
             return "{\"ok\":true}"
         }
