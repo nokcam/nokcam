@@ -514,6 +514,34 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun testVpsSsh(host: String, port: Int, user: String, privateKeyPem: String): String {
+            if (host.isBlank() || user.isBlank() || !privateKeyPem.contains("PRIVATE KEY")) {
+                return org.json.JSONObject().put("ok", false).put("error", "Укажите адрес, пользователя и приватный ключ PEM/OpenSSH").toString()
+            }
+            return try {
+                secretStore.putSecret("vps_host", host.trim())
+                secretStore.putSecret("vps_port", port.coerceIn(1, 65535).toString())
+                secretStore.putSecret("vps_user", user.trim())
+                secretStore.putSecret("vps_key", privateKeyPem)
+                SshDeployer.testConnection(host.trim(), port.coerceIn(1, 65535), user.trim(), privateKeyPem)
+            } catch (e: Exception) {
+                org.json.JSONObject().put("ok", false).put("error", e.message ?: "error").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun deployVps(): String {
+            val host = secretStore.getSecret("vps_host").orEmpty()
+            val port = secretStore.getSecret("vps_port")?.toIntOrNull() ?: 22
+            val user = secretStore.getSecret("vps_user").orEmpty()
+            val key = secretStore.getSecret("vps_key").orEmpty()
+            if (host.isEmpty() || user.isEmpty() || key.isEmpty()) {
+                return org.json.JSONObject().put("ok", false).put("error", "Сначала проверьте подключение к VPS").toString()
+            }
+            return SshDeployer.deploy(host, port, user, key)
+        }
+
+        @JavascriptInterface
         fun saveEmergencyConfig(enabled: Boolean, smsNumbers: String, callNumber: String, trustedNumbers: String) {
             getSharedPreferences("nokcam_emergency", Context.MODE_PRIVATE).edit()
                 .putBoolean("enabled", enabled)
