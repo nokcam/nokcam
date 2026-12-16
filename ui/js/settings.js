@@ -599,14 +599,15 @@
     },
     checkCamLink: function (id) {
       var lang = state.lang;
-      NK.openSheet('<h2>📶 ' + (lang === "ru" ? "Диагностика связи" : "Connection diagnostics") + '</h2>' +
+      NK.openSheet('<h2>' + ic("wifi", true) + ' ' + (lang === "ru" ? "Диагностика связи" : "Connection diagnostics") + '</h2>' +
         '<p class="muted"><span class="spinner"></span> ' + (lang === "ru" ? "Измеряем задержку и проверяем туннель…" : "Measuring latency and checking tunnel…") + '</p>');
       setTimeout(function () {
         var d = {};
         try { d = JSON.parse(bridge.getCameraDiagnostics(id)); } catch (e) {}
-        var levelText = d.level === "good" ? "🟢 " + (lang === "ru" ? "Отличная" : "Good") : d.level === "fair" ? "🟡 " + (lang === "ru" ? "Средняя" : "Fair") : d.level === "offline" ? "🔴 " + (lang === "ru" ? "Нет связи" : "Offline") : "🟠 " + (lang === "ru" ? "Слабая" : "Poor");
+        var levelCls = d.level === "good" ? "ok" : d.level === "fair" ? "warn" : d.level === "offline" ? "err" : "warn";
+        var levelText = '<span class="standby-conn ' + levelCls + '"><i></i>' + (d.level === "good" ? (lang === "ru" ? "Отличная" : "Good") : d.level === "fair" ? (lang === "ru" ? "Средняя" : "Fair") : d.level === "offline" ? (lang === "ru" ? "Нет связи" : "Offline") : (lang === "ru" ? "Слабая" : "Poor")) + '</span>';
         var pathText = d.has_lan ? (lang === "ru" ? "Локальная Wi-Fi сеть" : "Local Wi-Fi network") : d.has_p2p ? (lang === "ru" ? "Зашифрованный P2P-туннель (4G/интернет)" : "Encrypted P2P tunnel (4G/internet)") : "—";
-        NK.openSheet('<h2>📶 ' + (lang === "ru" ? "Диагностика связи" : "Connection diagnostics") + '</h2>' +
+        NK.openSheet('<h2>' + ic("wifi", true) + ' ' + (lang === "ru" ? "Диагностика связи" : "Connection diagnostics") + '</h2>' +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Состояние" : "Status") + '</span><span class="value">' + levelText + '</span></div>' +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Задержка ответа" : "Response latency") + '</span><span class="value">' + (d.rtt_ms >= 0 ? d.rtt_ms + " мс" : "—") + '</span></div>' +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Путь соединения" : "Connection path") + '</span><span class="value" style="font-size:13px">' + pathText + '</span></div>' +
