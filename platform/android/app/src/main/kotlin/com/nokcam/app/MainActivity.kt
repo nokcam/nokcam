@@ -36,6 +36,7 @@ class MainActivity : FragmentActivity() {
     private var rootLayout: FrameLayout? = null
     private val prefs by lazy { getSharedPreferences("nokcam", Context.MODE_PRIVATE) }
     private val secretStore by lazy { SecretStore(this) }
+    @Volatile private var activeNamedPin: SecretStore.NamedPin? = null
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -322,9 +323,26 @@ class MainActivity : FragmentActivity() {
         ) == BiometricManager.BIOMETRIC_SUCCESS
 
         if (!canAuth) {
-            val verified = hasPin && pin.length == 4 && secretStore.verifyPin(pin)
-            val arg = if (verified) "__verified__" else pin
-            val result = NativeBridge.verifyPinAndDisarm(arg, hasPin)
+            val ownerOk = hasPin && pin.length == 4 && secretStore.verifyPin(pin)
+            if (ownerOk) {
+                activeNamedPin = null
+                val result = NativeBridge.verifyPinAndDisarm("__verified__", hasPin)
+                notifyDisarmResult(result)
+                return
+            }
+            val named = if (hasPin) secretStore.matchNamedPin(pin) else null
+            if (named != null) {
+                if (!named.canDisarm) {
+                    notifyDisarmResult(org.json.JSONObject().put("result", "forbidden")
+                        .put("error", "Код «${named.label}» не имеет права снимать охрану").toString())
+                    return
+                }
+                activeNamedPin = named
+                val result = NativeBridge.disarm().let { "{\"result\":\"disarmed\"}" }
+                notifyDisarmResult(result)
+                return
+            }
+            val result = NativeBridge.verifyPinAndDisarm(pin, hasPin)
             notifyDisarmResult(result)
             return
         }
@@ -373,12 +391,23 @@ class MainActivity : FragmentActivity() {
     private fun requestControlUnlock(pin: String) {
         val hasPin = prefs.getBoolean("pin_set", false)
         if (!hasPin) {
+            activeNamedPin = null
             webView.evaluateJavascript("window.onUnlockResult && window.onUnlockResult({\"result\":\"unlocked\"})", null)
             return
         }
-        val verified = pin.length == 4 && secretStore.verifyPin(pin)
-        val arg = if (verified) "__verified__" else pin
-        val result = NativeBridge.verifyOwnerPin(arg, true)
+        if (pin.length == 4 && secretStore.verifyPin(pin)) {
+            activeNamedPin = null
+            webView.evaluateJavascript("window.onUnlockResult && window.onUnlockResult({\"result\":\"unlocked\"})", null)
+            return
+        }
+        val named = secretStore.matchNamedPin(pin)
+        if (named != null) {
+            activeNamedPin = named
+            Log.i("nokcam", "Управление разблокировано по коду «${named.label}»")
+            webView.evaluateJavascript("window.onUnlockResult && window.onUnlockResult({\"result\":\"unlocked\"})", null)
+            return
+        }
+        val result = NativeBridge.verifyOwnerPin(pin, true)
         webView.evaluateJavascript("window.onUnlockResult && window.onUnlockResult($result)", null)
     }
 
@@ -637,6 +666,37 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun listNamedPins(): String {
+            val arr = org.json.JSONArray()
+            for (p in secretStore.listNamedPins()) {
+                arr.put(
+                    org.json.JSONObject()
+                        .put("id", p.id)
+                        .put("label", p.label)
+                        .put("can_arm", p.canArm)
+                        .put("can_disarm", p.canDisarm)
+                        .put("can_dismiss", p.canDismiss),
+                )
+            }
+            return arr.toString()
+        }
+
+        @JavascriptInterface
+        fun saveNamedPin(id: String, label: String, pin: String, canArm: Boolean, canDisarm: Boolean, canDismiss: Boolean): String {
+            return try {
+                val saved = secretStore.saveNamedPin(id.ifBlank { null }, label, pin, canArm, canDisarm, canDismiss)
+                org.json.JSONObject().put("ok", true).put("id", saved.id).toString()
+            } catch (e: Exception) {
+                org.json.JSONObject().put("ok", false).put("error", e.message ?: "error").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun deleteNamedPin(id: String) {
+            secretStore.deleteNamedPin(id)
+        }
+
+        @JavascriptInterface
         fun requestDisarm(pin: String) {
             runOnUiThread { requestSecureDisarm(pin) }
         }
@@ -655,7 +715,12 @@ class MainActivity : FragmentActivity() {
             }
 
         @JavascriptInterface
-        fun markFalseAlarm(alertId: String): String = NativeBridge.markFalseAlarm(alertId)
+        fun markFalseAlarm(alertId: String): String {
+            if (activeNamedPin?.canDismiss == false) {
+                return org.json.JSONObject().put("ok", false).put("error", "Код «${activeNamedPin?.label}» не может закрывать тревоги").toString()
+            }
+            return NativeBridge.markFalseAlarm(alertId)
+        }
 
         @JavascriptInterface
         fun markAllFalseAlarms(): Int = NativeBridge.markAllFalseAlarms()
