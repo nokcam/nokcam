@@ -22,11 +22,12 @@ if ($Serial -ne "") { $deviceArgs = @("-s", $Serial) }
 
 if ($ApkPath -eq "") {
     $abi = (& $adb @deviceArgs shell getprop ro.product.cpu.abi).Trim()
-    $splitApk = Join-Path $androidDir "app\build\outputs\apk\debug\app-$abi-debug.apk"
+    # С появлением Product Flavors отладочная сборка для стенда лежит в flavor direct.
+    $splitApk = Join-Path $androidDir "app\build\outputs\apk\direct\debug\app-direct-$abi-debug.apk"
     if (Test-Path $splitApk) {
         $ApkPath = $splitApk
     } else {
-        $ApkPath = Join-Path $androidDir "app\build\outputs\apk\debug\app-debug.apk"
+        $ApkPath = Join-Path $androidDir "app\build\outputs\apk\direct\debug\app-direct-debug.apk"
     }
 }
 

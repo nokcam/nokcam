@@ -1,6 +1,10 @@
 # Сборка подписанного релизного APK.
 # Пароль читается локально из ~/.claude/secrets/passwords.md (раздел nokcam) или из переменных окружения.
 # Сам пароль не печатается и не сохраняется в файлы проекта.
+param(
+    [ValidateSet("direct", "play")]
+    [string]$Flavor = "direct"
+)
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path $PSScriptRoot -Parent
@@ -28,10 +32,11 @@ if (-not $env:NOKCAM_KEYSTORE_PASSWORD) {
 
 try {
     Push-Location $androidDir
-    & .\gradlew.bat assembleRelease
+    $taskName = "assemble" + $Flavor.Substring(0, 1).ToUpper() + $Flavor.Substring(1) + "Release"
+    & .\gradlew.bat $taskName
     if ($LASTEXITCODE -ne 0) { throw "Сборка релиза завершилась с ошибкой $LASTEXITCODE" }
-    $apkDir = Join-Path $androidDir "app\build\outputs\apk\release"
-    Get-ChildItem $apkDir -Filter "*-release.apk" | ForEach-Object { Write-Host "Подписанный APK: $($_.FullName)" }
+    $apkDir = Join-Path $androidDir "app\build\outputs\apk\$Flavor\release"
+    Get-ChildItem $apkDir -Filter "*-release.apk" | ForEach-Object { Write-Host "Подписанный APK ($Flavor): $($_.FullName)" }
 } finally {
     Pop-Location
     Remove-Item Env:NOKCAM_KEYSTORE_PASSWORD, Env:NOKCAM_KEY_PASSWORD -ErrorAction SilentlyContinue

@@ -53,6 +53,19 @@ android {
         }
     }
 
+    // Одна кодовая база и общая подпись; варианты различаются только правилами площадки.
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("direct") {
+            dimension = "distribution"
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"direct\"")
+        }
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"play\"")
+        }
+    }
+
     buildFeatures {
         buildConfig = true
     }
