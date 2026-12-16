@@ -491,6 +491,29 @@ class MainActivity : FragmentActivity() {
             getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getBoolean("tech_silent", true)
 
         @JavascriptInterface
+        fun getDiagnosticReport(): String = DeviceAdvisor.diagnosticReportJson(this@MainActivity).toString(2)
+
+        @JavascriptInterface
+        fun shareDiagnosticReport() {
+            runOnUiThread {
+                val report = DeviceAdvisor.diagnosticReportJson(this@MainActivity).toString(2)
+                try {
+                    startActivity(
+                        Intent.createChooser(
+                            Intent(Intent.ACTION_SEND)
+                                .setType("text/plain")
+                                .putExtra(Intent.EXTRA_SUBJECT, "nokcam compatibility report")
+                                .putExtra(Intent.EXTRA_TEXT, report),
+                            "nokcam report",
+                        ),
+                    )
+                } catch (e: Exception) {
+                    Log.w("nokcam", "Не удалось открыть отправку отчёта: ${e.message}", e)
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun saveEmergencyConfig(enabled: Boolean, smsNumbers: String, callNumber: String, trustedNumbers: String) {
             getSharedPreferences("nokcam_emergency", Context.MODE_PRIVATE).edit()
                 .putBoolean("enabled", enabled)

@@ -91,6 +91,7 @@
         '<div class="flex-gap-8 flex-wrap-btns" style="flex-wrap:wrap;margin-top:8px">' +
           '<button class="btn sm secondary" onclick="NokcamUI.requestBattery()">' + (ru ? "Без ограничений батареи" : "Unrestricted battery") + '</button>' +
           (adv.autostartRequired ? '<button class="btn sm secondary" onclick="NokcamUI.openOem(\'autostart\')">' + (ru ? "Открыть автозапуск" : "Open autostart") + '</button>' : "") +
+          (bridge && bridge.getDiagnosticReport ? '<button class="btn sm ghost" onclick="NokcamUI.previewDiagnostic()">' + (ru ? "Отчёт о совместимости" : "Compatibility report") + '</button>' : "") +
         '</div>' + accItem("em", ru ? "Резерв без интернета: SMS и звонок" : "Offline fallback: SMS & call", emBody) + '</div>';
     } catch (e) { return ""; }
   }
@@ -418,6 +419,18 @@
         bridge.setTechSilent(!bridge.isTechSilent());
         NK.render();
       }
+    },
+    previewDiagnostic: function () {
+      if (!bridge || !bridge.getDiagnosticReport) return;
+      var ru = state.lang === "ru";
+      var report = bridge.getDiagnosticReport();
+      NK.openSheet(
+        '<h2>' + (ru ? "Анонимный отчёт о совместимости" : "Anonymous compatibility report") + '</h2>' +
+        '<p class="muted">' + (ru ? "В отчёт не входят IP-адрес, серийный номер, название места или ключи. Отправка — только через выбранное вами приложение." : "No IP, serial number, place name or keys. Shared only via the app you choose.") + '</p>' +
+        '<pre style="white-space:pre-wrap;font-size:11px;background:var(--surface-container);padding:10px;border-radius:8px;max-height:260px;overflow:auto">' + esc(report) + '</pre>' +
+        '<button class="btn" onclick="bridge.shareDiagnosticReport()">' + (ru ? "Поделиться отчётом" : "Share report") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>'
+      );
     },
     toggleDeviceGuard: function (id, armed) {
       if (!bridge || !bridge.setDeviceGuard) return;
