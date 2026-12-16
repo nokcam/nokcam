@@ -594,7 +594,7 @@ h1, h2, .hero-title, .hc-text b { letter-spacing: -0.015em; }
 }
 .sheet-handle { width: 36px; height: 4px; border-radius: 2px; background: var(--outline-variant); margin: 0 auto 16px; }
 .toast {
-  position: fixed; left: 50%; bottom: calc(88px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  position: fixed; left: 50%; bottom: 88px; bottom: calc(88px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   background: var(--on-surface); color: var(--surface); padding: 10px 16px; border-radius: var(--shape-sm);
   font-size: var(--fs-body); z-index: 40; animation: rise 0.18s ease;
   max-width: calc(100% - 32px); display: flex; align-items: center; justify-content: space-between; gap: 16px;
