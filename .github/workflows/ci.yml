@@ -89,13 +89,13 @@ jobs:
         run: cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a -t x86_64 -o platform/android/app/src/main/jniLibs build -p nokcam_core --release
       - name: Assemble debug APK
         working-directory: platform/android
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleDirectDebug --no-daemon
       # Сборка релиза без ключа (unsigned) прогоняет R8/ProGuard и ловит вырезанные JNI-классы (org.jni_zero и др.).
       - name: Assemble release APK (R8 / ProGuard check)
         working-directory: platform/android
-        run: ./gradlew assembleRelease --no-daemon
+        run: ./gradlew assembleDirectRelease assemblePlayRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: nokcam-debug-apk
-          path: platform/android/app/build/outputs/apk/debug/*.apk
+          path: platform/android/app/build/outputs/apk/direct/debug/*.apk
           retention-days: 7
