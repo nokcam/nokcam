@@ -39,6 +39,8 @@ object GuardEngine {
         }
     }
     private var cameraRunning = false
+    @Volatile private var cameraStartedAtMs = 0L
+    @Volatile private var cameraStallCount = 0
     @Volatile private var recordAudioWanted = false
     private var motionMonitor: MotionSensorMonitor? = null
     @Volatile private var cachedTgIp: String? = null
@@ -314,6 +316,7 @@ object GuardEngine {
                 }
             }
             previewView?.visibility = android.view.View.VISIBLE
+            cameraStartedAtMs = System.currentTimeMillis()
             cameraController?.start()
             cameraRunning = true
         }
@@ -844,20 +847,35 @@ object GuardEngine {
             // Во время WebRTC или H.264-эфира вторая сессия CameraX может приостанавливать ImageAnalysis —
             // сам эфир уже подтверждает, что сенсор камеры работает, поэтому автопереключение не трогаем.
             if (guardMode == "armed" && cameraRunning && !WebRtcSession.isOutgoingActive() && !H264StreamSession.active) {
+                val now = System.currentTimeMillis()
                 val lastFrame = cameraController?.lastAnalysisAtMs ?: 0L
-                if (lastFrame > 0L && System.currentTimeMillis() - lastFrame > 12_000L) {
-                    val cams = cameraController?.listCameras().orEmpty()
-                    if (cams.size > 1) {
-                        Log.w("nokcam", "CAM-01: камера не отвечает 12 с — переключаемся на вторую")
-                        val cur = cameraController?.selectedCameraId
-                        val next = cams.firstOrNull { it.id != cur } ?: cams.first()
-                        cameraController?.lastAnalysisAtMs = System.currentTimeMillis()
-                        switchCamera(next.id)
-                        val tk = SecretStore(ctx).getToken()
-                        val owner = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
-                        if (tk != null && owner != 0L) {
-                            ioExecutor.execute {
-                                sendTg(ctx, tk, owner, "📷 Основная камера не отвечала — автоматически переключились на «${next.id}».", tech = true)
+                // Сбрасываем счётчик ошибок только после 10 с стабильной работы, а не на первых кадрах до REJECT HAL.
+                if (lastFrame > 0L && now - lastFrame < 3_000L && now - cameraStartedAtMs > 10_000L) cameraStallCount = 0
+                // Если HAL отклонил открытие камеры при загрузке (REJECT), кадров не будет вообще (lastFrame == 0).
+                val noFramesEver = lastFrame == 0L && cameraStartedAtMs > 0L && now - cameraStartedAtMs > 15_000L
+                val stalled = lastFrame > 0L && now - lastFrame > 12_000L
+                if (noFramesEver || stalled) {
+                    cameraStallCount++
+                    cameraController?.lastAnalysisAtMs = now
+                    cameraStartedAtMs = now
+                    if (cameraStallCount <= 2) {
+                        Log.w("nokcam", "CAM-01: камера не выдаёт кадры (${if (noFramesEver) "нет первого кадра" else "поток завис"}) — перезапуск потока (#$cameraStallCount)")
+                        stopCamera()
+                        startCamera()
+                    } else {
+                        cameraStallCount = 0
+                        val cams = cameraController?.listCameras().orEmpty()
+                        if (cams.size > 1) {
+                            Log.w("nokcam", "CAM-01: перезапуск не помог — переключаемся на вторую камеру")
+                            val cur = cameraController?.selectedCameraId
+                            val next = cams.firstOrNull { it.id != cur } ?: cams.first()
+                            switchCamera(next.id)
+                            val tk = SecretStore(ctx).getToken()
+                            val owner = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+                            if (tk != null && owner != 0L) {
+                                ioExecutor.execute {
+                                    sendTg(ctx, tk, owner, "📷 Основная камера не отвечала — автоматически переключились на «${next.id}».", tech = true)
+                                }
                             }
                         }
                     }
