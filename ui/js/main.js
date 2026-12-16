@@ -36,7 +36,7 @@
         try { localSrc = bridge.getLocalCover() || ""; } catch (e) {}
       }
       var localCover = localSrc
-        ? '<div class="cam-cover"><span class="cam-cover-dot"><i></i></span><img src="' + localSrc + '" alt=""><span class="cam-cover-time">' + (lang === "ru" ? "Это устройство" : "This device") + '</span></div>'
+        ? '<div class="cam-cover"><span class="cam-cover-dot"><i></i></span><img src="' + localSrc + '" alt=""></div>'
         : '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Камера на связи" : "Camera ready") + '</span></div>';
       groups[localZone].push(
         '<div class="cam-tile' + (state.expandedCam === "local" ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'local\')">' +
@@ -114,8 +114,11 @@
             '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.renameRemoteCam(\'' + esc(dev.id) + '\')">' + ic("edit", true) + (lang === "ru" ? "Переименовать" : "Rename") + '</button>' +
             '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.remoteCamRemove(\'' + esc(dev.id) + '\')">' + ic("trash", true) + (lang === "ru" ? "Удалить" : "Remove") + '</button></div>'
           : "";
-        var connCls = dev.online ? "ok" : "err";
-        if (dev.online && bridge && bridge.getLinkQuality) {
+        // Узел считается на связи, только если пинг был свежее 90 с: сторож камер
+        // работает в режиме охраны, и без этой проверки старый реестр показывал «На связи · 22 ч назад».
+        var isOnline = !!dev.online && (!dev.last_seen_ms || Date.now() - dev.last_seen_ms < 90000);
+        var connCls = isOnline ? "ok" : "err";
+        if (isOnline && bridge && bridge.getLinkQuality) {
           try {
             var lq = JSON.parse(bridge.getLinkQuality(dev.id, true));
             if (lq.level === "fair" || lq.level === "poor") connCls = "warn";
@@ -128,7 +131,7 @@
         zoneTiles.push('<div class="cam-tile' + (expanded ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'' + esc(dev.id) + '\')">' +
           cover +
           '<div class="cam-tile-meta"><b>' + esc(dev.name) + '</b>' +
-          '<span class="standby-conn ' + connCls + '"><i></i>' + (dev.online ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) +
+          '<span class="standby-conn ' + connCls + '"><i></i>' + (isOnline ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) +
           (!thumb && ago ? ' · ' + esc(ago) : "") + "</span></div>" + camActions + "</div>");
       }
       if (zoneTiles.length) {
@@ -243,8 +246,15 @@
       localMeta.innerHTML = '<i></i>' + (lang === "ru" ? "Это устройство" : "This device");
     }
     // Как только появился первый кадр локальной камеры, заменяем заглушку плитки на живую обложку один раз.
-    if (!document.querySelector(".cam-cover img") && NK.getLastCamFrame && NK.getLastCamFrame()) {
-      NK.render();
+    if (!state.rebuildingHome && !document.querySelector(".cam-cover img") && NK.getLastCamFrame && NK.getLastCamFrame()) {
+      state.rebuildingHome = true;
+      try {
+        // Без сброса ключа render() снова вызвал бы patchHomeDynamic синхронно (рекурсия).
+        state.lastHomeStructKey = "";
+        NK.render();
+      } finally {
+        state.rebuildingHome = false;
+      }
       return;
     }
     // Компактные метрики состояния под сеткой камер: обновляются без пересоздания плиток.
@@ -352,7 +362,7 @@
     var camArea = showCamCard
       ? '<div class="home-cam-area">' + cameraGridHtml(core) +
         '<div class="home-sys-strip">' +
-          '<div class="hs-item"><span class="hs-k">Wi-Fi</span><b id="hsWifi">' + esc(state.wifiText || "…") + '</b></div>' +
+          '<div class="hs-item"><span class="hs-k">' + (lang === "ru" ? "Сеть" : "Network") + '</span><b id="hsWifi">' + esc(state.wifiText || "…") + '</b></div>' +
           '<div class="hs-item"><span class="hs-k">' + (lang === "ru" ? "Память" : "Storage") + '</span><b id="hsStorage">…</b></div>' +
           '<div class="hs-item"><span class="hs-k">P2P</span><b id="hsP2p">…</b></div>' +
         '</div></div>'

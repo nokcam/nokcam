@@ -189,6 +189,13 @@
     if (!bridge || !bridge.wifiDbm) return;
     var dbm = -1;
     try { dbm = bridge.wifiDbm(); } catch (e) {}
+    if (dbm === -999) {
+      state.wifiText = state.lang === "ru" ? "Wi-Fi выключен" : "Wi-Fi off";
+      state.wifiDetail = state.wifiText;
+      var elOff = document.getElementById("wifiVal");
+      if (elOff) elOff.textContent = state.wifiText;
+      return;
+    }
     // Без разрешения геолокации Android 10+ возвращает заглушку вместо RSSI — честно показываем факт подключения.
     if (!dbm || dbm >= 0 || dbm < -100) {
       state.wifiText = state.lang === "ru" ? "Wi-Fi активен" : "Wi-Fi connected";
