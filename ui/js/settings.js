@@ -443,6 +443,7 @@
           '<label class="field-label">' + (ru ? "SSH-порт" : "SSH port") + '</label><input type="number" id="vpsPort" value="22" min="1" max="65535">' +
           '<label class="field-label">' + (ru ? "Пользователь" : "User") + '</label><input type="text" id="vpsUser" placeholder="ubuntu">' +
           '<label class="field-label">' + (ru ? "Приватный ключ (PEM / OpenSSH)" : "Private key (PEM / OpenSSH)") + '</label><textarea id="vpsKey" rows="5" style="width:100%" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>' +
+          '<label class="field-label">' + (ru ? "Парольная фраза ключа (если задана)" : "Key passphrase (if set)") + '</label><input type="password" id="vpsPassphrase" autocomplete="off">' +
           '<p id="vpsMsg" class="muted"></p>' +
           '<button class="btn" onclick="NokcamUI.testVps()">' + (ru ? "1. Проверить SSH и Docker" : "1. Test SSH & Docker") + '</button>' +
           '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>' +
@@ -461,10 +462,11 @@
       var port = parseInt((document.getElementById("vpsPort") || {}).value || "22", 10);
       var user = (document.getElementById("vpsUser") || {}).value || "";
       var key = (document.getElementById("vpsKey") || {}).value || "";
+      var passphrase = (document.getElementById("vpsPassphrase") || {}).value || "";
       var msg = document.getElementById("vpsMsg");
       if (msg) msg.textContent = ru ? "Подключаемся…" : "Connecting…";
       setTimeout(function () {
-        var res = JSON.parse(bridge.testVpsSsh(host.trim(), port, user.trim(), key));
+        var res = JSON.parse(bridge.testVpsSsh(host.trim(), port, user.trim(), key, passphrase));
         if (res.ok) {
           document.getElementById("vpsStep1").style.display = "none";
           document.getElementById("vpsStep2").style.display = "block";
