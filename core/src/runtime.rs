@@ -905,8 +905,16 @@ mod tests {
         let journal = crate::journal::EventJournal::new(tmp.path(), 2_000).unwrap();
         let entries = journal.recent(5).unwrap();
         assert_eq!(entries[0].reason.as_deref(), Some("telegram"));
-        assert!(entries.iter().any(|e| e.reason.as_deref() == Some("unauthorized_disarm:cam-1")));
-        assert!(entries.iter().any(|e| e.reason.as_deref() == Some("owner_pin")));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.reason.as_deref() == Some("unauthorized_disarm:cam-1"))
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.reason.as_deref() == Some("owner_pin"))
+        );
     }
 
     #[test]

@@ -895,10 +895,16 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_armNowWithReason(
     let Ok(reason) = env.get_string(&reason).map(String::from) else {
         return 0;
     };
-    let Some(cell) = runtime().get() else { return 0 };
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
     let Ok(mut rt) = cell.lock() else { return 0 };
     let now = now_ms();
-    if rt.arm_now_with_reason(now, &reason).is_ok() { 1 } else { 0 }
+    if rt.arm_now_with_reason(now, &reason).is_ok() {
+        1
+    } else {
+        0
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -910,10 +916,16 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_disarmWithReason(
     let Ok(reason) = env.get_string(&reason).map(String::from) else {
         return 0;
     };
-    let Some(cell) = runtime().get() else { return 0 };
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
     let Ok(mut rt) = cell.lock() else { return 0 };
     let now = now_ms();
-    if rt.disarm_with_reason(now, &reason).is_ok() { 1 } else { 0 }
+    if rt.disarm_with_reason(now, &reason).is_ok() {
+        1
+    } else {
+        0
+    }
 }
 
 /// Проверка цепного переключения: если хаб молчит >45 с и этот узел следующий доступный — становится хабом.

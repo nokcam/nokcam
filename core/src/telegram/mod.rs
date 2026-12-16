@@ -907,7 +907,12 @@ impl<T: Transport> BotEngine<T> {
                     }
                     actions.push(BotAction::AnswerCallback {
                         callback_id: cb.id.clone(),
-                        text: if arm { "Ставлю все на охрану…" } else { "Снимаю все с охраны…" }.to_string(),
+                        text: if arm {
+                            "Ставлю все на охрану…"
+                        } else {
+                            "Снимаю все с охраны…"
+                        }
+                        .to_string(),
                     });
                 }
                 _ => {}

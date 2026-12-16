@@ -1366,7 +1366,11 @@ mod tests {
             state.queue.push(BackupTask {
                 id: format!("orphan-{i}"),
                 target_id: "missing-target".to_string(),
-                local_path: tmp.path().join(format!("{i}.jpg")).to_string_lossy().into_owned(),
+                local_path: tmp
+                    .path()
+                    .join(format!("{i}.jpg"))
+                    .to_string_lossy()
+                    .into_owned(),
                 remote_name: format!("events/{i}.jpg"),
                 is_video: false,
                 priority: 0,
