@@ -60,6 +60,7 @@ pub struct P2pStatus {
     pub last_error: Option<String>,
     pub relay_connected: bool,
     pub relay_error: Option<String>,
+    pub relay_switches: u32,
 }
 
 pub struct P2pNode {
@@ -69,6 +70,7 @@ pub struct P2pNode {
     local_port: u16,
     last_error: Arc<std::sync::Mutex<Option<String>>>,
     latest_addr: Arc<std::sync::Mutex<EndpointAddr>>,
+    relay_switches: Arc<std::sync::atomic::AtomicU32>,
 }
 
 fn load_or_create_key(root: &Path) -> Result<SecretKey, String> {
@@ -216,6 +218,7 @@ impl P2pNode {
     ) -> Result<Self, String> {
         let runtime = Runtime::new().map_err(|e| format!("Ошибка tokio runtime: {e}"))?;
         let last_error = Arc::new(std::sync::Mutex::new(None));
+        let relay_switches = Arc::new(std::sync::atomic::AtomicU32::new(0));
 
         // На Android модемы и драйверы Wi-Fi молча теряют сегментированные GSO-дейтаграммы
         // без ошибки sendmsg (n0-computer/iroh#4647): канал умирает под нагрузкой видео.
@@ -249,7 +252,9 @@ impl P2pNode {
                     ep.clone(),
                     hub_addr,
                     err_slot.clone(),
+                    Arc::clone(&relay_switches),
                 ));
+                spawn_relay_watchdog(&ep, &runtime, Arc::clone(&relay_switches));
                 // Камера также принимает входящий туннель от своего «мозга» (живой просмотр и команды).
                 if local_tcp_port > 0 {
                     tokio::spawn(run_hub_loop(ep.clone(), local_tcp_port, allow, err_slot));
@@ -271,6 +276,7 @@ impl P2pNode {
             runtime.spawn(async move {
                 run_hub_loop(hub_ep, local_tcp_port, allow, err_slot).await;
             });
+            spawn_relay_watchdog(&ep, &runtime, Arc::clone(&relay_switches));
             (P2pMode::Hub, ep, 0)
         };
 
@@ -283,6 +289,7 @@ impl P2pNode {
             local_port,
             last_error,
             latest_addr,
+            relay_switches,
         })
     }
 
@@ -335,7 +342,16 @@ impl P2pNode {
             relay_error: relays
                 .iter()
                 .find_map(|r| r.last_error().map(|e| e.to_string())),
+            relay_switches: self
+                .relay_switches
+                .load(std::sync::atomic::Ordering::Relaxed),
         }
+    }
+
+    /// Принудительно переключить домашний релей на следующий регион n0 без пересоздания узла.
+    pub fn rotate_home_relay(&self) -> Option<String> {
+        self.runtime
+            .block_on(rotate_home_relay(&self.endpoint, &self.relay_switches))
     }
 
     /// Корректно закрыть QUIC-узел перед остановкой охраны или переключением роли.
@@ -426,16 +442,85 @@ async fn run_hub_loop(
     }
 }
 
+/// Список продакшн-релеев n0 для горячего переключения при деградации текущего региона.
+fn prod_relays() -> Vec<iroh::RelayConfig> {
+    vec![
+        iroh::defaults::prod::default_eu_relay(),
+        iroh::defaults::prod::default_na_east_relay(),
+        iroh::defaults::prod::default_na_west_relay(),
+        iroh::defaults::prod::default_ap_relay(),
+    ]
+}
+
+/// Горячая смена домашнего релея: ключ и открытые QUIC-соединения сохраняются,
+/// а `watch_addr()` публикует новый адрес узла для соседей.
+async fn rotate_home_relay(
+    endpoint: &Endpoint,
+    switches: &Arc<std::sync::atomic::AtomicU32>,
+) -> Option<String> {
+    let current = endpoint.home_relay_status().get();
+    let current_url = current.first().map(|r| r.url().clone())?;
+    let candidates = prod_relays();
+    let idx = candidates
+        .iter()
+        .position(|c| c.url == current_url)
+        .unwrap_or(0);
+    let next = &candidates[(idx + 1) % candidates.len()];
+    if next.url == current_url {
+        return None;
+    }
+    endpoint
+        .insert_relay(next.url.clone(), Arc::new(next.clone()))
+        .await;
+    endpoint.remove_relay(&current_url).await;
+    switches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    p2p_log(&format!(
+        "Домашний релей переключён на лету: {current_url} -> {}",
+        next.url
+    ));
+    Some(next.url.to_string())
+}
+
+/// Сторож релея: если домашний релей сообщает об ошибке подключения, переключает регион.
+fn spawn_relay_watchdog(
+    endpoint: &Endpoint,
+    runtime: &Runtime,
+    switches: Arc<std::sync::atomic::AtomicU32>,
+) {
+    let ep = endpoint.clone();
+    let closed = endpoint.closed();
+    runtime.spawn(async move {
+        closed
+            .run_until(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+                loop {
+                    ticker.tick().await;
+                    let unhealthy = ep
+                        .home_relay_status()
+                        .get()
+                        .iter()
+                        .any(|r| !r.is_connected() && r.last_error().is_some());
+                    if unhealthy {
+                        rotate_home_relay(&ep, &switches).await;
+                    }
+                }
+            })
+            .await;
+    });
+}
+
 async fn run_client_loop(
     listener: TcpListener,
     endpoint: Endpoint,
     hub_addr: EndpointAddr,
     last_error: Arc<std::sync::Mutex<Option<String>>>,
+    relay_switches: Arc<std::sync::atomic::AtomicU32>,
 ) {
     while let Ok((tcp, _)) = listener.accept().await {
         let ep = endpoint.clone();
         let addr = hub_addr.clone();
         let err_slot = Arc::clone(&last_error);
+        let switches = Arc::clone(&relay_switches);
         tokio::spawn(async move {
             // До трёх попыток на один локальный HTTP-запрос: кратковременный перезапуск хаба
             // или смена маршрута Wi-Fi ↔ 4G не должны сразу обрывать соединение зрителя.
@@ -450,6 +535,17 @@ async fn run_client_loop(
                             "Ошибка подключения к «мозгу» (попытка {}): {e}",
                             attempt + 1
                         ));
+                        if attempt == 0 {
+                            // Возможно, деградировал или ограничил нас текущий регион релея —
+                            // переключаем регион и ждём готовности нового релея до 2,5 с.
+                            if rotate_home_relay(&ep, &switches).await.is_some() {
+                                let _ = tokio::time::timeout(
+                                    std::time::Duration::from_millis(2_500),
+                                    ep.online(),
+                                )
+                                .await;
+                            }
+                        }
                         if let Ok(mut slot) = err_slot.lock() {
                             *slot = Some(format!("Не удалось подключиться к P2P-«мозгу»: {e}"));
                         }
