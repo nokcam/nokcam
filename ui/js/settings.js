@@ -407,6 +407,17 @@
       }, 60);
     },
     toggleCamTile: function (id) { state.expandedCam = state.expandedCam === id ? null : id; NK.render(); },
+    toggleLocalGuard: function () {
+      var g = state.core && state.core.guard;
+      if (g === "armed" || g === "arming") NokcamUI.requestDisarm();
+      else NokcamUI.startPreFlight();
+    },
+    toggleDeviceGuard: function (id, armed) {
+      if (!bridge || !bridge.setDeviceGuard) return;
+      var res = JSON.parse(bridge.setDeviceGuard(id, armed));
+      if (res.ok) NK.toast(armed ? (state.lang === "ru" ? "Ставлю камеру на охрану…" : "Arming camera…") : (state.lang === "ru" ? "Снимаю камеру с охраны…" : "Disarming camera…"));
+      else NK.toast(res.error || "Error");
+    },
     zoomStep: function (dir) {
       if (!bridge || !bridge.setZoom) return;
       var cur = state.zoomRatio || 1.0;
