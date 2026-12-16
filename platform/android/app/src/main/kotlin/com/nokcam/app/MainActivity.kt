@@ -340,7 +340,7 @@ class MainActivity : FragmentActivity() {
                     return
                 }
                 activeNamedPin = named
-                val result = NativeBridge.disarm().let { "{\"result\":\"disarmed\"}" }
+                val result = NativeBridge.disarmWithReason("named_pin:" + named.label).let { "{\"result\":\"disarmed\"}" }
                 notifyDisarmResult(result)
                 return
             }

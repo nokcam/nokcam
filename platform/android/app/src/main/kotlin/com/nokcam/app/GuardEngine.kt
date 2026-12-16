@@ -366,7 +366,7 @@ object GuardEngine {
                     if (gen != armGeneration) return@Runnable
                     pendingLocalArm = null
                 }
-                NativeBridge.armNow()
+                NativeBridge.armNowWithReason("exit_delay")
                 startCamera()
             }
             pendingLocalArm = task

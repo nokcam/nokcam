@@ -134,7 +134,7 @@ object EmergencyCellular {
                 "nokcam: охрана=$guard, заряд=${pwr.levelPct}%, сеть=${if (hasInternet(ctx)) "онлайн" else "без интернета"}"
             }
             "ARM" -> {
-                NativeBridge.armNow()
+                NativeBridge.armNowWithReason("sms_command")
                 ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("guard_armed", true).apply()
                 GuardFlags.setArmed(ctx, true)
                 try {
@@ -152,7 +152,7 @@ object EmergencyCellular {
                 val pin = parts.getOrNull(2).orEmpty()
                 if (pin.length == 4 && SecretStore(ctx).verifyPin(pin)) {
                     NativeBridge.cancelArm()
-                    NativeBridge.disarm()
+                    NativeBridge.disarmWithReason("sms_command")
                     ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("guard_armed", false).apply()
                     GuardFlags.setArmed(ctx, false)
                     "nokcam: охрана снята"
