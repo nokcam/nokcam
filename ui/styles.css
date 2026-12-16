@@ -531,6 +531,8 @@ body.standby-active main { padding: 0; max-width: none; }
 .cam-tile-meta { display: flex; flex-direction: column; padding: 9px 11px; font-size: 13px; }
 .cam-tile-meta > * + * { margin-top: 3px; }
 .cam-tile-meta b { font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cam-tile-sub { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; }
+.cam-guard-chip { padding: 2px 8px; font-size: 10px; min-height: 22px; line-height: 1.2; }
 .zone-label { margin: 12px 2px 7px; font-size: 13px; font-weight: 600; color: var(--on-surface-variant); letter-spacing: 0.01em; }
 .cam-cover { position: relative; width: 100%; height: 120px; overflow: hidden; background: #0b0f12; }
 .cam-cover::after {

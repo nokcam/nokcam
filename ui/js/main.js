@@ -21,6 +21,11 @@
     return name;
   }
 
+  window.onDeviceGuardResult = function (res) {
+    if (res && !res.ok) NK.toast(res.error || "Error");
+    NK.render();
+  };
+
   function cameraGridHtml(core) {
     var lang = state.lang;
     var devices = (core.devices || []).filter(function (d) { return d.role !== "Console"; });
@@ -42,7 +47,9 @@
         '<div class="cam-tile' + (state.expandedCam === "local" ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'local\')">' +
         localCover +
         '<div class="cam-tile-meta"><b>' + esc(displayPlace(core.place_name, lang)) + '</b>' +
-        '<span class="standby-conn local"><i></i>' + (lang === "ru" ? "Это устройство" : "This device") + "</span></div></div>"
+        '<div class="cam-tile-sub"><span class="standby-conn local"><i></i>' + (lang === "ru" ? "Это устройство" : "This device") + "</span>" +
+        '<button type="button" class="chip cam-guard-chip' + (armed ? " active" : "") + '" onclick="event.stopPropagation();NokcamUI.toggleLocalGuard()">' +
+        (armed ? (lang === "ru" ? "Охрана вкл" : "Armed") : (lang === "ru" ? "Снята" : "Off")) + '</button></div></div></div>'
       );
     }
     // Если это устройство сопряжено с головным хабом — показываем плитку камеры хаба (обратный просмотр).
@@ -128,11 +135,15 @@
         var cover = thumb
           ? '<div class="cam-cover"><span class="cam-cover-dot ' + connCls + '"><i></i></span><img src="' + thumb + '" alt=""><span class="cam-cover-time">' + esc(ago) + '</span></div>'
           : '<div class="cam-tile-empty">' + ic("camera") + '<span>' + (lang === "ru" ? "Ждём снимок" : "Waiting for snapshot") + "</span></div>";
+        var devGuardChip = (state.role !== "Camera" && isOnline && dev.role !== "Console")
+          ? '<button type="button" class="chip cam-guard-chip' + (dev.guard_armed ? " active" : "") + '" onclick="event.stopPropagation();NokcamUI.toggleDeviceGuard(\'' + esc(dev.id) + '\',' + (!dev.guard_armed) + ')">' +
+            (dev.guard_armed ? (lang === "ru" ? "Охрана вкл" : "Armed") : (lang === "ru" ? "Снята" : "Off")) + '</button>'
+          : "";
         zoneTiles.push('<div class="cam-tile' + (expanded ? " expanded" : "") + '" onclick="NokcamUI.toggleCamTile(\'' + esc(dev.id) + '\')">' +
           cover +
           '<div class="cam-tile-meta"><b>' + esc(dev.name) + '</b>' +
-          '<span class="standby-conn ' + connCls + '"><i></i>' + (isOnline ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) +
-          (!thumb && ago ? ' · ' + esc(ago) : "") + "</span></div>" + camActions + "</div>");
+          '<div class="cam-tile-sub"><span class="standby-conn ' + connCls + '"><i></i>' + (isOnline ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) +
+          (!thumb && ago ? ' · ' + esc(ago) : "") + "</span>" + devGuardChip + "</div></div>" + camActions + "</div>");
       }
       if (zoneTiles.length) {
         if (multiZone) {

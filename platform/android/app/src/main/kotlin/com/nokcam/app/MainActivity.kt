@@ -666,6 +666,35 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun setDeviceGuard(deviceId: String, armed: Boolean): String {
+            return try {
+                val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+                val target = devices?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                        .firstOrNull { it.optString("id") == deviceId }
+                } ?: return org.json.JSONObject().put("ok", false).put("error", "Устройство не найдено").toString()
+                Thread {
+                    val r = LanCameraClient.callCamera(
+                        applicationContext, target, "/remote/guard",
+                        org.json.JSONObject().put("armed", armed), LanHubServer.sharedSecret,
+                    )
+                    if (r.optBoolean("ok")) {
+                        NativeBridge.notePeerGuard(deviceId, armed, System.currentTimeMillis())
+                    }
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.onDeviceGuardResult && window.onDeviceGuardResult($r)",
+                            null,
+                        )
+                    }
+                }.start()
+                org.json.JSONObject().put("ok", true).toString()
+            } catch (e: Exception) {
+                org.json.JSONObject().put("ok", false).put("error", e.message ?: "error").toString()
+            }
+        }
+
+        @JavascriptInterface
         fun listNamedPins(): String {
             val arr = org.json.JSONArray()
             for (p in secretStore.listNamedPins()) {
