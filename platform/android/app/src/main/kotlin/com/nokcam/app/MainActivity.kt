@@ -1142,12 +1142,19 @@ class MainActivity : FragmentActivity() {
                 setOnTouchListener { _, ev ->
                     when (ev.action) {
                         android.view.MotionEvent.ACTION_DOWN -> {
-                            setPushToTalk(true)
+                            // Если WebRTC подключён — говорим с минимальной задержкой через него,
+                            // иначе голос идёт фрагментами через защищённый P2P-туннель без сервера.
+                            if (WebRtcSession.isViewerConnected()) {
+                                setPushToTalk(true)
+                            } else {
+                                startMegaphoneForDevice(deviceId)
+                            }
                             setBackgroundColor(0xFF0A5242.toInt())
                             true
                         }
                         android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
                             setPushToTalk(false)
+                            P2pMegaphone.stop(sendLast = true)
                             setBackgroundColor(android.graphics.Color.TRANSPARENT)
                             true
                         }
@@ -1260,6 +1267,7 @@ class MainActivity : FragmentActivity() {
                     statsView.text = "H.264 · $fps к/с · $kbps кбит/с · задержка ${delayMs} мс · поворот $rot°"
                 }
             }
+            val talkBtn = makeTalkButton(deviceId)
             val soundBtn = android.widget.TextView(this@MainActivity).apply {
                 text = "🔊"
                 textSize = 20f
@@ -1281,6 +1289,7 @@ class MainActivity : FragmentActivity() {
                 setOnClickListener { stopWebRtcLive() }
             }
             panel.addView(soundBtn)
+            if (talkBtn != null) panel.addView(talkBtn)
             panel.addView(closeBtn)
             val lp = FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END).apply {
                 topMargin = dp(56)
@@ -1341,6 +1350,7 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun stopWebRtcLive() {
             WebRtcSession.stopViewer()
+            P2pMegaphone.stop(sendLast = false)
             val hp = h264Player
             h264Player = null
             hp?.release()
@@ -1470,11 +1480,11 @@ class MainActivity : FragmentActivity() {
             val p2pAddr = peer?.optString("p2p_addr")?.takeIf { it.isNotBlank() } ?: return false
             val port = P2pTransport.ensurePeerTunnel(peerId, p2pAddr)
             if (port <= 0) return false
-            showPeerH264Overlay("http://127.0.0.1:$port/preview/h264", peer.optString("name", "камера"))
+            showPeerH264Overlay("http://127.0.0.1:$port/preview/h264", peer.optString("name", "камера"), peerId)
             return true
         }
 
-        private fun showPeerH264Overlay(url: String, label: String) {
+        private fun showPeerH264Overlay(url: String, label: String, talkDeviceId: String? = null) {
             val container = rootLayout ?: return
             val panel = android.widget.LinearLayout(this@MainActivity).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
@@ -1520,6 +1530,7 @@ class MainActivity : FragmentActivity() {
                     statsView.text = "H.264 ($label) · $fps к/с · $kbps кбит/с · задержка ${delayMs} мс · поворот $rot°"
                 }
             }
+            val talkBtn = makeTalkButton(talkDeviceId)
             val soundBtn = android.widget.TextView(this@MainActivity).apply {
                 text = "🔊"
                 textSize = 20f
@@ -1541,6 +1552,7 @@ class MainActivity : FragmentActivity() {
                 setOnClickListener { stopWebRtcLive() }
             }
             panel.addView(soundBtn)
+            if (talkBtn != null) panel.addView(talkBtn)
             panel.addView(closeBtn)
             val lp = FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END).apply {
                 topMargin = dp(56)
@@ -1664,6 +1676,60 @@ class MainActivity : FragmentActivity() {
                 return
             }
             WebRtcSession.setPushToTalk(active)
+        }
+
+        /** Живой мегафон поверх P2P-туннеля (без WebRTC и сервера): удержание кнопки в MJPEG-режиме. */
+        @JavascriptInterface
+        fun setMegaphone(active: Boolean, deviceId: String): Boolean {
+            return if (active) {
+                if (androidx.core.content.ContextCompat.checkSelfPermission(
+                        this@MainActivity, android.Manifest.permission.RECORD_AUDIO,
+                    ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestMicrophonePermission()
+                    false
+                } else {
+                    // Освобождаем микрофон от возможной фоновой WebRTC-сессии перед записью MediaRecorder.
+                    WebRtcSession.stopViewer()
+                    startMegaphoneForDevice(deviceId)
+                }
+            } else {
+                P2pMegaphone.stop(sendLast = true)
+                true
+            }
+        }
+
+        private fun makeTalkButton(deviceId: String?): android.widget.TextView? {
+            if (deviceId.isNullOrBlank()) return null
+            return android.widget.TextView(this@MainActivity).apply {
+                text = "🎤"
+                textSize = 20f
+                gravity = android.view.Gravity.CENTER
+                setPadding(28, 8, 28, 8)
+                setOnTouchListener { _, ev ->
+                    when (ev.action) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            startMegaphoneForDevice(deviceId)
+                            setBackgroundColor(0xFF0A5242.toInt())
+                            true
+                        }
+                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                            P2pMegaphone.stop(sendLast = true)
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            true
+                        }
+                        else -> false
+                    }
+                }
+            }
+        }
+
+        private fun startMegaphoneForDevice(deviceId: String): Boolean {
+            val state = org.json.JSONObject(NativeBridge.homeStateJson())
+            val devices = state.optJSONArray("devices") ?: return false
+            val device = (0 until devices.length()).mapNotNull { devices.optJSONObject(it) }
+                .firstOrNull { it.optString("id") == deviceId } ?: return false
+            return P2pMegaphone.start(applicationContext, device)
         }
 
         @JavascriptInterface

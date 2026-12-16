@@ -574,7 +574,18 @@
       if (!res.ok) { NK.toast(res.error || "Error"); return; }
       NK.openSheet('<h2>' + (lang === "ru" ? "Камера · прямой эфир (MJPEG)" : "Camera · live (MJPEG)") + '</h2>' +
         '<iframe src="' + esc(res.proxy_url) + '" style="display:block;width:100%;aspect-ratio:16/9;height:220px;border:0;border-radius:12px;background:#0b1220" title="live"></iframe>' +
+        '<button class="btn secondary" style="user-select:none;-webkit-user-select:none;touch-action:none" ' +
+          'onpointerdown="NokcamUI.megaphone(\'' + esc(id) + '\',true,event)" ' +
+          'onpointerup="NokcamUI.megaphone(\'' + esc(id) + '\',false,event)" ' +
+          'onpointercancel="NokcamUI.megaphone(\'' + esc(id) + '\',false,event)" ' +
+          'onpointerleave="NokcamUI.megaphone(\'' + esc(id) + '\',false,event)">' + ic("mic", true) + ' ' + (lang === "ru" ? "Удерживайте для разговора" : "Hold to talk") + '</button>' +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + '</button>');
+    },
+    megaphone: function (id, active, ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      if (!bridge || !bridge.setMegaphone) return;
+      var ok = bridge.setMegaphone(active, id);
+      if (active && !ok) NK.toast(state.lang === "ru" ? "Разрешите доступ к микрофону" : "Allow microphone access");
     },
     checkHubLink: function () {
       var lang = state.lang;
