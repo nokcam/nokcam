@@ -200,11 +200,6 @@ impl P2pNode {
         )
     }
 
-    #[cfg(target_os = "android")]
-    pub(crate) fn load_key(root_dir: &Path) -> Result<SecretKey, String> {
-        load_or_create_key(root_dir)
-    }
-
     /// Локальный режим без публичных релеев — для автотестов на одном компьютере.
     #[cfg(test)]
     fn start_local(
