@@ -514,7 +514,7 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
-        fun testVpsSsh(host: String, port: Int, user: String, privateKeyPem: String): String {
+        fun testVpsSsh(host: String, port: Int, user: String, privateKeyPem: String, passphrase: String): String {
             if (host.isBlank() || user.isBlank() || !privateKeyPem.contains("PRIVATE KEY")) {
                 return org.json.JSONObject().put("ok", false).put("error", "Укажите адрес, пользователя и приватный ключ PEM/OpenSSH").toString()
             }
@@ -523,7 +523,8 @@ class MainActivity : FragmentActivity() {
                 secretStore.putSecret("vps_port", port.coerceIn(1, 65535).toString())
                 secretStore.putSecret("vps_user", user.trim())
                 secretStore.putSecret("vps_key", privateKeyPem)
-                SshDeployer.testConnection(host.trim(), port.coerceIn(1, 65535), user.trim(), privateKeyPem)
+                secretStore.putSecret("vps_passphrase", passphrase)
+                SshDeployer.testConnection(host.trim(), port.coerceIn(1, 65535), user.trim(), privateKeyPem, passphrase)
             } catch (e: Exception) {
                 org.json.JSONObject().put("ok", false).put("error", e.message ?: "error").toString()
             }
@@ -535,10 +536,11 @@ class MainActivity : FragmentActivity() {
             val port = secretStore.getSecret("vps_port")?.toIntOrNull() ?: 22
             val user = secretStore.getSecret("vps_user").orEmpty()
             val key = secretStore.getSecret("vps_key").orEmpty()
+            val passphrase = secretStore.getSecret("vps_passphrase").orEmpty()
             if (host.isEmpty() || user.isEmpty() || key.isEmpty()) {
                 return org.json.JSONObject().put("ok", false).put("error", "Сначала проверьте подключение к VPS").toString()
             }
-            return SshDeployer.deploy(host, port, user, key)
+            return SshDeployer.deploy(host, port, user, key, passphrase)
         }
 
         @JavascriptInterface

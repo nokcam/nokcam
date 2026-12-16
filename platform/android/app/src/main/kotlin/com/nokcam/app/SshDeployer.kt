@@ -16,9 +16,10 @@ import java.security.SecureRandom
 object SshDeployer {
     private const val TAG = "nokcam"
 
-    private fun openSession(host: String, port: Int, user: String, privateKeyPem: String): Session {
+    private fun openSession(host: String, port: Int, user: String, privateKeyPem: String, passphrase: String): Session {
         val jsch = JSch()
-        jsch.addIdentity("nokcam-vps", privateKeyPem.toByteArray(Charsets.UTF_8), null, null)
+        val passBytes = passphrase.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+        jsch.addIdentity("nokcam-vps", privateKeyPem.toByteArray(Charsets.UTF_8), null, passBytes)
         val session = jsch.getSession(user, host, port)
         // Первое подключение из мастера; отпечаток ключа хоста пишем в журнал для аудита.
         session.setConfig("StrictHostKeyChecking", "no")
@@ -52,10 +53,10 @@ object SshDeployer {
     }
 
     /** Проверка SSH-ключа и наличия Docker с Compose на VPS. */
-    fun testConnection(host: String, port: Int, user: String, privateKeyPem: String): String {
+    fun testConnection(host: String, port: Int, user: String, privateKeyPem: String, passphrase: String = ""): String {
         var session: Session? = null
         return try {
-            session = openSession(host, port, user, privateKeyPem)
+            session = openSession(host, port, user, privateKeyPem, passphrase)
             val (osCode, osOut) = exec(session, "uname -srm")
             if (osCode != 0) return JSONObject().put("ok", false).put("step", "ssh").put("error", osOut).toString()
             val (dockerCode, dockerOut) = exec(session, "docker --version && docker compose version")
@@ -75,11 +76,11 @@ object SshDeployer {
     }
 
     /** Развёртывание стека deploy/docker-compose.yml на VPS с откатом при сбое. */
-    fun deploy(host: String, port: Int, user: String, privateKeyPem: String): String {
+    fun deploy(host: String, port: Int, user: String, privateKeyPem: String, passphrase: String = ""): String {
         var session: Session? = null
         var composeStarted = false
         return try {
-            session = openSession(host, port, user, privateKeyPem)
+            session = openSession(host, port, user, privateKeyPem, passphrase)
             val turnSecret = ByteArray(24).also { SecureRandom().nextBytes(it) }
                 .joinToString("") { "%02x".format(it) }
             val externalIp = host.trim()
