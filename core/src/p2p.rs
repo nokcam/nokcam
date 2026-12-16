@@ -63,6 +63,9 @@ pub struct P2pStatus {
     pub relay_switches: u32,
 }
 
+type PeerDialerMap =
+    std::sync::Mutex<std::collections::HashMap<String, (String, u16, tokio::task::JoinHandle<()>)>>;
+
 pub struct P2pNode {
     runtime: Runtime,
     endpoint: Endpoint,
@@ -71,6 +74,7 @@ pub struct P2pNode {
     last_error: Arc<std::sync::Mutex<Option<String>>>,
     latest_addr: Arc<std::sync::Mutex<EndpointAddr>>,
     relay_switches: Arc<std::sync::atomic::AtomicU32>,
+    peer_dialers: PeerDialerMap,
 }
 
 fn load_or_create_key(root: &Path) -> Result<SecretKey, String> {
@@ -290,6 +294,7 @@ impl P2pNode {
             last_error,
             latest_addr,
             relay_switches,
+            peer_dialers: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -348,6 +353,67 @@ impl P2pNode {
         }
     }
 
+    /// Открыть исходящий TCP→QUIC туннель к камере через УЖЕ запущенный узел хаба.
+    /// Нельзя создавать второй P2pNode с тем же ключом: два узла с одним EndpointId
+    /// конфликтуют на релее и перезаписывают друг другу адрес в адресной книге.
+    pub fn dial_peer(&self, peer_id: &str, peer_addr_json: &str) -> Result<u16, String> {
+        if let Ok(mut map) = self.peer_dialers.lock() {
+            if let Some((cached_addr, port, handle)) = map.get(peer_id) {
+                if cached_addr == peer_addr_json && !handle.is_finished() {
+                    return Ok(*port);
+                }
+                if let Some((_, _, old_handle)) = map.remove(peer_id) {
+                    old_handle.abort();
+                }
+            }
+            let peer_addr: EndpointAddr = serde_json::from_str(peer_addr_json)
+                .map_err(|e| format!("Некорректный P2P-адрес камеры: {e}"))?;
+            let listener = self
+                .runtime
+                .block_on(TcpListener::bind("127.0.0.1:0"))
+                .map_err(|e| format!("Не удалось открыть локальный порт туннеля: {e}"))?;
+            let port = listener
+                .local_addr()
+                .map_err(|e| format!("Ошибка локального адреса: {e}"))?
+                .port();
+            let handle = self.runtime.spawn(run_client_loop(
+                listener,
+                self.endpoint.clone(),
+                peer_addr,
+                Arc::clone(&self.last_error),
+                Arc::clone(&self.relay_switches),
+            ));
+            map.insert(
+                peer_id.to_string(),
+                (peer_addr_json.to_string(), port, handle),
+            );
+            p2p_log(&format!(
+                "Исходящий туннель к камере {peer_id} открыт на основном узле (порт {port})"
+            ));
+            Ok(port)
+        } else {
+            Err("Ошибка блокировки реестра туннелей".to_string())
+        }
+    }
+
+    pub fn peer_dialer_port(&self, peer_id: &str, peer_addr_json: &str) -> Option<u16> {
+        let map = self.peer_dialers.lock().ok()?;
+        let (cached_addr, port, handle) = map.get(peer_id)?;
+        if cached_addr == peer_addr_json && !handle.is_finished() {
+            Some(*port)
+        } else {
+            None
+        }
+    }
+
+    pub fn close_peer_dialer(&self, peer_id: &str) {
+        if let Ok(mut map) = self.peer_dialers.lock() {
+            if let Some((_, _, handle)) = map.remove(peer_id) {
+                handle.abort();
+            }
+        }
+    }
+
     /// Принудительно переключить домашний релей на следующий регион n0 без пересоздания узла.
     pub fn rotate_home_relay(&self) -> Option<String> {
         self.runtime
@@ -356,6 +422,11 @@ impl P2pNode {
 
     /// Корректно закрыть QUIC-узел перед остановкой охраны или переключением роли.
     pub fn shutdown(self) {
+        if let Ok(mut map) = self.peer_dialers.lock() {
+            for (_, (_, _, handle)) in map.drain() {
+                handle.abort();
+            }
+        }
         self.runtime.block_on(self.endpoint.close());
     }
 }

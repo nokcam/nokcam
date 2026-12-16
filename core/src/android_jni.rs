@@ -1234,6 +1234,30 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startPeerTunnel(
     };
     let id: String = id.into();
     let addr: String = addr.into();
+    // Если на этом устройстве запущен основной хаб — используем его QUIC-узел для исходящего
+    // туннеля. Отдельный узел с тем же ключом хаба ломал маршрутизацию на релее.
+    if let Ok(guard) = p2p_hub_cell().lock() {
+        if let Some(hub) = guard.as_ref() {
+            if let Some(port) = hub.peer_dialer_port(&id, &addr) {
+                if hub.status().last_error.is_none() {
+                    return to_jstring(
+                        env,
+                        serde_json::json!({"ok": true, "port": port}).to_string(),
+                    );
+                }
+            }
+            return match hub.dial_peer(&id, &addr) {
+                Ok(port) => to_jstring(
+                    env,
+                    serde_json::json!({"ok": true, "port": port}).to_string(),
+                ),
+                Err(e) => to_jstring(
+                    env,
+                    serde_json::json!({"ok": false, "error": e}).to_string(),
+                ),
+            };
+        }
+    }
     if let Ok(mut tunnels) = peer_tunnels_cell().lock() {
         if let Some((cached_addr, existing)) = tunnels.get(&id) {
             let healthy = existing.status().last_error.is_none();
@@ -1283,6 +1307,11 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_stopPeerTunnel(
 ) {
     if let Ok(id) = env.get_string(&device_id) {
         let id: String = id.into();
+        if let Ok(guard) = p2p_hub_cell().lock() {
+            if let Some(hub) = guard.as_ref() {
+                hub.close_peer_dialer(&id);
+            }
+        }
         if let Ok(mut tunnels) = peer_tunnels_cell().lock() {
             if let Some((_, node)) = tunnels.remove(&id) {
                 node.shutdown();
