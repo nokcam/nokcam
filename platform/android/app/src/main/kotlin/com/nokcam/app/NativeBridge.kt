@@ -242,5 +242,5 @@ object NativeBridge {
     external fun setTelegramResolvedIp(ip: String)
 
     @JvmStatic
-    external fun sendTelegramMessage(token: String, chatId: Long, text: String): Boolean
+    external fun sendTelegramMessage(token: String, chatId: Long, text: String, silent: Boolean): Boolean
 }

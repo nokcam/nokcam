@@ -237,7 +237,7 @@ object GuardEngine {
                             val ownerId = app.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
                             if (token != null && ownerId != 0L) {
                                 ioExecutor.execute {
-                                    NativeBridge.sendTelegramMessage(token, ownerId, "🔊 Колонка отключилась — сирена прозвучит через динамик телефона.")
+                                    sendTg(app, token, ownerId, "🔊 Колонка отключилась — сирена прозвучит через динамик телефона.", tech = true)
                                 }
                             }
                         }
@@ -706,6 +706,12 @@ object GuardEngine {
     @Volatile private var blackSinceMs = 0L
     @Volatile private var lastLensWarnMs = 0L
 
+    /** Отправка сообщения в Telegram: технические уведомления можно сделать тихими (без звука). */
+    private fun sendTg(ctx: Context, token: String, chatId: Long, text: String, tech: Boolean = false): Boolean {
+        val silent = tech && ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getBoolean("tech_silent", true)
+        return NativeBridge.sendTelegramMessage(token, chatId, text, silent)
+    }
+
     /** Детектор закрытого объектива (LENS-01): в освещённом помещении кадр не должен быть полностью чёрным. */
     private fun checkLensCover(ctx: Context) {
         if (ambientLux < 0f) {
@@ -738,6 +744,7 @@ object GuardEngine {
                             token,
                             ownerId,
                             "📷 LENS-01: в помещении светло, но камера видит полную темноту уже больше минуты. Проверьте, не закрыт ли объектив или не сместилась ли камера.",
+                            false,
                         )
                     }
                 }
@@ -841,7 +848,7 @@ object GuardEngine {
                         val owner = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
                         if (tk != null && owner != 0L) {
                             ioExecutor.execute {
-                                NativeBridge.sendTelegramMessage(tk, owner, "📷 Основная камера не отвечала — автоматически переключились на «${next.id}».")
+                                sendTg(ctx, tk, owner, "📷 Основная камера не отвечала — автоматически переключились на «${next.id}».", tech = true)
                             }
                         }
                     }
@@ -942,7 +949,7 @@ object GuardEngine {
                                 if (rec != null && rec.length() > 0) {
                                     parts.add("✅ Камера снова на связи: ${(0 until rec.length()).joinToString { rec.getString(it) }}")
                                 }
-                                NativeBridge.sendTelegramMessage(tk, owner, parts.joinToString("\n"))
+                                sendTg(ctx, tk, owner, parts.joinToString("\n"), tech = true)
                             }
                         }
                     } catch (e: Exception) {
@@ -1215,7 +1222,7 @@ object GuardEngine {
                 for (i in 0 until events.length()) {
                     if ((events.optJSONObject(i)?.optLong("started_at_ms") ?: 0L) >= dayAgo) count++
                 }
-                if (NativeBridge.sendTelegramMessage(token, ownerId, "✅ Система работает, событий за сутки: $count")) {
+                if (sendTg(ctx, token, ownerId, "✅ Система работает, событий за сутки: $count", tech = true)) {
                     prefs.edit().putLong("last_heartbeat_ms", now).apply()
                 }
             }
@@ -1241,7 +1248,7 @@ object GuardEngine {
             } else {
                 "📅 Что произошло за неделю: тревог $total, из них ложных $falseN, подтверждённых $confirmed. Записи хранятся на устройстве."
             }
-            if (NativeBridge.sendTelegramMessage(token, ownerId, text)) {
+            if (sendTg(ctx, token, ownerId, text, tech = true)) {
                 prefs.edit().putLong("last_weekly_ms", now).apply()
             }
         } else if (lastWeekly == 0L) {
@@ -1271,7 +1278,7 @@ object GuardEngine {
         val text = "📡 Связь восстановлена. Не было связи с ${fmt.format(java.util.Date(since))} до ${fmt.format(java.util.Date(now))} ($durationMin мин)." +
             if (pendingCount > 0) " Досылаю сохранённые тревоги: $pendingCount." else " Записи сохранены на устройстве."
         Log.i("nokcam", "Связь восстановлена после $durationMin мин (часовой пояс смещение $tz мин)")
-        NativeBridge.sendTelegramMessage(token, ownerId, text)
+        sendTg(ctx, token, ownerId, text, tech = true)
     }
 
     /** Активно ли Wi-Fi соединение (для режима копирования «только по Wi-Fi»). */
@@ -1306,10 +1313,12 @@ object GuardEngine {
             val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
             if (token != null && ownerId != 0L) {
                 ioExecutor.execute {
-                    NativeBridge.sendTelegramMessage(
+                    sendTg(
+                        ctx,
                         token,
                         ownerId,
                         "🔋 Заряд ${pwr.levelPct} % — камера перешла в глубокий сон для экономии. Проснётся сама при подключении питания.",
+                        tech = true,
                     )
                 }
             }
@@ -1336,10 +1345,12 @@ object GuardEngine {
         if (token != null && ownerId != 0L) {
             ioExecutor.execute {
                 val mins = if (since > 0) ((System.currentTimeMillis() - since) / 60_000L).coerceAtLeast(1) else 0
-                NativeBridge.sendTelegramMessage(
+                sendTg(
+                    ctx,
                     token,
                     ownerId,
                     "⚡ Питание восстановлено. Устройство спало от экономии заряда ~$mins мин, охрана и запись снова активны.",
+                    tech = true,
                 )
                 if (armed) {
                     takeManualSnapshot { snap ->

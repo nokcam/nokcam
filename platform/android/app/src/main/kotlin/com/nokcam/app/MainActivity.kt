@@ -480,6 +480,15 @@ class MainActivity : FragmentActivity() {
         fun openDeviceSetting(kind: String): Boolean = DeviceAdvisor.openOemSettings(this@MainActivity, kind)
 
         @JavascriptInterface
+        fun setTechSilent(enabled: Boolean) {
+            getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).edit().putBoolean("tech_silent", enabled).apply()
+        }
+
+        @JavascriptInterface
+        fun isTechSilent(): Boolean =
+            getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getBoolean("tech_silent", true)
+
+        @JavascriptInterface
         fun saveEmergencyConfig(enabled: Boolean, smsNumbers: String, callNumber: String, trustedNumbers: String) {
             getSharedPreferences("nokcam_emergency", Context.MODE_PRIVATE).edit()
                 .putBoolean("enabled", enabled)

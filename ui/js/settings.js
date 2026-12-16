@@ -206,7 +206,8 @@
 
       '<div class="card"><h2>' + (lang === "ru" ? "Дополнительно" : "Advanced") + '</h2>' +
         accItem("tg", "Telegram", '<div class="row"><span class="label">' + (lang === "ru" ? "Ключ бота" : "Bot token") + '</span><button class="btn sm secondary" onclick="NokcamUI.go(\'telegram\')">' + (lang === "ru" ? "Заменить" : "Replace") + '</button></div>' +
-          '<div class="row"><span class="label">' + (lang === "ru" ? "Отметка жизни раз в сутки" : "Daily heartbeat") + '</span>' + toggleHtml(st.heartbeat_enabled !== false, "NokcamUI.toggleSetting(\'heartbeat_enabled\')") + "</div>") +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Отметка жизни раз в сутки" : "Daily heartbeat") + '</span>' + toggleHtml(st.heartbeat_enabled !== false, "NokcamUI.toggleSetting(\'heartbeat_enabled\')") + "</div>" +
+          (bridge && bridge.isTechSilent ? '<div class="row"><span class="label">' + (lang === "ru" ? "Тихие технические уведомления" : "Silent technical alerts") + '<span class="sub">' + (lang === "ru" ? "Связь, питание и сторож камер — без звука; тревоги остаются громкими" : "Connectivity, power and watchdog stay silent; alarms stay loud") + '</span></span>' + toggleHtml(bridge.isTechSilent(), "NokcamUI.toggleTechSilent()") + '</div>' : "")) +
         accItem("sec", lang === "ru" ? "Безопасность и PIN" : "Security & PIN",
           '<button class="btn secondary" onclick="NokcamUI.changePin()">' + (lang === "ru" ? "Задать / изменить PIN" : "Set / change PIN") + "</button>" +
           namedPinsHtml(lang) +
@@ -411,6 +412,12 @@
       var g = state.core && state.core.guard;
       if (g === "armed" || g === "arming") NokcamUI.requestDisarm();
       else NokcamUI.startPreFlight();
+    },
+    toggleTechSilent: function () {
+      if (bridge && bridge.setTechSilent && bridge.isTechSilent) {
+        bridge.setTechSilent(!bridge.isTechSilent());
+        NK.render();
+      }
     },
     toggleDeviceGuard: function (id, armed) {
       if (!bridge || !bridge.setDeviceGuard) return;
