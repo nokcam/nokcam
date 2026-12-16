@@ -44,6 +44,59 @@ fn p2p_log(msg: &str) {
 #[cfg(not(target_os = "android"))]
 fn p2p_log(_msg: &str) {}
 
+/// Подключает внутренние события iroh/релея к logcat Android (один раз на процесс).
+/// Помогает видеть причину молчаливой потери домашнего релея и ошибки QUIC-рукопожатия.
+#[cfg(target_os = "android")]
+fn init_iroh_tracing() {
+    use std::io::Write;
+    use std::sync::Once;
+    use tracing_subscriber::prelude::*;
+
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        struct LogcatWriter;
+        struct LogcatLine;
+
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogcatWriter {
+            type Writer = LogcatLine;
+            fn make_writer(&'a self) -> Self::Writer {
+                LogcatLine
+            }
+        }
+
+        impl Write for LogcatLine {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let text = String::from_utf8_lossy(buf);
+                let text = text.trim_end();
+                if !text.is_empty() {
+                    p2p_log(&format!("[iroh] {text}"));
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let targets = tracing_subscriber::filter::Targets::new()
+            .with_target("iroh", tracing::Level::DEBUG)
+            .with_target("iroh_relay", tracing::Level::DEBUG)
+            .with_target("iroh_dns", tracing::Level::INFO)
+            .with_target("netwatch", tracing::Level::INFO)
+            .with_default(tracing::Level::WARN);
+        let fmt_layer = tracing_subscriber::fmt::layer()
+            .with_writer(LogcatWriter)
+            .with_ansi(false)
+            .with_target(true)
+            .without_time();
+        let subscriber = tracing_subscriber::registry().with(targets).with(fmt_layer);
+        let _ = tracing::subscriber::set_global_default(subscriber);
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+fn init_iroh_tracing() {}
+
 /// Проверка допуска входящего P2P-узла по его публичному ключу (EndpointId).
 pub type PeerAllowlist = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -224,6 +277,7 @@ impl P2pNode {
         local_tcp_port: u16,
         allow: PeerAllowlist,
     ) -> Result<Self, String> {
+        init_iroh_tracing();
         let runtime = Runtime::new().map_err(|e| format!("Ошибка tokio runtime: {e}"))?;
         let last_error = Arc::new(std::sync::Mutex::new(None));
         let relay_switches = Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -556,7 +610,16 @@ async fn rotate_home_relay(
     Some(next.url.to_string())
 }
 
-/// Сторож релея: если домашний релей сообщает об ошибке подключения, переключает регион.
+/// Проверяет, сломан ли наш собственный канал к релею (а не просто офлайн удалённый узел).
+fn local_relay_unhealthy(endpoint: &Endpoint) -> bool {
+    let relays = endpoint.home_relay_status().get();
+    if relays.iter().any(|r| r.is_connected()) {
+        return false;
+    }
+    endpoint.addr().relay_urls().next().is_none() || relays.iter().any(|r| r.last_error().is_some())
+}
+
+/// Сторож релея: переключает регион при явной ошибке или при молчаливой потере домашнего релея.
 fn spawn_relay_watchdog(
     endpoint: &Endpoint,
     runtime: &Runtime,
@@ -568,15 +631,32 @@ fn spawn_relay_watchdog(
         closed
             .run_until(async move {
                 let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+                let mut ever_online = false;
+                let mut silent_ticks = 0u32;
                 loop {
                     ticker.tick().await;
-                    let unhealthy = ep
-                        .home_relay_status()
-                        .get()
+                    let relays = ep.home_relay_status().get();
+                    let connected = relays.iter().any(|r| r.is_connected());
+                    let has_relay_addr = ep.addr().relay_urls().next().is_some();
+                    if connected && has_relay_addr {
+                        ever_online = true;
+                        silent_ticks = 0;
+                        continue;
+                    }
+                    let explicit_error = relays
                         .iter()
                         .any(|r| !r.is_connected() && r.last_error().is_some());
-                    if unhealthy {
-                        rotate_home_relay(&ep, &switches).await;
+                    if ever_online && !connected {
+                        silent_ticks += 1;
+                    } else {
+                        silent_ticks = 0;
+                    }
+                    // Молчаливая потеря релея без last_error: два тика подряд (~60 с) после работы онлайн.
+                    if (explicit_error || silent_ticks >= 2)
+                        && rotate_home_relay(&ep, &switches).await.is_some()
+                    {
+                        p2p_log("Сторож восстановил потерянное соединение с релеем");
+                        silent_ticks = 0;
                     }
                 }
             })
@@ -610,9 +690,9 @@ async fn run_client_loop(
                             "Ошибка подключения к «мозгу» (попытка {}): {e}",
                             attempt + 1
                         ));
-                        if attempt == 0 {
-                            // Возможно, деградировал или ограничил нас текущий регион релея —
-                            // переключаем регион и ждём готовности нового релея до 2,5 с.
+                        if attempt == 0 && local_relay_unhealthy(&ep) {
+                            // Ротируем свой релей только когда сломан именно наш канал к нему,
+                            // а не когда удалённая камера офлайн или её адрес устарел.
                             if rotate_home_relay(&ep, &switches).await.is_some() {
                                 let _ = tokio::time::timeout(
                                     std::time::Duration::from_millis(2_500),
@@ -662,6 +742,17 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::time::Duration;
+
+    #[test]
+    fn local_relay_check_reports_no_relay_when_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let allow: PeerAllowlist = Arc::new(|_| true);
+        let node = P2pNode::start_local(dir.path(), None, 0, allow).unwrap();
+        // Без релея (локальный тестовый режим) собственный адрес не содержит Relay —
+        // при попытке внешнего подключения сторож должен считать канал к релею нерабочим.
+        assert!(local_relay_unhealthy(&node.endpoint));
+        node.shutdown();
+    }
 
     #[test]
     fn identity_persists_across_restarts() {
