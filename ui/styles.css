@@ -436,6 +436,12 @@ body.standby-active main { padding: 0; max-width: none; }
 }
 .hc-siren:active { transform: scale(0.92); background: var(--error-container); color: var(--on-error-container); }
 .hc-siren svg.ic { width: 20px; height: 20px; }
+/* На узких экранах (360dp) оставляем подписи «Тревоги отключены» место без многоточия. */
+@media (max-width: 380px) {
+  .home-control { padding-left: 10px; padding-right: 10px; }
+  .hc-icon { width: 34px; height: 34px; margin-right: 8px; }
+  .hc-actions .btn { padding-left: 12px; padding-right: 12px; font-size: 13px; }
+}
 
 .home-quick { display: flex; margin-bottom: 8px; flex: none; }
 .home-quick .hq-btn + .hq-btn { margin-left: 5px; }
