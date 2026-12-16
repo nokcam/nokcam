@@ -1272,8 +1272,9 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startPeerTunnel(
                 stale.shutdown();
             }
         }
-        // На хабе могут быть десятки камер — каждая получает свой QUIC-туннель.
-        let key_res = crate::p2p::P2pNode::load_key(&root);
+        // Запасной путь без запущенного хаба: отдельный ключ, чтобы поздний старт хаба
+        // не создал второй узел с тем же ключом.
+        let key_res = crate::p2p::load_or_create_peer_key(&root);
         let started = key_res.and_then(|key| {
             crate::p2p::P2pNode::start_with_key(key, Some(&addr), 0, std::sync::Arc::new(|_| true))
         });

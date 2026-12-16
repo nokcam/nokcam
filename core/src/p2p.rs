@@ -19,6 +19,8 @@ const ALPN: &[u8] = b"nokcam-p2p/1";
 const KEY_FILE: &str = "p2p_key.bin";
 #[cfg(target_os = "android")]
 const CLIENT_KEY_FILE: &str = "p2p_client_key.bin";
+#[cfg(target_os = "android")]
+const PEER_KEY_FILE: &str = "p2p_peer_key.bin";
 
 /// Диагностика QUIC-цикла в logcat Android (на хосте — без вывода, чтобы не шуметь в тестах).
 #[cfg(target_os = "android")]
@@ -79,6 +81,13 @@ pub struct P2pNode {
 
 fn load_or_create_key(root: &Path) -> Result<SecretKey, String> {
     load_or_create_key_file(root, KEY_FILE)
+}
+
+/// Отдельный ключ для временных P2P-туннелей к соседним камерам, когда основной хаб
+/// на устройстве не запущен: чтобы последующий запуск хаба не получил дубликат ключа.
+#[cfg(target_os = "android")]
+pub(crate) fn load_or_create_peer_key(root: &Path) -> Result<SecretKey, String> {
+    load_or_create_key_file(root, PEER_KEY_FILE)
 }
 
 /// Отдельный постоянный ключ клиентского туннеля: переживает resetClient и не конфликтует
