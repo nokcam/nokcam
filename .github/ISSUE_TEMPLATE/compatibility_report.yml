@@ -1,0 +1,39 @@
+name: Device compatibility profile
+description: Поделиться проверенными настройками модели телефона или планшета (CC BY 4.0)
+title: "[Device]: "
+labels: ["device-profile"]
+body:
+  - type: markdown
+    attributes:
+      value: "Профили распространяются под лицензией **CC BY 4.0** и помогают другим пользователям быстро настроить автозапуск."
+  - type: input
+    id: model
+    attributes:
+      label: Производитель и модель (Build.MODEL)
+      placeholder: "POCO M2012K11AG"
+    validations:
+      required: true
+  - type: input
+    id: os_build
+    attributes:
+      label: Версия Android и прошивка
+      placeholder: "Android 11 / MIUI 12.5"
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Результат проверки охраны за ночь
+      options:
+        - pass — охрана и автоподъём работают стабильно
+        - partial — работает с дополнительными настройками (опишите ниже)
+        - fail — прошивка останавливает камеру
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Особенности и рабочие настройки
+      description: "Например: нужен ли отдельный автозапуск, «Нет ограничений» в батарее, оверлей поверх окон; работает ли 4 потока камеры."
+    validations:
+      required: true

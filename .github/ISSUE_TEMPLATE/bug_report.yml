@@ -1,0 +1,34 @@
+name: Bug report
+description: Сообщить об ошибке в nokcam
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: "Спасибо за отчёт! Не прикладывайте ключи Telegram-бота, PIN-коды или приватные ключи."
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Что произошло и что ожидалось
+      description: Опишите шаги для воспроизведения проблемы.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostic-json
+    attributes:
+      label: Анонимный отчёт совместимости (JSON)
+      description: В приложении откройте «Настройки → Автономность и фоновая работа → Отчёт о совместимости», скопируйте JSON сюда. IP-адреса и серийные номера в нём отсутствуют.
+      render: json
+    validations:
+      required: false
+  - type: dropdown
+    id: install-source
+    attributes:
+      label: Откуда установлено приложение
+      options:
+        - GitHub Releases (direct)
+        - RuStore (direct)
+        - Google Play (play)
+        - Сборка из исходников
+    validations:
+      required: true
