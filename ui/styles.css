@@ -533,6 +533,11 @@ body.standby-active main { padding: 0; max-width: none; }
 .cam-tile-meta b { font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cam-tile-sub { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; }
 .cam-guard-chip { padding: 2px 8px; font-size: 10px; min-height: 22px; line-height: 1.2; }
+.incident-gallery { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 8px; -webkit-overflow-scrolling: touch; }
+.incident-shot { flex: 0 0 72%; max-width: 260px; display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
+.incident-shot img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 10px; background: #0b0f12; }
+.incident-actions { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 6px; }
+.incident-actions .btn { margin: 0; width: 100%; justify-content: center; }
 .zone-label { margin: 12px 2px 7px; font-size: 13px; font-weight: 600; color: var(--on-surface-variant); letter-spacing: 0.01em; }
 .cam-cover { position: relative; width: 100%; height: 120px; overflow: hidden; background: #0b0f12; }
 .cam-cover::after {

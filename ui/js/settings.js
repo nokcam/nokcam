@@ -838,24 +838,67 @@
     setFilter: function (f) { state.eventFilter = f; NK.render(); },
     openEvent: function (id) {
       var lang = state.lang;
+      var ru = lang === "ru";
       var events = (state.core && state.core.recent_events) || [];
       var e = null;
       for (var i = 0; i < events.length; i++) if (events[i].id === id) e = events[i];
       if (!e) return;
-      var thumb = e.snapshot && bridge && bridge.getSnapshotThumb ? bridge.getSnapshotThumb(e.snapshot) : "";
-      var media = (e.videos || []).map(function (v, idx) {
-        return '<button class="btn secondary" onclick="NokcamUI.shareMedia(\'' + esc(v) + '\')">' + ic("share", true) + (lang === "ru" ? "Ролик, часть " : "Clip part ") + (idx + 1) + "</button>";
+      // Группируем события в один инцидент в окне ±3 минуты от выбранного события.
+      var windowMs = 3 * 60 * 1000;
+      var group = events.filter(function (x) { return Math.abs(x.started_at_ms - e.started_at_ms) <= windowMs; })
+        .sort(function (a, b) { return a.started_at_ms - b.started_at_ms; });
+      var cams = {};
+      group.forEach(function (x) { if (x.place) cams[x.place] = true; });
+      var camCount = Object.keys(cams).length;
+      var timeRange = fmtTime(group[0].started_at_ms) + (group.length > 1 ? "–" + fmtTime(group[group.length - 1].started_at_ms) : "");
+
+      var gallery = group.map(function (x, idx) {
+        var thumb = x.snapshot && bridge && bridge.getSnapshotThumb ? bridge.getSnapshotThumb(x.snapshot) : "";
+        if (!thumb) return "";
+        var cap = fmtTime(x.started_at_ms) + (x.place ? " · " + esc(x.place) : "");
+        return '<div class="incident-shot"><img src="' + thumb + '" onclick="NokcamUI.openEventPhoto(\'' + esc(x.snapshot) + '\')" alt="">' +
+          '<span class="muted">' + cap + '</span></div>';
       }).join("");
-      NK.openSheet('<h2>' + (lang === "ru" ? "Движение" : "Motion") + " · " + fmtTime(e.started_at_ms) + '</h2>' +
-        (thumb ? '<img src="' + thumb + '" style="width:100%;border-radius:12px;margin:6px 0 10px" alt="">' : '<p class="muted">' + (lang === "ru" ? "Снимок отсутствует или удалён по кругу." : "Snapshot missing or cleaned up.") + "</p>") +
-        (e.after_false_alarm ? '<p class="muted">' + (lang === "ru" ? "Новое движение после отметки «ложное»" : "New motion after a false-alarm mark") + "</p>" : "") +
-        (e.status === "active" || e.status === "confirmed"
-          ? '<button class="btn" onclick="NokcamUI.closeSheet();NokcamUI.markFalse(\'' + e.id + '\')">' + t("false_mark") + "</button>"
-          : e.status === "false_alarm"
-            ? '<button class="btn secondary" onclick="NokcamUI.undoFalse(\'' + e.id + '\')">' + t("undo") + "</button>" : "") +
-        (e.snapshot ? '<button class="btn secondary" onclick="NokcamUI.shareMedia(\'' + esc(e.snapshot) + '\')">' + ic("share", true) + t("share") + "</button>" : "") +
-        media +
-        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + "</button>");
+      var clips = [];
+      group.forEach(function (x) {
+        (x.videos || []).forEach(function (v) { clips.push({ path: v, at: x.started_at_ms, place: x.place }); });
+      });
+      var media = clips.map(function (c, idx) {
+        return '<button class="btn sm secondary" onclick="NokcamUI.shareMedia(\'' + esc(c.path) + '\')">' + ic("share", true) +
+          (ru ? "Ролик " + (idx + 1) + " · " : "Clip " + (idx + 1) + " · ") + fmtTime(c.at) + '</button>';
+      }).join("");
+      var timeline = group.map(function (x) {
+        var st = x.status === "false_alarm" ? (ru ? "ложная" : "false") : x.status === "confirmed" ? (ru ? "подтверждена" : "confirmed") : x.status === "active" ? (ru ? "ждёт реакции" : "active") : (ru ? "закрыта" : "closed");
+        return '<div class="row" style="padding:5px 0"><span class="label">' + fmtTime(x.started_at_ms) + ' · ' + esc(x.place || (ru ? "Движение" : "Motion")) +
+          '<span class="sub">' + (x.kind || "motion") + ' · ' + st + '</span></span></div>';
+      }).join("");
+      var pendingIds = group.filter(function (x) { return x.status === "active" || x.status === "confirmed"; }).map(function (x) { return x.id; });
+
+      NK.openSheet(
+        '<h2>' + (ru ? "Инцидент" : "Incident") + ' · ' + timeRange + '</h2>' +
+        '<p class="muted" style="margin:0 0 8px">' + (ru ? "Событий: " : "Events: ") + group.length + (camCount > 1 ? " · " + (ru ? "камер: " : "cameras: ") + camCount : "") + '</p>' +
+        (gallery ? '<div class="incident-gallery">' + gallery + '</div>' : '<p class="muted">' + (ru ? "Снимки удалены по кругу." : "Snapshots cleaned up.") + '</p>') +
+        (media ? '<div class="flex-gap-6 flex-wrap-btns" style="margin:8px 0">' + media + '</div>' : "") +
+        '<b style="font-size:13px">' + (ru ? "Хронология" : "Timeline") + '</b>' + timeline +
+        '<div class="incident-actions">' +
+          (pendingIds.length ? '<button class="btn" onclick="NokcamUI.markIncidentFalse(\'' + pendingIds.join(",") + '\')">' + ic("check", true) + (ru ? "Всё в порядке (весь инцидент)" : "All clear (incident)") + '</button>' : "") +
+          '<button class="btn secondary" onclick="NokcamUI.openSirenSheet()">' + ic("alert", true) + (ru ? "Сирена" : "Siren") + '</button>' +
+          '<button class="btn secondary" onclick="NokcamUI.closeSheet();NokcamUI.startLiveView()">' + ic("mic", true) + (ru ? "Микрофон / эфир" : "Mic / live") + '</button>' +
+        '</div>' +
+        ((state.core && state.core.guard) === "armed" ? '<button class="btn ghost" onclick="NokcamUI.closeSheet();NokcamUI.requestDisarm()">' + (ru ? "Снять охрану (все устройства)" : "Disarm all devices") + '</button>' : "") +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (ru ? "Закрыть" : "Close") + '</button>'
+      );
+    },
+    openEventPhoto: function (path) {
+      if (bridge && bridge.shareMedia) bridge.shareMedia(path);
+    },
+    markIncidentFalse: function (idsCsv) {
+      var ids = idsCsv.split(",");
+      for (var i = 0; i < ids.length; i++) {
+        if (bridge && bridge.markFalseAlarm) bridge.markFalseAlarm(ids[i]);
+      }
+      NK.closeSheet(); NK.render();
+      NK.toast(state.lang === "ru" ? "Инцидент закрыт как ложный, охрана продолжает работать" : "Incident dismissed, guard stays on");
     },
     shareMedia: function (path) { if (bridge && bridge.shareMedia) bridge.shareMedia(path); },
     editPlaceName: function () {
