@@ -2042,10 +2042,16 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                                         matches!(a.status, AlertStatus::Active | AlertStatus::Confirmed)
                                     })
                                     .count();
+                                let power = power_json()
+                                    .read()
+                                    .ok()
+                                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                                    .and_then(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string))
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| "неизвестно".to_string());
                                 format!(
-                                    "📊 Статус · {}\nОхрана: {state}\nСвязь: {conn}\nАктивных тревог: {active}\nПитание: {}",
+                                    "📊 Статус · {}\nОхрана: {state}\nСвязь: {conn}\nАктивных тревог: {active}\nПитание: {power}",
                                     rt.settings.place_name,
-                                    power_json().read().map(|s| s.clone()).unwrap_or_default()
                                 )
                             })
                             .unwrap_or_else(|_| "Статус временно недоступен".to_string());
