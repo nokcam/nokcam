@@ -94,15 +94,11 @@
       pushZone(d.zone || (lang === "ru" ? "Основная" : "Main"));
     }
     var multiZone = order.length > 1;
-    var totalTiles = order.reduce(function (acc, zn) { return acc + groups[zn].length; }, 0);
     var html = "";
-    if (totalTiles > 1 && state.role !== "Camera") {
-      html += '<div class="multiview-bar"><span class="muted">' + (lang === "ru" ? "Мультивью · " : "Multiview · ") + totalTiles + '</span>' +
-        '<button type="button" class="chip" onclick="NokcamUI.refreshCovers()">↻ ' + (lang === "ru" ? "Обновить кадры" : "Refresh frames") + '</button></div>';
-    }
+    var zonesHtml = "";
     for (var z = 0; z < order.length; z++) {
       var zoneName = order[z];
-      var zoneTiles = groups[zoneName].slice();
+      var zoneTiles = groups[zoneName];
       for (var j = 0; j < devices.length; j++) {
         var dev = devices[j];
         if ((dev.zone || (lang === "ru" ? "Основная" : "Main")) !== zoneName) continue;
@@ -143,12 +139,17 @@
             ? '<button type="button" class="chip zone-guard-chip ' + (zoneArmed ? "active" : "") + '" onclick="NokcamUI.toggleZoneGuard(\'' + esc(zoneName) + '\',' + (!zoneArmed) + ')">' +
               (zoneArmed ? (lang === "ru" ? "Охрана вкл" : "Armed") : (lang === "ru" ? "Снята" : "Disarmed")) + '</button>'
             : "";
-          html += '<div class="zone-label">' + esc(zoneName) + zoneToggle + '</div>';
+          zonesHtml += '<div class="zone-label">' + esc(zoneName) + zoneToggle + '</div>';
         }
-        html += '<div class="cam-grid">' + zoneTiles.join("") + "</div>";
+        zonesHtml += '<div class="cam-grid">' + zoneTiles.join("") + "</div>";
       }
     }
-    return html;
+    var totalTiles = order.reduce(function (acc, zn) { return acc + groups[zn].length; }, 0);
+    if (totalTiles > 1 && state.role !== "Camera") {
+      html += '<div class="multiview-bar"><span class="muted">' + (lang === "ru" ? "Мультивью · " : "Multiview · ") + totalTiles + '</span>' +
+        '<button type="button" class="chip" onclick="NokcamUI.refreshCovers()">↻ ' + (lang === "ru" ? "Обновить кадры" : "Refresh frames") + '</button></div>';
+    }
+    return html + zonesHtml;
   }
 
   function openPairSheet() {
