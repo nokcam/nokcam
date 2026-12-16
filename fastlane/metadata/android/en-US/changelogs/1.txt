@@ -1,0 +1,6 @@
+Initial public release of nokcam 0.1:
+• Local guard and recording on Android 7.0+;
+• Serverless P2P multi-camera and push-to-talk;
+• Pre-event snapshot buffer and gapless video;
+• Telegram bot with per-device arm/disarm;
+• Encrypted .nke backups and self-hosted VPS setup.
