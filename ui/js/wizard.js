@@ -13,7 +13,8 @@
       ["Куда лучше направить камеру?", "Высота 1,5–2 м, без прямого попадания уличных фар в объектив. Окна и вентиляторы можно закрыть зонами «не следить»."],
       ["Как подключить второй телефон?", "На головном устройстве нажмите «Добавить» и покажите QR-код или введите 6-значный код. В разных сетях устройства соединятся через зашифрованный P2P-канал без сервера."],
       ["Как работают зоны и мультивью?", "Камеры можно распределить по зонам (например, «Основная» и «Гараж») и ставить на охрану отдельно. На широком экране сетка показывает несколько камер одновременно, а кнопка «Обновить кадры» запрашивает свежие снимки."],
-      ["Как передать управление другому телефону?", "В Настройки → Камеры системы выберите преемника и подтвердите передачу PIN-кодом. Список камер и ключ Telegram-бота перенесутся автоматически, старый хаб станет обычной камерой."]
+      ["Как передать управление другому телефону?", "В Настройки → Камеры системы выберите преемника и подтвердите передачу PIN-кодом. Список камер и ключ Telegram-бота перенесутся автоматически, старый хаб станет обычной камерой."],
+      ["Почему экран сам включился после перезагрузки?", "На Android 14+ система запрещает запуск камеры из фона. nokcam ненадолго выводит окно для подъёма охраны, показывает тёмный экран ожидания и гасит дисплей — съёмка продолжается в фоне."]
     ],
     en: [
       ["Do I have to pay?", "No. A single device is free: recording and motion detection run right on the phone."],
@@ -23,7 +24,8 @@
       ["Where should I point the camera?", "Mount at 1.5–2 m, away from direct streetlight glare. Windows and fans can be masked out with ignored zones."],
       ["How do I add a second phone?", "Tap Add on the hub and show the QR code or enter the 6-digit code. Across different networks, devices connect via an encrypted serverless P2P tunnel."],
       ["How do zones and multiview work?", "Assign cameras to zones (e.g. Main and Garage) and arm them separately. On wide screens the grid shows several cameras at once, and Refresh frames requests fresh snapshots."],
-      ["How do I hand over control to another phone?", "In Settings → System cameras, pick a successor and confirm with your PIN. The camera list and Telegram bot token move automatically, and the old hub becomes a regular camera."]
+      ["How do I hand over control to another phone?", "In Settings → System cameras, pick a successor and confirm with your PIN. The camera list and Telegram bot token move automatically, and the old hub becomes a regular camera."],
+      ["Why did the screen turn on after a reboot?", "Android 14+ blocks starting the camera from the background. nokcam briefly opens the app to resume guard mode, shows the dark standby screen and turns the display off while recording continues."]
     ]
   };
   NK.ERRORS = {
