@@ -257,8 +257,8 @@
     var hsP2p = document.getElementById("hsP2p");
     if (hsP2p) {
       try {
-        var ps = JSON.parse(bridge.getP2pClientStatus());
-        if (!ps.running) ps = JSON.parse(bridge.getP2pStatus());
+        var isHubNode = bridge.getLocalRole() !== "Camera";
+        var ps = isHubNode ? JSON.parse(bridge.getP2pStatus()) : JSON.parse(bridge.getP2pClientStatus());
         hsP2p.textContent = ps.running ? (ps.mode === "hub" ? (lang === "ru" ? "Хаб активен" : "Hub active") : (lang === "ru" ? "Туннель активен" : "Tunnel active")) : (lang === "ru" ? "Ожидание" : "Idle");
       } catch (e) {}
     }

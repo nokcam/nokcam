@@ -574,11 +574,11 @@ class MainActivity : FragmentActivity() {
                     .put("notes_ru", org.json.JSONArray()
                         .put("Бесшовный переход между Wi-Fi и 4G без разрыва охраны")
                         .put("Передача управления другому телефону по PIN-коду")
-                        .put("Три цветовые темы интерфейса в настройках внешнего вида"))
+                        .put("Три цветовые темы, мультивью 2×2 и охрана по зонам"))
                     .put("notes_en", org.json.JSONArray()
                         .put("Seamless Wi-Fi ↔ 4G switching without dropping guard")
                         .put("Transfer system control to another phone with a PIN")
-                        .put("Three color themes in appearance settings"))
+                        .put("Three color themes, 2×2 multiview and per-zone guard"))
                     .toString()
             } catch (e: Exception) {
                 "{\"should_show\":false}"
