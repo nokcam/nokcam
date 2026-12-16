@@ -414,9 +414,11 @@ object LanHubServer {
                                 }
                                 val armed = req.optBoolean("armed", false)
                                 if (armed) {
+                                    GuardEngine.cancelPendingLocalArm()
                                     NativeBridge.armNow()
                                     GuardEngine.startCamera()
                                 } else {
+                                    GuardEngine.cancelPendingLocalArm()
                                     NativeBridge.disarm()
                                 }
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("armed", armed))
@@ -589,31 +591,10 @@ object LanHubServer {
                         respond(s.getOutputStream(), 200, res)
                     }
                     method == "POST" && path == "/hub/camera/guard" -> {
-                        val armed = JSONObject(body).optBoolean("armed", false)
-                        val state = JSONObject(NativeBridge.homeStateJson())
-                        val devices = state.optJSONArray("devices") ?: org.json.JSONArray()
-                        var okCount = 0
-                        for (i in 0 until devices.length()) {
-                            val d = devices.getJSONObject(i)
-                            val r = LanCameraClient.callCamera(ctx, d, "/remote/guard", JSONObject().put("armed", armed), sharedSecret)
-                            if (r.optBoolean("ok")) okCount++
-                        }
-                        if (armed) {
-                            // Сначала ставим на охрану удалённые комнаты, а локальную — после выхода владельца.
-                            val delaySec = JSONObject(body).optInt("local_delay_secs", 0)
-                            if (delaySec > 0) {
-                                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                                    NativeBridge.armNow()
-                                    GuardEngine.startCamera()
-                                }, delaySec * 1000L)
-                            } else {
-                                NativeBridge.armNow()
-                                GuardEngine.startCamera()
-                            }
-                        } else {
-                            NativeBridge.disarm()
-                        }
-                        respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("armed_count", okCount).put("total", devices.length()))
+                        val req = JSONObject(body)
+                        val armed = req.optBoolean("armed", false)
+                        val delaySec = req.optInt("local_delay_secs", 0)
+                        respond(s.getOutputStream(), 200, GuardEngine.setGuardEverywhere(ctx, armed, delaySec))
                     }
                     method == "POST" && path == "/hub/camera/remove" -> {
                         val id = JSONObject(body).optString("device_id")

@@ -354,6 +354,7 @@ class MainActivity : FragmentActivity() {
         if (resultJson.contains("\"disarmed\"")) {
             prefs.edit().putBoolean("guard_armed", false).apply()
             GuardFlags.setArmed(applicationContext, false)
+            GuardEngine.disarmAll(applicationContext)
         }
         webView.evaluateJavascript(
             "window.onDisarmResult && window.onDisarmResult($resultJson)",

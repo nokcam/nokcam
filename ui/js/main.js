@@ -325,6 +325,7 @@
           '<button class="btn sm secondary" style="margin:0;min-height:40px" onclick="NokcamUI.startLiveView()">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button>' +
           '<button class="hc-siren" style="background:rgba(255,255,255,0.25);color:inherit" title="' + t("siren") + '" onclick="NokcamUI.openSirenSheet()">' + ic("alert") + '</button>' +
         '</div>' +
+        (guard !== "off" ? '<button class="btn tonal hab-disarm" style="margin:8px 0 0;width:100%;min-height:40px" onclick="NokcamUI.requestDisarm()">' + ic("shield", true) + (lang === "ru" ? "Снять охрану (все устройства)" : "Disarm all devices") + '</button>' : "") +
         (al.status !== "confirmed" ? '<button class="hab-confirm" onclick="NokcamUI.confirmAlert(\'' + al.id + '\')">' + (lang === "ru" ? "Подтвердить угрозу — непрерывная запись" : "Confirm threat — continuous recording") + '</button>' : "") +
         '</div>';
     } else if (guard === "arming") {
