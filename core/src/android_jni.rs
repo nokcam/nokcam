@@ -2045,9 +2045,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                                 let power = power_json()
                                     .read()
                                     .ok()
-                                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                                    .and_then(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string))
-                                    .filter(|s| !s.is_empty())
+                                    .map(|s| crate::power::format_power_text(&s))
                                     .unwrap_or_else(|| "неизвестно".to_string());
                                 format!(
                                     "📊 Статус · {}\nОхрана: {state}\nСвязь: {conn}\nАктивных тревог: {active}\nПитание: {power}",
