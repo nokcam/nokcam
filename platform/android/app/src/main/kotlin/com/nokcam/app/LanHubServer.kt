@@ -240,6 +240,7 @@ object LanHubServer {
                                     .put("guard", state.optString("guard"))
                                     .put("epoch", sync.optLong("epoch", 1L))
                                     .put("hub_endpoint_id", P2pTransport.status().optString("endpoint_id"))
+                                    .put("p2p_addr", P2pTransport.peerAddrJson() ?: "")
                                     .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
                             )
                         }
@@ -255,6 +256,7 @@ object LanHubServer {
                                 .put("guard", state.optString("guard"))
                                 .put("epoch", sync.optLong("epoch", 1L))
                                 .put("hub_endpoint_id", P2pTransport.status().optString("endpoint_id"))
+                                .put("p2p_addr", P2pTransport.peerAddrJson() ?: "")
                                 .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
                         )
                     }
