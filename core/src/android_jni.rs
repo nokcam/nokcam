@@ -22,6 +22,25 @@ fn make_telegram_transport(token: String) -> HttpTransport {
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_configureTelegramMenu(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+) -> jstring {
+    let Ok(raw) = env.get_string(&token) else {
+        return to_jstring(env, r#"{"ok":false}"#.to_string());
+    };
+    let transport = make_telegram_transport(raw.into());
+    match transport.configure_menu() {
+        Ok(()) => to_jstring(env, r#"{"ok":true}"#.to_string()),
+        Err(e) => {
+            let msg = format!("{e:?}").replace('"', "'");
+            to_jstring(env, format!(r#"{{"ok":false,"error":"{msg}"}}"#))
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_setTelegramResolvedIp(
     mut env: JNIEnv,
     _class: JClass,

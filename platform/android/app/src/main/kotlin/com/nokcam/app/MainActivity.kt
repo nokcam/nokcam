@@ -526,6 +526,8 @@ class MainActivity : FragmentActivity() {
         fun saveBotToken(token: String): Boolean {
             return if (token.matches(Regex("^\\d{6,12}:[A-Za-z0-9_-]{30,}$"))) {
                 secretStore.putToken(token)
+                getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
+                    .edit().putBoolean("bot_menu_configured", false).apply()
                 GuardService.start(applicationContext)
                 true
             } else {

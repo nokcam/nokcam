@@ -935,6 +935,19 @@ object GuardEngine {
                 }
                 NativeBridge.setConnectionState(lastTgError == null, readUnsentAlerts(ctx).size)
                 if (response.optBoolean("ok")) {
+                    if (!prefs.getBoolean("bot_menu_configured", false)) {
+                        try {
+                            val menuRes = org.json.JSONObject(NativeBridge.configureTelegramMenu(token))
+                            if (menuRes.optBoolean("ok")) {
+                                prefs.edit().putBoolean("bot_menu_configured", true).apply()
+                                Log.i("nokcam", "Меню команд Telegram-бота настроено")
+                            } else {
+                                Log.w("nokcam", "Не удалось настроить меню бота: ${menuRes.optString("error")}")
+                            }
+                        } catch (e: Exception) {
+                            Log.w("nokcam", "Ошибка настройки меню Telegram-бота", e)
+                        }
+                    }
                     val newOwner = response.optLong("owner_chat_id", ownerId)
                     val nextOffset = response.optLong("next_offset", offset)
                     prefs.edit()
