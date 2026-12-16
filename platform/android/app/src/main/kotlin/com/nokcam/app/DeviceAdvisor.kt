@@ -52,6 +52,13 @@ object DeviceAdvisor {
                 android.content.pm.PackageManager.PERMISSION_GRANTED
         } else true
         val autostartRequired = quirks.toString().contains("autostart_required") || quirks.toString().contains("protected_apps_required")
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val canFullScreen = Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()
+        val canOverlay = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx)
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        val canExactAlarm = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+        val keyguard = ctx.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        val deviceSecure = keyguard.isDeviceSecure
 
         return JSONObject()
             .put("brand", Build.BRAND)
@@ -67,7 +74,11 @@ object DeviceAdvisor {
             .put("autostartRequired", autostartRequired)
             .put("batteryExempt", batteryExempt)
             .put("notificationsEnabled", notificationsOn)
-            .put("backgroundProtected", batteryExempt && notificationsOn && (!autostartRequired || Build.VERSION.SDK_INT < 26))
+            .put("canFullScreenIntent", canFullScreen)
+            .put("canOverlay", canOverlay)
+            .put("canExactAlarm", canExactAlarm)
+            .put("deviceSecure", deviceSecure)
+            .put("backgroundProtected", batteryExempt && notificationsOn && canFullScreen && (!autostartRequired || Build.VERSION.SDK_INT < 26))
             .put("rooted", detectRoot())
     }
 
@@ -77,22 +88,84 @@ object DeviceAdvisor {
         return Build.TAGS?.contains("test-keys") == true
     }
 
-    /** Открывает экран автозапуска или экономии батареи производителя с безопасным откатом. */
+    /** Открывает экран автозапуска, оверлея, полноэкранных вызовов или батареи с безопасным откатом. */
     fun openOemSettings(ctx: Context, kind: String): Boolean {
         loadAssets(ctx)
         val family = adviceJson(ctx).optString("family")
         val rule = oemRules?.optJSONObject("families")?.optJSONObject(family)
-        val component = rule?.optString(if (kind == "autostart") "autostart_intent" else "battery_intent").orEmpty()
-        if (component.contains("/")) {
+        if (kind == "notifications") {
+            return try {
+                val intent = if (Build.VERSION.SDK_INT >= 26) {
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                } else {
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+                }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(intent)
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Не удалось открыть настройки уведомлений: ${e.message}", e)
+                false
+            }
+        }
+        if (kind == "overlay") {
+            return try {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Не удалось открыть разрешение поверх окон: ${e.message}", e)
+                false
+            }
+        }
+        if (kind == "fullscreen" && Build.VERSION.SDK_INT >= 34) {
+            return try {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${ctx.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Не удалось открыть разрешение полноэкранных вызовов: ${e.message}", e)
+                false
+            }
+        }
+        if (kind == "exact_alarm" && Build.VERSION.SDK_INT >= 31) {
+            return try {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Не удалось открыть разрешение точных будильников: ${e.message}", e)
+                false
+            }
+        }
+
+        // Сначала пробуем OEM-компонент из правил, затем запасные activity (по мотивам AutoStarter).
+        val candidates = mutableListOf<String>()
+        val primary = rule?.optString(if (kind == "autostart") "autostart_intent" else "battery_intent").orEmpty()
+        if (primary.contains("/")) candidates.add(primary)
+        if (kind == "autostart") {
+            when (family) {
+                "xiaomi" -> candidates.add("com.miui.securitycenter/com.miui.powercenter.PowerSettingsActivity")
+                "oppo" -> candidates.add("com.coloros.safecenter/.startupapp.StartupAppListActivity")
+                "huawei" -> candidates.add("com.huawei.systemmanager/.optimize.process.ProtectActivity")
+                "samsung" -> candidates.add("com.samsung.android.lool/.ui.activity.BatteryActivity")
+                "vivo" -> candidates.add("com.vivo.permissionmanager/.activity.PurviewTabActivity")
+            }
+        }
+        for (component in candidates) {
             try {
                 val parts = component.split("/", limit = 2)
-                val intent = Intent().setClassName(parts[0], parts[1]).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val cls = if (parts[1].startsWith(".")) parts[0] + parts[1] else parts[1]
+                val intent = Intent().setClassName(parts[0], cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 ctx.startActivity(intent)
                 return true
-            } catch (e: ActivityNotFoundException) {
-                Log.w(TAG, "OEM-экран $component не найден на прошивке, открываем стандартные настройки", e)
             } catch (e: Exception) {
-                Log.w(TAG, "Не удалось открыть $component: ${e.message}", e)
+                Log.w(TAG, "OEM-экран $component недоступен: ${e.message}")
             }
         }
         return try {
