@@ -402,7 +402,7 @@
             : e.status === "active" ? '<span class="status-pill sp-warn">' + (lang === "ru" ? "Ждёт реакции" : "Active") + "</span>"
             : '<span class="status-pill sp-muted">' + (lang === "ru" ? "Закрыта" : "Closed") + "</span>";
           return '<div class="row event-row" style="cursor:pointer" onclick="NokcamUI.openEvent(\'' + e.id + '\')">' +
-            '<div style="display:flex;gap:12px;align-items:center;min-width:0">' + NK.thumbFor(e) +
+            '<div class="event-row-inner">' + NK.thumbFor(e) +
             '<div><b style="font-variant-numeric:tabular-nums">' + fmtTime(e.started_at_ms) + ' · ' + (lang === "ru" ? "Движение" : "Motion") + '</b><div style="margin-top:4px">' + st + '</div></div></div>' +
             ic("chevron", true) + "</div>";
         }).join("");
@@ -413,7 +413,7 @@
       : "";
 
     return '<h1 style="margin:0 0 10px">' + t("nav_events") + '</h1><div class="card filled">' + summary + "</div>" +
-      '<div class="chips">' + chips + "</div>" + bulkBtn +
+      '<div class="chips event-filters">' + chips + "</div>" + bulkBtn +
       '<div class="card">' + list + "</div>";
   };
 
