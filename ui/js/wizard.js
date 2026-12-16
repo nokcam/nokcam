@@ -10,14 +10,20 @@
       ["Что будет без интернета?", "Охрана продолжит писать локально, а при возврате связи пришлёт сводку пропущенных событий."],
       ["Кто видит мои записи?", "Только вы. Код открытый, записи лежат на вашем устройстве, а ключ бота хранится в защищённом хранилище Android."],
       ["Безопасно ли держать на зарядке 24/7?", "Осматривайте батарею раз в полгода: при вздутии экрана или задней крышки замените батарею."],
-      ["Куда лучше направить камеру?", "Высота 1,5–2 м, без прямого попадания уличных фар в объектив. Окна и вентиляторы можно закрыть зонами «не следить»."]
+      ["Куда лучше направить камеру?", "Высота 1,5–2 м, без прямого попадания уличных фар в объектив. Окна и вентиляторы можно закрыть зонами «не следить»."],
+      ["Как подключить второй телефон?", "На головном устройстве нажмите «Добавить» и покажите QR-код или введите 6-значный код. В разных сетях устройства соединятся через зашифрованный P2P-канал без сервера."],
+      ["Как работают зоны и мультивью?", "Камеры можно распределить по зонам (например, «Основная» и «Гараж») и ставить на охрану отдельно. На широком экране сетка показывает несколько камер одновременно, а кнопка «Обновить кадры» запрашивает свежие снимки."],
+      ["Как передать управление другому телефону?", "В Настройки → Камеры системы выберите преемника и подтвердите передачу PIN-кодом. Список камер и ключ Telegram-бота перенесутся автоматически, старый хаб станет обычной камерой."]
     ],
     en: [
       ["Do I have to pay?", "No. A single device is free: recording and motion detection run right on the phone."],
       ["What happens without internet?", "Guard mode keeps recording locally and sends a summary of missed events once connectivity returns."],
       ["Who can see my recordings?", "Only you. The code is open source, recordings stay on your device, and the bot token is stored in Android Keystore."],
       ["Is it safe to keep plugged in 24/7?", "Check the battery every six months: replace it if the screen or back cover starts to bulge."],
-      ["Where should I point the camera?", "Mount at 1.5–2 m, away from direct streetlight glare. Windows and fans can be masked out with ignored zones."]
+      ["Where should I point the camera?", "Mount at 1.5–2 m, away from direct streetlight glare. Windows and fans can be masked out with ignored zones."],
+      ["How do I add a second phone?", "Tap Add on the hub and show the QR code or enter the 6-digit code. Across different networks, devices connect via an encrypted serverless P2P tunnel."],
+      ["How do zones and multiview work?", "Assign cameras to zones (e.g. Main and Garage) and arm them separately. On wide screens the grid shows several cameras at once, and Refresh frames requests fresh snapshots."],
+      ["How do I hand over control to another phone?", "In Settings → System cameras, pick a successor and confirm with your PIN. The camera list and Telegram bot token move automatically, and the old hub becomes a regular camera."]
     ]
   };
   NK.ERRORS = {
@@ -27,7 +33,10 @@
       ["PWR", "Нет зарядки или перегрев", "Проверьте кабель и уберите устройство с прямого солнца."],
       ["MEM", "Память почти заполнена", "Старые ролики стираются по кругу, снимки событий хранятся дольше."],
       ["TG", "Бот не отвечает или заблокирован", "Проверьте ключ бота и нажмите /start в диалоге с ботом."],
-      ["TIME", "Часы устройства расходятся", "Включите автоматическое время и часовой пояс в настройках Android."]
+      ["TIME", "Часы устройства расходятся", "Включите автоматическое время и часовой пояс в настройках Android."],
+      ["CAM", "Камера не выдаёт кадры", "Приложение автоматически перезапустит камеру или переключит объектив."],
+      ["LENS", "Объектив закрыт или кадр неподвижен", "Проверьте, не закрыта ли камера чехлом или плёнкой."],
+      ["BOOT", "Перезагрузка с PIN-блокировкой", "Нажмите на уведомление восстановления, чтобы охрана поднялась без ввода PIN."]
     ],
     en: [
       ["NET", "No connection or weak signal", "Recordings stay on the device; notifications are sent once the network is back."],
@@ -35,7 +44,10 @@
       ["PWR", "Not charging or overheating", "Check the cable and move the device out of direct sunlight."],
       ["MEM", "Storage almost full", "Old clips are overwritten in a loop; event snapshots are kept longer."],
       ["TG", "Bot is not responding or blocked", "Check the bot token and tap /start in the chat with your bot."],
-      ["TIME", "Device clock is out of sync", "Enable automatic date, time and time zone in Android settings."]
+      ["TIME", "Device clock is out of sync", "Enable automatic date, time and time zone in Android settings."],
+      ["CAM", "Camera is not producing frames", "The app automatically restarts the camera or switches the lens."],
+      ["LENS", "Lens covered or static frame", "Check that a case or film is not blocking the camera."],
+      ["BOOT", "Reboot with PIN lock", "Tap the recovery notification so guard mode resumes without entering the PIN."]
     ]
   };
 
