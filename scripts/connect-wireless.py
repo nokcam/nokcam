@@ -64,6 +64,7 @@ def main() -> int:
         # Не давать MIUI/HyperOS усыплять отладку при подключённом питании и держать экран дольше.
         adb(args.adb, "-s", serial, "shell", "settings", "put", "global", "stay_on_while_plugged_in", "3")
         adb(args.adb, "-s", serial, "shell", "settings", "put", "system", "screen_off_timeout", "600000")
+        adb(args.adb, "-s", serial, "shell", "settings", "put", "global", "wifi_sleep_policy", "2")
         adb(args.adb, "-s", serial, "shell", "svc", "power", "stayon", "true")
 
     print(f"Готово: {serial}")
