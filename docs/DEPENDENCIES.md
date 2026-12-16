@@ -29,7 +29,8 @@
 
 | Компонент | Назначение | Лицензия |
 | --- | --- | --- |
-| AndroidX Core / Activity | Совместимость с Android 7.0+ | Apache-2.0 |
+| AndroidX Core / Activity / SplashScreen (`core-splashscreen:1.0.1`) | Совместимость с Android 7.0+ и фирменная заставка на Android 7–16 | Apache-2.0 |
+| JSch (`com.github.mwiede:jsch:0.2.20`) | SSH/SFTP-подключение мастера установки головного узла на VPS пользователя | BSD-3-Clause |
 | AndroidX Fragment (`1.8.6`) | Хост `FragmentActivity` для системных диалогов и совместимость с ActivityResultRegistry | Apache-2.0 |
 | AndroidX Biometric (`1.1.0`) | Подтверждение личности (отпечаток / код устройства) при снятии охраны | Apache-2.0 |
 | CameraX (`core`, `camera2`, `lifecycle`, `video`, `view`) | Предпросмотр, анализ кадров, аппаратная запись H.264 в MP4 | Apache-2.0 |
@@ -41,6 +42,8 @@
 ## Идеи и паттерны (без копирования кода)
 
 - **Frigate / Motion / ZoneMinder** — сеточная фоновая модель детектора движения.
+- **Myzel394/Alibi (GPL-3.0) и Animesh-Varma/Atropos (GPL-3.0)** — паттерны непрерывной ротации сегментов и скрытого буфера записи (код не копировался).
+- **judemanutd/AutoStarter и urbandroid-team/dont-kill-my-app** — справочные Intent'ы экранов автозапуска производителей.
 - **TUF / Minisign / Nyam RRM** — подписанные манифесты, `current / previous / baseline`, отзыв версий.
 - **Matter / Home Assistant** — явный список `Capabilities` прослойки.
 - **fail2ban** — нарастающая пауза при неверном вводе PIN/пароля.
