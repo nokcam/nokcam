@@ -54,7 +54,7 @@
           var hubActions = hubExpanded
             ? '<div class="cam-tile-actions">' +
               '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.hubCamLive()">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button>' +
-              '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.checkHubLink()">📶 ' + (lang === "ru" ? "Связь" : "Link") + '</button></div>'
+              '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.checkHubLink()">' + ic("wifi", true) + (lang === "ru" ? "Связь" : "Link") + '</button></div>'
             : "";
           pushZone(localZone);
           groups[localZone].push(

@@ -43,7 +43,7 @@
     try {
       var adv = JSON.parse(bridge.getDeviceAdvice());
       var em = bridge.getEmergencyConfig ? JSON.parse(bridge.getEmergencyConfig()) : {};
-      var statusIcon = adv.backgroundProtected ? '<span class="ok-text">🟢</span>' : '<span class="warn-text">🟡</span>';
+      var statusIcon = adv.backgroundProtected ? '<span class="standby-conn ok"><i></i></span>' : '<span class="standby-conn warn"><i></i></span>';
       var statusText = adv.backgroundProtected
         ? (ru ? "Базовая защита фона включена" : "Basic background protection is on")
         : (ru ? "Проверьте автозапуск и батарею" : "Check autostart and battery settings");
@@ -95,12 +95,12 @@
           : (t.queue_count > 0
             ? (lang === "ru" ? "Очередь: " : "Queue: ") + t.queue_count + " (" + Math.round(t.queue_bytes / 1048576) + " " + (lang === "ru" ? "МБ" : "MB") + ")"
             : (lang === "ru" ? "Копий: " : "Copies: ") + t.copies_count + (t.last_success_ms ? " · " + fmtTime(t.last_success_ms) : ""));
-        return '<div class="row"><span class="label">' + esc(t.name) + '<span class="sub">' + kindName + (t.encrypted ? " · 🔒" : "") + " · " + sub + '</span></span>' +
+        return '<div class="row"><span class="label">' + esc(t.name) + '<span class="sub">' + kindName + (t.encrypted ? ' · ' + ic("lock", true) : "") + " · " + sub + '</span></span>' +
           (t.encrypted ? '<button class="btn sm secondary" onclick="NokcamUI.showRecoveryPhrase(\'' + esc(t.id) + '\')">' + (lang === "ru" ? "24 слова" : "24 words") + '</button>' : "") +
           '<button class="btn sm ghost" onclick="NokcamUI.removeBackupTarget(\'' + esc(t.id) + '\')">' + (lang === "ru" ? "Убрать" : "Remove") + "</button></div>";
       }).join("");
       return rows + '<button class="btn secondary" style="margin-top:8px" onclick="NokcamUI.openBackupSheet()">' +
-        (lang === "ru" ? "➕ Куда ещё сохранять копии" : "➕ Add copy destination") + "</button>";
+        ic("plus", true) + (lang === "ru" ? "Куда ещё сохранять копии" : "Add copy destination") + "</button>";
     } catch (e) { return ""; }
   }
 
@@ -579,7 +579,7 @@
     checkHubLink: function () {
       var lang = state.lang;
       var t0 = Date.now();
-      NK.openSheet('<h2>📶 ' + (lang === "ru" ? "Связь с хабом" : "Hub connection") + '</h2>' +
+      NK.openSheet('<h2>' + ic("wifi", true) + ' ' + (lang === "ru" ? "Связь с хабом" : "Hub connection") + '</h2>' +
         '<p class="muted"><span class="spinner"></span> ' + (lang === "ru" ? "Проверяем соединение…" : "Checking connection…") + '</p>');
       setTimeout(function () {
         var st = {};
@@ -589,8 +589,8 @@
         var info = {};
         try { info = JSON.parse(bridge.getPairedHubInfo()); } catch (e) {}
         var path = info.on_wifi ? (lang === "ru" ? "Локальная Wi-Fi сеть" : "Local Wi-Fi network") : (lang === "ru" ? "P2P-туннель (4G/интернет)" : "P2P tunnel (4G/internet)");
-        NK.openSheet('<h2>📶 ' + (lang === "ru" ? "Связь с хабом" : "Hub connection") + '</h2>' +
-          '<div class="row"><span class="label">' + (lang === "ru" ? "Состояние" : "Status") + '</span><span class="value">' + (ok ? "🟢 " + (lang === "ru" ? "Хаб на связи" : "Hub online") : "🔴 " + (lang === "ru" ? "Хаб недоступен" : "Hub unreachable")) + '</span></div>' +
+        NK.openSheet('<h2>' + ic("wifi", true) + ' ' + (lang === "ru" ? "Связь с хабом" : "Hub connection") + '</h2>' +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Состояние" : "Status") + '</span><span class="value"><span class="standby-conn ' + (ok ? "ok" : "err") + '"><i></i>' + (ok ? (lang === "ru" ? "Хаб на связи" : "Hub online") : (lang === "ru" ? "Хаб недоступен" : "Hub unreachable")) + '</span></span></div>' +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Задержка ответа" : "Response latency") + '</span><span class="value">' + (ok ? rtt + " мс" : "—") + '</span></div>' +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Путь соединения" : "Connection path") + '</span><span class="value" style="font-size:13px">' + path + '</span></div>' +
           '<button class="btn" onclick="NokcamUI.checkHubLink()">' + (lang === "ru" ? "Проверить снова" : "Check again") + '</button>' +
