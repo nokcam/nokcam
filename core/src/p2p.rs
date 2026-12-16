@@ -20,6 +20,28 @@ const KEY_FILE: &str = "p2p_key.bin";
 #[cfg(target_os = "android")]
 const CLIENT_KEY_FILE: &str = "p2p_client_key.bin";
 
+/// Диагностика QUIC-цикла в logcat Android (на хосте — без вывода, чтобы не шуметь в тестах).
+#[cfg(target_os = "android")]
+fn p2p_log(msg: &str) {
+    use std::ffi::CString;
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(
+            prio: i32,
+            tag: *const std::os::raw::c_char,
+            text: *const std::os::raw::c_char,
+        ) -> i32;
+    }
+    if let (Ok(tag), Ok(text)) = (CString::new("nokcam-p2p"), CString::new(msg)) {
+        unsafe {
+            __android_log_write(5, tag.as_ptr(), text.as_ptr());
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn p2p_log(_msg: &str) {}
+
 /// Проверка допуска входящего P2P-узла по его публичному ключу (EndpointId).
 pub type PeerAllowlist = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -36,6 +58,8 @@ pub struct P2pStatus {
     pub endpoint_id: String,
     pub local_port: u16,
     pub last_error: Option<String>,
+    pub relay_connected: bool,
+    pub relay_error: Option<String>,
 }
 
 pub struct P2pNode {
@@ -193,6 +217,15 @@ impl P2pNode {
         let runtime = Runtime::new().map_err(|e| format!("Ошибка tokio runtime: {e}"))?;
         let last_error = Arc::new(std::sync::Mutex::new(None));
 
+        // На Android модемы и драйверы Wi-Fi молча теряют сегментированные GSO-дейтаграммы
+        // без ошибки sendmsg (n0-computer/iroh#4647): канал умирает под нагрузкой видео.
+        #[cfg(target_os = "android")]
+        let builder = builder.transport_config(
+            iroh::endpoint::QuicTransportConfig::builder()
+                .enable_segmentation_offload(false)
+                .build(),
+        );
+
         let (mode, endpoint, local_port) = if let Some(raw_addr) = hub_addr_json {
             let hub_addr: EndpointAddr = serde_json::from_str(raw_addr)
                 .map_err(|e| format!("Некорректный P2P-адрес «мозга»: {e}"))?;
@@ -288,6 +321,7 @@ impl P2pNode {
     }
 
     pub fn status(&self) -> P2pStatus {
+        let relays = self.endpoint.home_relay_status().get();
         P2pStatus {
             running: true,
             mode: match self.mode {
@@ -297,6 +331,10 @@ impl P2pNode {
             endpoint_id: self.endpoint_id(),
             local_port: self.local_port,
             last_error: self.last_error.lock().ok().and_then(|g| g.clone()),
+            relay_connected: relays.iter().any(|r| r.is_connected()),
+            relay_error: relays
+                .iter()
+                .find_map(|r| r.last_error().map(|e| e.to_string())),
         }
     }
 
@@ -355,6 +393,9 @@ async fn run_hub_loop(
             };
             let remote = conn.remote_id().to_string();
             if !allow(&remote) {
+                p2p_log(&format!(
+                    "Отклонён входящий P2P-узел {remote}: нет в списке допущенных"
+                ));
                 conn.close(1u32.into(), b"peer not registered");
                 return;
             }
@@ -396,28 +437,50 @@ async fn run_client_loop(
         let addr = hub_addr.clone();
         let err_slot = Arc::clone(&last_error);
         tokio::spawn(async move {
-            let conn = match ep.connect(addr, ALPN).await {
-                Ok(c) => c,
-                Err(e) => {
-                    if let Ok(mut slot) = err_slot.lock() {
-                        *slot = Some(format!("Не удалось подключиться к P2P-«мозгу»: {e}"));
-                    }
-                    return;
+            // До трёх попыток на один локальный HTTP-запрос: кратковременный перезапуск хаба
+            // или смена маршрута Wi-Fi ↔ 4G не должны сразу обрывать соединение зрителя.
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                 }
-            };
-            match conn.open_bi().await {
-                Ok((send, recv)) => {
-                    if let Err(e) = pipe_quic_tcp(send, recv, tcp).await {
+                let conn = match ep.connect(addr.clone(), ALPN).await {
+                    Ok(c) => c,
+                    Err(e) => {
+                        p2p_log(&format!(
+                            "Ошибка подключения к «мозгу» (попытка {}): {e}",
+                            attempt + 1
+                        ));
                         if let Ok(mut slot) = err_slot.lock() {
-                            *slot = Some(format!("Ошибка пересылки P2P: {e}"));
+                            *slot = Some(format!("Не удалось подключиться к P2P-«мозгу»: {e}"));
                         }
+                        continue;
                     }
+                };
+                let (send, recv) = match conn.open_bi().await {
+                    Ok(streams) => streams,
+                    Err(e) => {
+                        p2p_log(&format!(
+                            "Ошибка открытия P2P-потока (попытка {}): {e}",
+                            attempt + 1
+                        ));
+                        if let Ok(mut slot) = err_slot.lock() {
+                            *slot = Some(format!("Ошибка открытия P2P-потока: {e}"));
+                        }
+                        continue;
+                    }
+                };
+                // Успешное подключение сбрасывает ошибку прошлого оборванного сеанса,
+                // иначе Kotlin считал бы восстановившийся туннель сломанным.
+                if let Ok(mut slot) = err_slot.lock() {
+                    *slot = None;
                 }
-                Err(e) => {
+                if let Err(e) = pipe_quic_tcp(send, recv, tcp).await {
+                    p2p_log(&format!("Ошибка пересылки P2P: {e}"));
                     if let Ok(mut slot) = err_slot.lock() {
-                        *slot = Some(format!("Ошибка открытия P2P-потока: {e}"));
+                        *slot = Some(format!("Ошибка пересылки P2P: {e}"));
                     }
                 }
+                return;
             }
         });
     }
