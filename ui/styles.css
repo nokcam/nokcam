@@ -352,7 +352,7 @@ body.standby-active main { padding: 0; max-width: none; }
 .standby-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }
 .standby-place { color: #8b98a2; font-weight: 500; }
 .standby-conn { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--on-surface-variant); }
-.standby-conn i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.standby-conn i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 6px; }
 .standby-conn.ok i { background: #5ed3a5; box-shadow: 0 0 6px rgba(94,211,165,0.5); }
 .standby-conn.warn { color: #e6b45c; }
 .standby-conn.warn i { background: #e6b45c; }
@@ -550,10 +550,10 @@ h1, h2, .hero-title, .hc-text b { letter-spacing: -0.015em; }
 .event-row { margin: 0 -10px; padding-left: 10px; padding-right: 10px; border-radius: 12px; transition: background 0.15s ease; }
 .event-row-inner { display: flex; align-items: center; min-width: 0; }
 .event-row-inner > * + * { margin-left: 12px; }
-.event-filters { display: grid; grid-template-columns: 0.65fr 1.55fr 1.3fr 0.9fr; gap: 5px; margin: 4px 0 8px; }
-.event-filters .chip { padding: 7px 4px; font-size: 12px; text-align: center; white-space: nowrap; }
-.exit-delay-chips { display: grid; grid-template-columns: repeat(3, auto); gap: 5px; }
-.exit-delay-chips .chip { padding: 7px 11px; font-size: 12px; white-space: nowrap; }
+.event-filters { flex-wrap: nowrap; margin: 4px -2px 8px; }
+.event-filters .chip { flex: 1 1 0; min-width: 0; padding: 7px 2px; font-size: 12px; text-align: center; white-space: nowrap; margin: 6px 2px; }
+.exit-delay-chips { flex-wrap: nowrap; margin: 0 -2px; }
+.exit-delay-chips .chip { padding: 7px 10px; font-size: 12px; white-space: nowrap; margin: 6px 2px; }
 .event-row:active { background: var(--state-press); }
 .zone-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 2px 6px; font-size: var(--fs-label); font-weight: 600; color: var(--on-surface-variant); }
 .zone-guard-chip { padding: 3px 10px; font-size: 11px; min-height: 26px; }
