@@ -61,13 +61,34 @@
               ? "Команды по SMS: NOKCAM STATUS, NOKCAM ARM, NOKCAM DISARM <пин>. Для работы разрешите отправку и чтение SMS в настройках Android."
               : "SMS commands: NOKCAM STATUS, NOKCAM ARM, NOKCAM DISARM <pin>. Grant SMS permissions in Android settings.") + '</p>'
           : "");
+      var permRows = "";
+      function permItem(title, ok, kind, actionLabel) {
+        if (ok === undefined || ok === null) return "";
+        var icon = ok ? '<span class="ok-text">' + ic("check", true) + '</span>'
+          : '<span class="warn-text">' + ic("alert", true) + '</span>';
+        var btn = (!ok && kind)
+          ? '<button class="btn sm secondary" style="margin:4px 0 0" onclick="NokcamUI.openOem(\'' + kind + '\')">' + esc(actionLabel || (ru ? "Открыть" : "Open")) + '</button>'
+          : "";
+        return '<div class="row"><span class="label">' + esc(title) + btn + '</span>' + icon + "</div>";
+      }
+      permRows += permItem(ru ? "Уведомления и полноэкранный вызов" : "Notifications & full-screen intent", adv.notificationsEnabled, "notifications");
+      if (adv.sdkInt >= 34) permRows += permItem(ru ? "Полноэкранный вызов восстановления (Android 14+)" : "Full-screen recovery intent (Android 14+)", adv.canFullScreenIntent, "fullscreen");
+      if (adv.sdkInt >= 23) permRows += permItem(ru ? "Поверх других окон (автоподъём после ребута)" : "Display over other apps (auto-recovery)", adv.canOverlay, "overlay");
+      if (adv.sdkInt >= 31) permRows += permItem(ru ? "Точные будильники сторожа (Android 12+)" : "Exact alarms for watchdog (Android 12+)", adv.canExactAlarm, "exact_alarm");
+      permRows += permItem(ru ? "Без ограничений оптимизации батареи" : "Exempt from battery optimization", adv.batteryExempt, "battery", ru ? "Отключить оптимизацию" : "Disable optimization");
+      var pinWarn = (adv.sdkInt >= 34 && adv.deviceSecure)
+        ? '<p class="warn-text" style="margin:6px 0">' + (ru
+          ? "⚠️ Установлен PIN/биометрия экрана: Android 14+ требует одной разблокировки после перезагрузки. Для стационарной камеры рекомендуем «Свайп без PIN» (внутренний PIN nokcam сохранится)."
+          : "⚠️ Screen PIN/biometrics set: Android 14+ requires one unlock after reboot. For a stationary camera, use swipe-only lock.") + '</p>'
+        : "";
       return '<div class="card"><h2>' + (ru ? "Автономность и фоновая работа" : "Autonomy & background") + '</h2>' +
         '<div class="row"><span class="label">' + statusIcon + ' ' + statusText + '<span class="sub">' + esc(adv.manufacturer + " " + adv.model) +
         (adv.knownModel ? " · " + (ru ? "в базе" : "known") : "") + (adv.rooted ? " · root" : "") + '</span></span></div>' +
         '<p class="muted" style="margin:4px 0 8px">' + esc(adv.family === "generic"
           ? (ru ? "Стандартные настройки Android: отключите оптимизацию батареи для nokcam." : "Standard Android settings: exclude nokcam from battery optimization.")
           : adv.notes) + '</p>' +
-        '<div class="flex-gap-8 flex-wrap-btns" style="flex-wrap:wrap">' +
+        pinWarn + permRows +
+        '<div class="flex-gap-8 flex-wrap-btns" style="flex-wrap:wrap;margin-top:8px">' +
           '<button class="btn sm secondary" onclick="NokcamUI.requestBattery()">' + (ru ? "Без ограничений батареи" : "Unrestricted battery") + '</button>' +
           (adv.autostartRequired ? '<button class="btn sm secondary" onclick="NokcamUI.openOem(\'autostart\')">' + (ru ? "Открыть автозапуск" : "Open autostart") + '</button>' : "") +
         '</div>' + accItem("em", ru ? "Резерв без интернета: SMS и звонок" : "Offline fallback: SMS & call", emBody) + '</div>';
