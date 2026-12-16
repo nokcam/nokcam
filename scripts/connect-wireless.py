@@ -7,6 +7,7 @@
 
 Пример:
   python scripts/connect-wireless.py --ip 192.168.137.185
+  python scripts/connect-wireless.py --serial ecc9ecb1
 """
 
 import argparse
@@ -28,27 +29,37 @@ def adb(adb_path: str, *args: str, timeout: int = 15) -> str:
     return (proc.stdout + "\n" + proc.stderr).strip()
 
 
-def find_mdns_endpoint(adb_path: str, ip: str) -> str | None:
+def find_mdns_endpoint(adb_path: str, ip: str | None, serial: str | None) -> str | None:
     output = adb(adb_path, "mdns", "services", timeout=10)
     for line in output.splitlines():
-        if "_adb-tls-connect._tcp" in line and f"{ip}:" in line:
-            match = re.search(rf"{re.escape(ip)}:\d+", line)
-            if match:
-                return match.group(0)
+        if "_adb-tls-connect._tcp" not in line:
+            continue
+        if serial:
+            # Имя службы начинается с adb-<serial>- (например, adb-ecc9ecb1-XXXX._adb-tls-connect._tcp)
+            if not re.search(rf"\badb-{re.escape(serial)}-", line):
+                continue
+        elif ip and f"{ip}:" not in line:
+            continue
+        match = re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}:\d+\b", line)
+        if match:
+            return match.group(0)
     return None
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Автоподключение к беспроводной отладке по mDNS")
-    parser.add_argument("--ip", required=True, help="IP-адрес телефона в локальной сети или хот-споте")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--ip", help="IP-адрес телефона в локальной сети или хот-споте")
+    target.add_argument("--serial", help="Серийный номер устройства (adb-номер) для поиска по mDNS без знания IP")
     parser.add_argument("--adb", default="adb", help="Путь к adb.exe")
     parser.add_argument("--no-keep-awake", action="store_true", help="Не менять настройки удержания экрана")
     args = parser.parse_args()
 
-    endpoint = find_mdns_endpoint(args.adb, args.ip)
+    endpoint = find_mdns_endpoint(args.adb, args.ip, args.serial)
     if not endpoint:
+        target_desc = args.ip or args.serial
         print(
-            f"Порт _adb-tls-connect для {args.ip} не найден по mDNS. "
+            f"Порт _adb-tls-connect для {target_desc} не найден по mDNS. "
             "Разблокируйте экран телефона один раз и повторите команду.",
             file=sys.stderr,
         )
