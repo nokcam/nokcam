@@ -112,11 +112,11 @@
           ? '<div class="cam-tile-actions">' +
             '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamLive(\'' + esc(dev.id) + '\')">' + ic("eye", true) + (lang === "ru" ? "Вживую" : "Live") + '</button>' +
             '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamSnapshot(\'' + esc(dev.id) + '\')">' + ic("camera", true) + (lang === "ru" ? "Снимок" : "Snapshot") + '</button>' +
-            '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamVoice(\'' + esc(dev.id) + '\')">🎤 ' + (lang === "ru" ? "Голосовое" : "Voice") + '</button>' +
-            '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.checkCamLink(\'' + esc(dev.id) + '\')">📶 ' + (lang === "ru" ? "Связь" : "Link") + '</button>' +
-            '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamSwitch(\'' + esc(dev.id) + '\')">🔄 ' + (lang === "ru" ? "Объектив" : "Lens") + '</button>' +
-            '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.renameRemoteCam(\'' + esc(dev.id) + '\')">✏️ ' + (lang === "ru" ? "Переименовать" : "Rename") + '</button>' +
-            '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.remoteCamRemove(\'' + esc(dev.id) + '\')">' + (lang === "ru" ? "Удалить" : "Remove") + '</button></div>'
+            '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamVoice(\'' + esc(dev.id) + '\')">' + ic("mic", true) + (lang === "ru" ? "Голосовое" : "Voice") + '</button>' +
+            '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.checkCamLink(\'' + esc(dev.id) + '\')">' + ic("wifi", true) + (lang === "ru" ? "Связь" : "Link") + '</button>' +
+            '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamSwitch(\'' + esc(dev.id) + '\')">' + ic("switch-camera", true) + (lang === "ru" ? "Объектив" : "Lens") + '</button>' +
+            '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.renameRemoteCam(\'' + esc(dev.id) + '\')">' + ic("edit", true) + (lang === "ru" ? "Переименовать" : "Rename") + '</button>' +
+            '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.remoteCamRemove(\'' + esc(dev.id) + '\')">' + ic("trash", true) + (lang === "ru" ? "Удалить" : "Remove") + '</button></div>'
           : "";
         var connCls = dev.online ? "ok" : "err";
         if (dev.online && bridge && bridge.getLinkQuality) {
@@ -279,7 +279,8 @@
     var hasAlert = alerts.length > 0;
     var rem = Math.max(0, Math.ceil((core.arming_remaining_ms || 0) / 1000));
 
-    var noTgWarn = (guard === "armed" && state.dest === "nowhere")
+    var hasTgBot = (bridge && bridge.hasBotToken) ? bridge.hasBotToken() : (state.dest === "telegram");
+    var noTgWarn = (guard === "armed" && !hasTgBot)
       ? '<div class="card filled" style="background:var(--warning-container);color:var(--on-warning-container)"><p style="color:inherit;margin:0">' +
         (lang === "ru" ? "Тревоги сохраняются только на устройстве — Telegram не подключён. " : "Alerts are stored locally only — Telegram is not connected. ") +
         '<a href="#" onclick="NokcamUI.go(\'telegram\');return false" style="color:inherit;font-weight:600">' + (lang === "ru" ? "Подключить" : "Connect") + "</a></p></div>"
@@ -348,7 +349,7 @@
       ? '<div class="home-cam-area">' + cameraGridHtml(core) +
         '<div class="home-sys-strip">' +
           '<div class="hs-item"><span class="hs-k">Wi-Fi</span><b id="hsWifi">' + esc(state.wifiText || "…") + '</b></div>' +
-          '<div class="hs-item"><span class="hs-k">' + (lang === "ru" ? "Место" : "Storage") + '</span><b id="hsStorage">…</b></div>' +
+          '<div class="hs-item"><span class="hs-k">' + (lang === "ru" ? "Память" : "Storage") + '</span><b id="hsStorage">…</b></div>' +
           '<div class="hs-item"><span class="hs-k">P2P</span><b id="hsP2p">…</b></div>' +
         '</div></div>'
       : "";
