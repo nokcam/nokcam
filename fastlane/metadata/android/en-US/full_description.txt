@@ -1,0 +1,13 @@
+nokcam turns an old Android 7.0+ phone or tablet into a security camera. Motion detection, night mode, video recording, and P2P connectivity all run directly on your device — no mandatory server or cloud account.
+
+What nokcam does:
+• Multi-camera without shared Wi-Fi: pair via QR code or 6-digit code over encrypted P2P (QUIC).
+• Pre-event snapshot buffer: captures the actual movement, not an empty room after it happened.
+• Gapless video: continuous segment recording stitched with pre-alarm footage without re-encoding.
+• Live view & push-to-talk: hardware H.264 + AAC streaming and two-way audio straight to the camera.
+• Telegram remote: snapshots, clips, per-device arm/disarm toggles, and silent technical notifications.
+• Privacy by design: local storage, XChaCha20-encrypted .nke backups with a 24-word recovery phrase to your own WebDAV, SMB, S3, or cloud.
+• Always on: auto-recovery after reboot, relay watchdog, named PIN codes with permissions, and an audit log.
+• Optional self-hosted VPS: deploy the hub and coturn over SSH right from the app.
+
+Core security features are free forever with no device limit. Open source (AGPL-3.0): https://github.com/nokcam/nokcam
