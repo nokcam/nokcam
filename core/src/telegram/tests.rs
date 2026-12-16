@@ -60,6 +60,7 @@ fn callback(id: &str, user_id: i64, data: &str) -> Update {
                 first_name: Some("Гость".to_string()),
             },
             data: data.to_string(),
+            message: None,
         }),
     }
 }
@@ -236,7 +237,31 @@ fn bot_state_survives_restart_and_remote_commands_work() {
     let denied = restored.handle_updates(&[start_message(2, "private", "/arm")], 11_500);
     assert!(denied.is_empty());
     let armed = restored.handle_updates(&[start_message(1, "private", "🛡 Охрана")], 12_000);
-    assert!(matches!(&armed[0], BotAction::ToggleGuard { chat_id: 1 }));
+    assert!(matches!(&armed[0], BotAction::SendGuardPanel { chat_id: 1, .. }));
+}
+
+#[test]
+fn guard_panel_callbacks_control_all_and_single_device() {
+    let (transport, _) = MockTransport::new();
+    let mut bot = BotEngine::new(transport, BotConfig::default(), 1);
+    bot.handle_updates(&[start_message(1, "private", "/start")], 10_000);
+
+    let mut all_on = callback("cb-all-on", 1, "g:all:on");
+    if let Some(cb) = all_on.callback_query.as_mut() {
+        cb.message = Some(crate::telegram::types::CallbackMessage {
+            message_id: 77,
+            chat: crate::telegram::types::Chat { id: 1, kind: "private".into() },
+        });
+    }
+    let actions = bot.handle_updates(&[all_on], 11_000);
+    assert!(actions.iter().any(|a| matches!(a, BotAction::SetGuard { arm: true, .. })));
+    assert!(actions.iter().any(|a| matches!(a, BotAction::RefreshGuardPanel { message_id: 77, .. })));
+
+    let actions = bot.handle_updates(&[callback("cb-dev", 1, "g:dev:cam-42")], 12_000);
+    assert!(actions.iter().any(|a| matches!(a, BotAction::SetDeviceGuard { device_id, .. } if device_id == "cam-42")));
+
+    let actions = bot.handle_updates(&[callback("cb-all-off", 1, "g:all:off")], 13_000);
+    assert!(actions.iter().any(|a| matches!(a, BotAction::SetGuard { arm: false, .. })));
 }
 
 /// Минимальный локальный HTTP-сервер Bot API на 127.0.0.1 для проверки реального HTTP-обмена.

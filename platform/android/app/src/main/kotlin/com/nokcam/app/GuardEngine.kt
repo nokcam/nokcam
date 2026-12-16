@@ -417,12 +417,18 @@ object GuardEngine {
             if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
                 for (d in targets) {
                     val r = LanCameraClient.callCamera(ctx, d, "/remote/guard", org.json.JSONObject().put("armed", armed), secret)
-                    if (r.optBoolean("ok")) okCount++
+                    if (r.optBoolean("ok")) {
+                        okCount++
+                        NativeBridge.notePeerGuard(d.optString("id"), armed, System.currentTimeMillis())
+                    }
                 }
             } else {
                 ioExecutor.execute {
                     for (d in targets) {
-                        LanCameraClient.callCamera(ctx, d, "/remote/guard", org.json.JSONObject().put("armed", armed), secret)
+                        val r = LanCameraClient.callCamera(ctx, d, "/remote/guard", org.json.JSONObject().put("armed", armed), secret)
+                        if (r.optBoolean("ok")) {
+                            NativeBridge.notePeerGuard(d.optString("id"), armed, System.currentTimeMillis())
+                        }
                     }
                 }
             }
@@ -1067,6 +1073,25 @@ object GuardEngine {
                                 if (st != "off") GuardService.start(ctx)
                                 if (action.optBoolean("broadcast")) {
                                     setGuardEverywhere(ctx, action.optBoolean("arm", st != "off"), 0)
+                                }
+                            }
+                            val deviceGuard = action.optJSONObject("device_guard")
+                            if (deviceGuard != null) {
+                                val devId = deviceGuard.optString("device_id")
+                                val devArmed = deviceGuard.optBoolean("armed", true)
+                                val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+                                val targetDev = devices?.let { arr ->
+                                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                                        .firstOrNull { it.optString("id") == devId }
+                                }
+                                if (targetDev != null) {
+                                    val r = LanCameraClient.callCamera(
+                                        ctx, targetDev, "/remote/guard",
+                                        org.json.JSONObject().put("armed", devArmed), LanHubServer.sharedSecret,
+                                    )
+                                    if (r.optBoolean("ok")) {
+                                        NativeBridge.notePeerGuard(devId, devArmed, System.currentTimeMillis())
+                                    }
                                 }
                             }
                             when (action.optString("siren")) {

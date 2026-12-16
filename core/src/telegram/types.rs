@@ -99,9 +99,17 @@ pub struct User {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct CallbackMessage {
+    pub message_id: i64,
+    pub chat: Chat,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct CallbackQuery {
     pub id: String,
     pub from: User,
     #[serde(default)]
     pub data: String,
+    #[serde(default)]
+    pub message: Option<CallbackMessage>,
 }

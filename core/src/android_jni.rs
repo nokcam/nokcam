@@ -854,6 +854,32 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_noteHubAlive(
     }
 }
 
+/// Хаб фиксирует фактическое состояние охраны камеры (из /ping или ответа на команду охраны).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_notePeerGuard(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+    armed: jboolean,
+    now_ms: jlong,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(id) = env.get_string(&device_id).map(String::from) else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return 0;
+    };
+    if rt.devices.update_peer_guard(&id, armed != 0, now_ms) {
+        let _ = rt.persist();
+        1
+    } else {
+        0
+    }
+}
+
 /// Проверка цепного переключения: если хаб молчит >45 с и этот узел следующий доступный — становится хабом.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkHubFailover(
@@ -1927,6 +1953,52 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pingTelegram(
     }
 }
 
+/// Строит текст и инлайн-клавиатуру панели охраны по всем узлам системы.
+fn build_guard_panel(rt: &CoreRuntime, role: crate::telegram::Role) -> (String, serde_json::Value) {
+    let local_state = match rt.guard {
+        GuardMode::Off => "⚪ снята",
+        GuardMode::Arming { .. } => "🟡 выход…",
+        GuardMode::Armed { .. } => "🟢 активна",
+    };
+    let mut text = format!(
+        "🛡 Управление охраной · {}\nЭтот узел: {local_state}\nНажмите на камеру, чтобы переключить только её.",
+        rt.settings.place_name
+    );
+    if role != crate::telegram::Role::Full {
+        return (text, serde_json::json!({"inline_keyboard": []}));
+    }
+    let mut rows = Vec::new();
+    for d in &rt.devices.devices {
+        if d.role == crate::devices::DeviceRole::Console {
+            continue;
+        }
+        let icon = if !d.online {
+            "⚫"
+        } else if !d.guard_known {
+            "❔"
+        } else if d.guard_armed {
+            "🟢"
+        } else {
+            "⚪"
+        };
+        let label = if d.zone.is_empty() || d.zone == "Основная" {
+            format!("{icon} {}", d.name)
+        } else {
+            format!("{icon} {} · {}", d.name, d.zone)
+        };
+        text.push_str(&format!("\n{label}"));
+        rows.push(serde_json::json!([{
+            "text": label,
+            "callback_data": format!("g:dev:{}", d.id),
+        }]));
+    }
+    rows.push(serde_json::json!([
+        {"text": "🛡 Включить все", "callback_data": "g:all:on"},
+        {"text": "🔓 Снять все", "callback_data": "g:all:off"},
+    ]));
+    (text, serde_json::json!({"inline_keyboard": rows}))
+}
+
 /// Опрос `getUpdates` в фоне: первый `/start` становится владельцем, кнопки тревог применяются к ядру.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
@@ -2132,6 +2204,57 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                     crate::telegram::BotAction::ControlSiren { chat_id, start } => {
                         let cmd = if start { "start" } else { "stop" };
                         actions_json.push(format!(r#"{{"siren":"{cmd}","chat_id":{chat_id}}}"#));
+                    }
+                    crate::telegram::BotAction::SendGuardPanel { chat_id, role } => {
+                        if let Ok(rt) = cell.lock() {
+                            let (text, markup) = build_guard_panel(&rt, role);
+                            let _ = bot.transport().call(
+                                "sendMessage",
+                                &serde_json::json!({
+                                    "chat_id": chat_id,
+                                    "text": text,
+                                    "reply_markup": markup,
+                                }),
+                            );
+                        }
+                    }
+                    crate::telegram::BotAction::RefreshGuardPanel {
+                        chat_id,
+                        message_id,
+                        role,
+                    } => {
+                        if let Ok(rt) = cell.lock() {
+                            let (text, markup) = build_guard_panel(&rt, role);
+                            let _ = bot.transport().call(
+                                "editMessageText",
+                                &serde_json::json!({
+                                    "chat_id": chat_id,
+                                    "message_id": message_id,
+                                    "text": text,
+                                    "reply_markup": markup,
+                                }),
+                            );
+                        }
+                    }
+                    crate::telegram::BotAction::SetDeviceGuard {
+                        chat_id: _,
+                        device_id,
+                    } => {
+                        let target_armed = cell
+                            .lock()
+                            .ok()
+                            .and_then(|rt| {
+                                rt.devices
+                                    .devices
+                                    .iter()
+                                    .find(|d| d.id == device_id)
+                                    .map(|d| !d.guard_armed)
+                            })
+                            .unwrap_or(true);
+                        actions_json.push(format!(
+                            r#"{{"device_guard":{{"device_id":{},"armed":{target_armed}}}}}"#,
+                            serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".into())
+                        ));
                     }
                     crate::telegram::BotAction::SendInvite { chat_id, code } => {
                         let bot_name = bot.transport().ping().unwrap_or_default();

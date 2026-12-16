@@ -229,6 +229,9 @@ object LanHubServer {
                             val devId = req.optString("device_id")
                             if (devId.isNotEmpty()) {
                                 NativeBridge.notePeerAddress(devId, req.optString("p2p_addr"))
+                                if (req.has("guard_armed")) {
+                                    NativeBridge.notePeerGuard(devId, req.optBoolean("guard_armed"), System.currentTimeMillis())
+                                }
                             }
                             val state = JSONObject(NativeBridge.homeStateJson())
                             val sync = JSONObject(NativeBridge.getHubSyncJson())
