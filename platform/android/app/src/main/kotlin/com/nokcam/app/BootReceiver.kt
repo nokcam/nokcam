@@ -48,13 +48,87 @@ class BootReceiver : BroadcastReceiver() {
             BootRecoveryNotifier.notifyLockedBoot(context)
             return
         }
-        try {
-            GuardService.start(context)
-        } catch (e: IllegalStateException) {
-            // На Android 14/15+ фоновый запуск FGS camera/microphone после перезагрузки запрещён.
-            Log.w("nokcam", "Фоновый автозапуск после перезагрузки ограничен системой — используем полноэкранный вызов", e)
+        // Android 14/15+: камера стартует только из видимого окна. Если выдано разрешение
+        // «Поверх других окон», поднимаем Activity после первого отрисованного кадра оверлея —
+        // до отрисовки система считает окна невидимым и молча блокирует запуск (BAL_BLOCK).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && android.provider.Settings.canDrawOverlays(context)) {
+            if (launchViaVisibleOverlay(context)) return
         }
-        // На новых версиях Android система сама выведет окно поверх блокировки для легального старта FGS.
+        try {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            am.setExactAndAllowWhileIdle(
+                android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                android.os.SystemClock.elapsedRealtime() + 1_000L,
+                openRecoveryIntent(context),
+            )
+        } catch (e: RuntimeException) {
+            Log.w("nokcam", "Точный будильник для окна восстановления недоступен: ${e.message}")
+        }
         BootRecoveryNotifier.notifyRecovery(context)
+    }
+
+    private fun openRecoveryIntent(context: Context) = android.app.PendingIntent.getActivity(
+        context,
+        77,
+        Intent(context, MainActivity::class.java)
+            .putExtra(MainActivity.EXTRA_BOOT_RECOVERY, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0),
+    )
+
+    private fun launchViaVisibleOverlay(context: Context): Boolean {
+        return try {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+            val view = android.view.View(context)
+            val params = android.view.WindowManager.LayoutParams(
+                1,
+                1,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                } else {
+                    @Suppress("DEPRECATION")
+                    android.view.WindowManager.LayoutParams.TYPE_PHONE
+                },
+                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                android.graphics.PixelFormat.TRANSLUCENT,
+            )
+            view.alpha = 0.01f
+            var launched = false
+            view.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    view.viewTreeObserver.removeOnPreDrawListener(this)
+                    if (!launched) {
+                        launched = true
+                        try {
+                            context.startActivity(
+                                Intent(context, MainActivity::class.java)
+                                    .putExtra(MainActivity.EXTRA_BOOT_RECOVERY, true)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                            )
+                            Log.i("nokcam", "Окно восстановления поднято после отрисовки оверлея")
+                        } catch (e: RuntimeException) {
+                            Log.w("nokcam", "Показ окна восстановления запрещён: ${e.message}")
+                            BootRecoveryNotifier.notifyRecovery(context)
+                        }
+                    }
+                    view.postDelayed({
+                        try {
+                            wm.removeView(view)
+                        } catch (e: RuntimeException) {
+                            Log.w("nokcam", "Служебный оверлей уже снят: ${e.message}")
+                        }
+                    }, 3_000L)
+                    return true
+                }
+            })
+            wm.addView(view, params)
+            true
+        } catch (e: RuntimeException) {
+            Log.w("nokcam", "Не удалось поднять окно через оверлей: ${e.message}")
+            false
+        }
     }
 }
