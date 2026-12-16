@@ -26,7 +26,7 @@ Open-source security for the devices you already have.
 - `ui/` — static web interface (ES5, Chromium 51+ compatible) served inside the app and updated via signed RAM packages.
 - `data/` — community device profiles and RAM manifest.
 - `scripts/` — `install-dev.ps1` (Rust + Gradle debug build & install), `lab-auto-pair.py` (ADB pairing without QR scanning) and `lab/` browser diagnostic stand with `core/examples/lab_peer.rs`.
-- `docs/` — [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), [permissions & OEM quirks](docs/PERMISSIONS.md) and [third-party licenses](docs/DEPENDENCIES.md).
+- `docs/` — [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), [how it works (technical walkthrough)](docs/HOW_IT_WORKS.md), [future features & voting](docs/FUTURE_ROADMAP.md), [permissions & OEM quirks](docs/PERMISSIONS.md) and [third-party licenses](docs/DEPENDENCIES.md).
 
 ## Development
 
@@ -39,10 +39,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p nokcam-desktop
 
-# Android debug APK (or use scripts/install-dev.ps1 on Windows)
+# Android debug & release APK (flavors: direct / play; or use scripts/install-dev.ps1 on Windows)
 cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a -t x86_64 \
   -o platform/android/app/src/main/jniLibs build -p nokcam_core --release
-cd platform/android && ./gradlew assembleDebug assembleRelease lintRelease
+cd platform/android && ./gradlew assembleDirectDebug assembleDirectRelease assemblePlayRelease lintDirectRelease lintPlayRelease
 ```
 
 ### Browser diagnostic stand & PC camera simulator
