@@ -2342,6 +2342,8 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "ureq",
  "zip",
 ]
