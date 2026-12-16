@@ -16,6 +16,9 @@ pub struct JournalEntry {
     pub kind: String,
     pub snapshot: Option<String>,
     pub video: Option<String>,
+    /// Причина действия охраны: owner_pin, biometric, telegram, remote_guard, named_pin:<метка>, schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 pub struct EventJournal {
@@ -138,6 +141,7 @@ mod tests {
                     kind: "motion".to_string(),
                     snapshot: None,
                     video: None,
+                    reason: None,
                 })
                 .unwrap();
         }
@@ -158,6 +162,7 @@ mod tests {
             kind: "motion".to_string(),
             snapshot: None,
             video: None,
+            reason: None,
         };
         assert!(journal.append(&entry).unwrap());
         assert!(!journal.append(&entry).unwrap());

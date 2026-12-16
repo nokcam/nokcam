@@ -389,11 +389,19 @@ object GuardEngine {
         setGuardEverywhere(ctx, armed = false, localDelaySecs = 0)
     }
 
+    /** Предупреждение владельцу: камера снялась с охраны без разрешённой команды. */
+    fun warnUnauthorizedDisarm(ctx: Context, deviceName: String) {
+        val token = SecretStore(ctx).getToken() ?: return
+        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+        if (ownerId == 0L) return
+        sendTg(ctx, token, ownerId, "⚠️ Камера «$deviceName» снята с охраны без команды владельца. Проверьте устройство.", tech = false)
+    }
+
     /** Поставить или снять охрану на всех камерах системы и на локальном узле. */
     fun setGuardEverywhere(ctx: Context, armed: Boolean, localDelaySecs: Int): org.json.JSONObject {
         cancelPendingLocalArm()
         if (!armed) {
-            NativeBridge.disarm()
+            NativeBridge.disarmWithReason("remote_guard")
             ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
                 .edit().putBoolean("guard_armed", false).apply()
             GuardFlags.setArmed(ctx, false)
@@ -418,8 +426,8 @@ object GuardEngine {
                 for (d in targets) {
                     val r = LanCameraClient.callCamera(ctx, d, "/remote/guard", org.json.JSONObject().put("armed", armed), secret)
                     if (r.optBoolean("ok")) {
-                        okCount++
-                        NativeBridge.notePeerGuard(d.optString("id"), armed, System.currentTimeMillis())
+                        val res = NativeBridge.notePeerGuard(d.optString("id"), armed, System.currentTimeMillis())
+                        if (res == 2) warnUnauthorizedDisarm(ctx, d.optString("name"))
                     }
                 }
             } else {
@@ -427,7 +435,8 @@ object GuardEngine {
                     for (d in targets) {
                         val r = LanCameraClient.callCamera(ctx, d, "/remote/guard", org.json.JSONObject().put("armed", armed), secret)
                         if (r.optBoolean("ok")) {
-                            NativeBridge.notePeerGuard(d.optString("id"), armed, System.currentTimeMillis())
+                            val res = NativeBridge.notePeerGuard(d.optString("id"), armed, System.currentTimeMillis())
+                            if (res == 2) warnUnauthorizedDisarm(ctx, d.optString("name"))
                         }
                     }
                 }
@@ -436,7 +445,7 @@ object GuardEngine {
                 if (localDelaySecs > 0) {
                     scheduleLocalArm(localDelaySecs * 1000L)
                 } else {
-                    NativeBridge.armNow()
+                    NativeBridge.armNowWithReason("remote_guard")
                     startCamera()
                 }
                 ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)

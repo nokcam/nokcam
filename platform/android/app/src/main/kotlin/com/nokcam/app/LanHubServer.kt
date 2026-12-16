@@ -230,7 +230,15 @@ object LanHubServer {
                             if (devId.isNotEmpty()) {
                                 NativeBridge.notePeerAddress(devId, req.optString("p2p_addr"))
                                 if (req.has("guard_armed")) {
-                                    NativeBridge.notePeerGuard(devId, req.optBoolean("guard_armed"), System.currentTimeMillis())
+                                    val res = NativeBridge.notePeerGuard(devId, req.optBoolean("guard_armed"), System.currentTimeMillis())
+                                    if (res == 2) {
+                                        val devName = try {
+                                            val arr = JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+                                            (0 until (arr?.length() ?: 0)).mapNotNull { arr?.optJSONObject(it) }
+                                                .firstOrNull { it.optString("id") == devId }?.optString("name") ?: devId
+                                        } catch (_: Exception) { devId }
+                                        GuardEngine.warnUnauthorizedDisarm(ctx, devName)
+                                    }
                                 }
                             }
                             val state = JSONObject(NativeBridge.homeStateJson())

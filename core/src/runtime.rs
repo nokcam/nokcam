@@ -261,6 +261,7 @@ impl CoreRuntime {
                     kind: "system".to_string(),
                     snapshot: None,
                     video: None,
+                    reason: None,
                 });
                 events.push(RuntimeEvent::GuardArmed);
             }
@@ -280,6 +281,7 @@ impl CoreRuntime {
                         kind: "system".to_string(),
                         snapshot: alert.snapshot.clone(),
                         video: None,
+                        reason: None,
                     });
                     events.push(RuntimeEvent::AlertUpdated(alert.id.clone()));
                 }
@@ -299,7 +301,21 @@ impl CoreRuntime {
     }
 
     pub fn arm_now(&mut self, now_ms: i64) -> io::Result<()> {
+        self.arm_now_with_reason(now_ms, "local_or_remote")
+    }
+
+    pub fn arm_now_with_reason(&mut self, now_ms: i64, reason: &str) -> io::Result<()> {
         self.guard = GuardMode::Armed { since_ms: now_ms };
+        self.devices.guard_intent_armed = true;
+        let _ = self.journal.append(&JournalEntry {
+            event_id: format!("sys-arm-now-{now_ms}"),
+            timestamp_ms: now_ms,
+            place: self.settings.place_name.clone(),
+            kind: "system".to_string(),
+            snapshot: None,
+            video: None,
+            reason: Some(reason.to_string()),
+        });
         self.persist()
     }
 
@@ -401,6 +417,7 @@ impl CoreRuntime {
             kind: alert.kind.clone(),
             snapshot: None,
             video: None,
+            reason: None,
         });
         let _ = self.persist();
         Some(alert)
@@ -425,6 +442,7 @@ impl CoreRuntime {
                 kind: "night_sound".to_string(),
                 snapshot: None,
                 video: None,
+                reason: Some("wrong_pin".to_string()),
             });
             true
         } else {
@@ -505,6 +523,7 @@ impl CoreRuntime {
             kind: alert.kind.clone(),
             snapshot: None,
             video: None,
+            reason: None,
         });
         let _ = self.persist();
         Some(alert)
@@ -643,6 +662,7 @@ impl CoreRuntime {
                 kind: "system".to_string(),
                 snapshot: None,
                 video: None,
+                reason: Some("wrong_pin".to_string()),
             });
             PinAttempt::Wrong { pause_ms }
         }
@@ -669,8 +689,26 @@ impl CoreRuntime {
         }
     }
 
+    /// Фиксирует в журнале снятие камеры с охраны без команды владельца.
+    pub fn note_unauthorized_disarm(&self, device_id: &str, now_ms: i64) {
+        let _ = self.journal.append(&JournalEntry {
+            event_id: format!("sec-unauth-disarm-{device_id}-{now_ms}"),
+            timestamp_ms: now_ms,
+            place: self.settings.place_name.clone(),
+            kind: "system".to_string(),
+            snapshot: None,
+            video: None,
+            reason: Some(format!("unauthorized_disarm:{device_id}")),
+        });
+    }
+
     pub fn disarm(&mut self, now_ms: i64) -> io::Result<()> {
+        self.disarm_with_reason(now_ms, "local_or_remote")
+    }
+
+    pub fn disarm_with_reason(&mut self, now_ms: i64, reason: &str) -> io::Result<()> {
         self.guard = GuardMode::Off;
+        self.devices.guard_intent_armed = false;
         for alert in self.alerts.iter_mut() {
             if alert.status == AlertStatus::Active || alert.status == AlertStatus::Confirmed {
                 alert.status = AlertStatus::Disarmed;
@@ -684,6 +722,7 @@ impl CoreRuntime {
             kind: "system".to_string(),
             snapshot: None,
             video: None,
+            reason: Some(reason.to_string()),
         });
         self.persist()
     }

@@ -84,6 +84,9 @@ pub struct DeviceRegistry {
     pub current_epoch: u64,
     pairing: Option<PairingOffer>,
     pub hub_last_seen_ms: i64,
+    /// Желаемое состояние охраны по последней команде владельца (для детекта несанкционированного снятия камеры).
+    #[serde(default)]
+    pub guard_intent_armed: bool,
 }
 
 /// Профиль возможностей устройства, которое сканирует QR (аудит п. 5 и 11).
@@ -193,6 +196,7 @@ impl Default for DeviceRegistry {
             current_epoch: 1,
             pairing: None,
             hub_last_seen_ms: 0,
+            guard_intent_armed: false,
         }
     }
 }
