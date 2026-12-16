@@ -82,6 +82,30 @@ object DeviceAdvisor {
             .put("rooted", detectRoot())
     }
 
+    /** Анонимный технический отчёт по явному запросу пользователя: без IP, серийников, имён мест и секретов. */
+    fun diagnosticReportJson(ctx: Context): JSONObject {
+        val adv = adviceJson(ctx)
+        val soc = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE
+        return JSONObject()
+            .put("report_type", "nokcam_compat")
+            .put("app_version", try {
+                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "unknown"
+            } catch (_: Exception) { "unknown" })
+            .put("manufacturer", Build.MANUFACTURER)
+            .put("model", Build.MODEL)
+            .put("device", Build.DEVICE)
+            .put("soc_platform", soc ?: "unknown")
+            .put("android_release", Build.VERSION.RELEASE)
+            .put("sdk_int", Build.VERSION.SDK_INT)
+            .put("oem_family", adv.optString("family"))
+            .put("in_community_db", adv.optBoolean("knownModel"))
+            .put("battery_exempt", adv.optBoolean("batteryExempt"))
+            .put("notifications_on", adv.optBoolean("notificationsEnabled"))
+            .put("can_overlay", adv.optBoolean("canOverlay"))
+            .put("can_fullscreen", adv.optBoolean("canFullScreenIntent"))
+            .put("can_exact_alarm", adv.optBoolean("canExactAlarm"))
+    }
+
     private fun detectRoot(): Boolean {
         val paths = listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/data/adb/magisk", "/system/app/Superuser.apk")
         if (paths.any { File(it).exists() }) return true
