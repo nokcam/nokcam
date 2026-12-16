@@ -81,7 +81,11 @@
         '<button class="btn" onclick="NokcamUI.go(\'permissions\')">' + (lang === "ru" ? "Настроить камеру" : "Set up camera") + "</button>" +
         '<button class="btn secondary" onclick="NokcamUI.openJoinSheet()">' + ic("eye", true) + (lang === "ru" ? "Подключиться к системе" : "Join existing system") + "</button></div>" +
         '<div class="chips" style="justify-content:center"><button class="chip ' + (lang === "ru" ? "active" : "") + '" onclick="NokcamUI.setLang(\'ru\')">Русский</button>' +
-        '<button class="chip ' + (lang === "en" ? "active" : "") + '" onclick="NokcamUI.setLang(\'en\')">English</button></div>';
+        '<button class="chip ' + (lang === "en" ? "active" : "") + '" onclick="NokcamUI.setLang(\'en\')">English</button></div>' +
+        '<div class="chips" style="justify-content:center;margin-top:8px">' +
+          [["auto", lang === "ru" ? "Авто" : "Auto"], ["light", lang === "ru" ? "Светлая" : "Light"], ["dark", lang === "ru" ? "Тёмная" : "Dark"]].map(function (th) {
+            return '<button class="chip ' + ((state.theme || "auto") === th[0] ? "active" : "") + '" onclick="NokcamUI.setTheme(\'' + th[0] + '\');NokcamUI.go(\'welcome\')">' + th[1] + '</button>';
+          }).join("") + '</div>';
     } else if (state.step === "permissions") {
       if (bridge && bridge.hasCameraPermission && bridge.hasCameraPermission()) state.cameraGranted = true;
       if (bridge && bridge.hasNotificationPermission && bridge.hasNotificationPermission()) state.notificationsGranted = true;
