@@ -197,9 +197,11 @@
       if (elFallback) elFallback.textContent = state.wifiText;
       return;
     }
-    var q = dbm >= -60 ? "отлично" : dbm >= -70 ? "хорошо" : dbm >= -80 ? "слабо" : "плохо";
+    var q = state.lang === "ru"
+      ? (dbm >= -60 ? "отлично" : dbm >= -70 ? "хорошо" : dbm >= -80 ? "слабо" : "плохо")
+      : (dbm >= -60 ? "excellent" : dbm >= -70 ? "good" : dbm >= -80 ? "weak" : "poor");
     state.wifiText = (state.lang === "ru" ? "Сигнал: " : "Signal: ") + q;
-    state.wifiDetail = dbm + " дБм · " + q;
+    state.wifiDetail = dbm + (state.lang === "ru" ? " дБм · " : " dBm · ") + q;
     var el = document.getElementById("wifiVal");
     if (el) el.textContent = state.wifiText;
   }
