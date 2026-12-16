@@ -124,9 +124,32 @@ pub fn is_overheating_warning(temp_c: f32) -> bool {
     temp_c >= 45.0
 }
 
+/// Извлекает человекочитаемый текст питания из JSON, который пишет GuardEngine.
+pub fn format_power_text(raw: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "неизвестно".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_text_extracts_human_readable_label() {
+        let raw =
+            r#"{"text":"На зарядке · 100 %","level":100,"plugged":true,"insufficient":false}"#;
+        assert_eq!(format_power_text(raw), "На зарядке · 100 %");
+    }
+
+    #[test]
+    fn power_text_handles_missing_or_empty_label() {
+        assert_eq!(format_power_text("{}"), "неизвестно");
+        assert_eq!(format_power_text(r#"{"text":""}"#), "неизвестно");
+        assert_eq!(format_power_text("not json"), "неизвестно");
+    }
 
     #[test]
     fn battery_mode_slows_analysis_and_estimates_lifetime() {
