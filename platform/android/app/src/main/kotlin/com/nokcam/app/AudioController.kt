@@ -29,7 +29,17 @@ class AudioController(context: Context) {
                         .build(),
                 )
                 setDataSource(file.absolutePath)
-                setOnCompletionListener { it.release(); if (voicePlayer === it) voicePlayer = null }
+                setOnCompletionListener {
+                    it.release()
+                    if (voicePlayer === it) voicePlayer = null
+                    file.delete()
+                }
+                setOnErrorListener { mp, _, _ ->
+                    mp.release()
+                    if (voicePlayer === mp) voicePlayer = null
+                    file.delete()
+                    true
+                }
                 prepare()
                 start()
             }
