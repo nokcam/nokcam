@@ -255,6 +255,7 @@ class MainActivity : FragmentActivity() {
             val guard = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off")
             val active = guard == "armed" || guard == "arming"
             prefs.edit().putBoolean("guard_armed", active).apply()
+            GuardFlags.setArmed(applicationContext, active)
             // Бот должен принимать /arm и /status из Telegram даже при выключенной охране.
             if (active || secretStore.hasToken()) GuardService.start(applicationContext)
         } catch (e: Exception) {
@@ -352,6 +353,7 @@ class MainActivity : FragmentActivity() {
     private fun notifyDisarmResult(resultJson: String) {
         if (resultJson.contains("\"disarmed\"")) {
             prefs.edit().putBoolean("guard_armed", false).apply()
+            GuardFlags.setArmed(applicationContext, false)
         }
         webView.evaluateJavascript(
             "window.onDisarmResult && window.onDisarmResult($resultJson)",
@@ -611,6 +613,7 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun requestArm(delaySecs: Int): Boolean {
             prefs.edit().putBoolean("guard_armed", true).apply()
+            GuardFlags.setArmed(applicationContext, true)
             GuardService.start(this@MainActivity)
             return NativeBridge.requestArm(delaySecs)
         }
@@ -621,6 +624,7 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun cancelArm(): Boolean {
             prefs.edit().putBoolean("guard_armed", false).apply()
+            GuardFlags.setArmed(applicationContext, false)
             return NativeBridge.cancelArm()
         }
 
