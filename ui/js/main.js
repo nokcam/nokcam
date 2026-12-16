@@ -147,7 +147,7 @@
     var totalTiles = order.reduce(function (acc, zn) { return acc + groups[zn].length; }, 0);
     if (totalTiles > 1 && state.role !== "Camera") {
       html += '<div class="multiview-bar"><span class="muted">' + (lang === "ru" ? "Мультивью · " : "Multiview · ") + totalTiles + '</span>' +
-        '<button type="button" class="chip" onclick="NokcamUI.refreshCovers()">↻ ' + (lang === "ru" ? "Обновить кадры" : "Refresh frames") + '</button></div>';
+        '<button type="button" class="chip" onclick="NokcamUI.refreshCovers()">' + ic("refresh", true) + ' ' + (lang === "ru" ? "Обновить кадры" : "Refresh frames") + '</button></div>';
     }
     return html + zonesHtml;
   }
