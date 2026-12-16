@@ -73,21 +73,46 @@ class SecretStore(context: Context) {
 
     fun setPin(pin: String) {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val hash = pinHash(pin, salt)
+        val hash = pinHashPbkdf2(pin, salt, PBKDF2_ITERATIONS)
         prefs.edit()
             .putString("pin_salt", Base64.encodeToString(salt, Base64.NO_WRAP))
             .putString("pin_hash", Base64.encodeToString(hash, Base64.NO_WRAP))
+            .putString("pin_kdf", "pbkdf2")
+            .putInt("pin_iter", PBKDF2_ITERATIONS)
             .apply()
     }
 
     fun verifyPin(pin: String): Boolean {
         val salt = prefs.getString("pin_salt", null)?.let { Base64.decode(it, Base64.NO_WRAP) } ?: return false
         val expected = prefs.getString("pin_hash", null) ?: return false
-        val actual = Base64.encodeToString(pinHash(pin, salt), Base64.NO_WRAP)
-        return MessageDigest.isEqual(actual.toByteArray(), expected.toByteArray())
+        val isPbkdf2 = prefs.getString("pin_kdf", null) == "pbkdf2"
+        if (isPbkdf2) {
+            val iterations = prefs.getInt("pin_iter", PBKDF2_ITERATIONS).coerceAtLeast(10_000)
+            val actual = Base64.encodeToString(pinHashPbkdf2(pin, salt, iterations), Base64.NO_WRAP)
+            return MessageDigest.isEqual(actual.toByteArray(), expected.toByteArray())
+        }
+        // Миграция со старого одиночного SHA-256 на PBKDF2 при первом успешном вводе.
+        val legacyActual = Base64.encodeToString(pinHashLegacySha256(pin, salt), Base64.NO_WRAP)
+        val ok = MessageDigest.isEqual(legacyActual.toByteArray(), expected.toByteArray())
+        if (ok) setPin(pin)
+        return ok
     }
 
-    private fun pinHash(pin: String, salt: ByteArray): ByteArray {
+    private fun pinHashPbkdf2(pin: String, salt: ByteArray, iterations: Int): ByteArray {
+        val spec = javax.crypto.spec.PBEKeySpec(pin.toCharArray(), salt, iterations, 256)
+        return try {
+            val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            factory.generateSecret(spec).encoded
+        } catch (e: Exception) {
+            Log.w("nokcam", "PBKDF2WithHmacSHA256 недоступен, используем PBKDF2WithHmacSHA1: ${e.message}")
+            val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1")
+            factory.generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun pinHashLegacySha256(pin: String, salt: ByteArray): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(salt)
         digest.update(pin.toByteArray(Charsets.UTF_8))
@@ -96,5 +121,6 @@ class SecretStore(context: Context) {
 
     companion object {
         private const val KEY_ALIAS = "nokcam_master_key"
+        private const val PBKDF2_ITERATIONS = 120_000
     }
 }
