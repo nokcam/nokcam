@@ -235,7 +235,7 @@
       title.textContent = core.guard === "armed" ? (lang === "ru" ? "Охрана активна" : "Guard is active") : (lang === "ru" ? "Наблюдение" : "Monitoring");
       sub.textContent = core.guard === "armed"
         ? (lang === "ru" ? "Детектор и запись работают · с " : "Detector and recording on · since ") + (core.armed_since_ms ? fmtTime(core.armed_since_ms) : "")
-        : (lang === "ru" ? "Камера смотрит, тревоги не отправляются" : "Camera is watching, alerts are off");
+        : (lang === "ru" ? "Камера смотрит, тревоги отключены" : "Camera is watching, alerts are off");
     }
     var localMeta = document.querySelector(".cam-tile-meta .standby-conn");
     if (localMeta && devicesCount(core) > 0) {
@@ -331,7 +331,7 @@
       controlBar = '<div class="home-control">' +
         '<div class="hc-status"><span class="hc-icon">' + ic(armed ? "shield" : "eye") + '</span>' +
         '<div class="hc-text"><b>' + (armed ? (lang === "ru" ? "Охрана активна" : "Armed") : (lang === "ru" ? "Наблюдение" : "Monitoring")) + '</b>' +
-        '<span>' + (armed ? (lang === "ru" ? "С " : "Since ") + since : (lang === "ru" ? "Без отправки тревог" : "Alerts off")) + '</span></div></div>' +
+        '<span>' + (armed ? (lang === "ru" ? "С " : "Since ") + since : (lang === "ru" ? "Тревоги отключены" : "Alerts off")) + '</span></div></div>' +
         '<div class="hc-actions">' +
           '<button class="hc-siren" title="' + t("siren") + '" onclick="NokcamUI.openSirenSheet()">' + ic("alert") + '</button>' +
           (guard === "armed"
