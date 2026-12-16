@@ -180,7 +180,7 @@
         else if (c.code === "TG-02" || c.code === "TG-03") fix = '<button class="btn sm secondary" onclick="NokcamUI.closeSheet();NokcamUI.go(\'telegram\')">' + (lang === "ru" ? "Ключ" : "Token") + '</button>';
         else fix = '<button class="btn sm secondary" onclick="NokcamUI.startPreFlight()">' + (lang === "ru" ? "Снова" : "Retry") + '</button>';
       }
-      return '<div class="row preflight-row"><div style="display:flex;gap:10px;align-items:flex-start">' + icon +
+      return '<div class="row preflight-row"><div class="flex-gap-10" style="align-items:flex-start">' + icon +
         '<span class="label" style="font-size:15px">' + esc(c.title) + '<span class="sub">' + esc(c.detail) + '</span>' +
         (c.code ? '<span class="sub" style="font-family:monospace">' + esc(c.code) + "</span>" : "") + "</span></div>" + fix + "</div>";
     }).join("");
