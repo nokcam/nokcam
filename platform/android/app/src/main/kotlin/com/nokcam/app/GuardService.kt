@@ -113,12 +113,24 @@ class GuardService : Service() {
             }
             try {
                 startForeground(NOTIFICATION_ID, notification, type)
-            } catch (e: SecurityException) {
-                android.util.Log.w("nokcam", "Старт FGS с типом $type отклонён, откатываемся на connectedDevice", e)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-                } else {
-                    throw e
+            } catch (e: RuntimeException) {
+                // Android 14+/15+ бросает ForegroundServiceStartNotAllowedException (IllegalStateException)
+                // либо SecurityException, если тип camera/microphone запрещён из фона после перезагрузки.
+                if (e !is SecurityException && e !is IllegalStateException) throw e
+                android.util.Log.w("nokcam", "Старт FGS с типом $type отклонён ($e), откатываемся на connectedDevice")
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                    } else {
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                } catch (fallbackErr: RuntimeException) {
+                    if (fallbackErr !is SecurityException && fallbackErr !is IllegalStateException) throw fallbackErr
+                    android.util.Log.w("nokcam", "Фоновый старт FGS полностью ограничен системой — ждём полноэкранный вызов", fallbackErr)
+                    stopSelf()
+                    BootRecoveryNotifier.notifyRecovery(this)
+                    return START_NOT_STICKY
                 }
             }
         } else {
