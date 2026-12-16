@@ -208,9 +208,12 @@
   NK.homeStructureKey = function (core) {
     var alerts = core.active_alerts || [];
     var devices = (core.devices || []).filter(function (d) { return d.role !== "Console"; });
+    var devSig = devices.map(function (d) {
+      return d.id + ":" + (d.name || "") + ":" + (d.zone || "") + ":" + (d.online ? 1 : 0);
+    }).join(",");
     return [
       state.lang, core.guard || "off", alerts.length, !!(core.last_event && !(alerts[0] && core.last_event.id === alerts[0].id)),
-      devices.length, state.expandedCam || "", !!state.torchOn, !!core.has_flash, state.dest || "",
+      devices.length, devSig, (core.disarmed_zones || []).join(","), state.expandedCam || "", !!state.torchOn, !!core.has_flash, state.dest || "",
       state.role || "", state.controlUnlockedUntil > Date.now() ? "u" : "l"
     ].join("|");
   };
