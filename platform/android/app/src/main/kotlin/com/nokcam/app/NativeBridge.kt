@@ -145,6 +145,9 @@ object NativeBridge {
     external fun pollTelegram(token: String, ownerChatId: Long, offset: Long): String
 
     @JvmStatic
+    external fun configureTelegramMenu(token: String): String
+
+    @JvmStatic
     external fun processGrayFrame(data: ByteArray, width: Int, height: Int, localHour: Int): Int
 
     @JvmStatic

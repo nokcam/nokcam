@@ -304,3 +304,50 @@ fn http_transport_maps_403_to_fatal() {
         .unwrap_err();
     assert!(matches!(err, TelegramError::Fatal { status: 403, .. }));
 }
+
+#[test]
+fn configure_menu_registers_commands_and_description() {
+    use std::sync::mpsc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming().take(2).flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            let _ = reader.read_line(&mut request_line);
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            let _ = reader.read_exact(&mut body);
+            let _ = tx.send((request_line, String::from_utf8_lossy(&body).to_string()));
+            let payload = r#"{"ok":true,"result":true}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            let mut stream = stream;
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+
+    let transport = HttpTransport::with_api_root(format!("http://{addr}"), "test-token");
+    transport.configure_menu().unwrap();
+
+    let (line1, body1) = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+    let (line2, body2) = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+    assert!(line1.starts_with("POST /bottest-token/setMyCommands"));
+    let parsed: serde_json::Value = serde_json::from_str(&body1).unwrap();
+    assert!(parsed["commands"].as_array().unwrap().len() >= 7);
+    assert!(line2.starts_with("POST /bottest-token/setMyShortDescription"));
+    assert!(body2.contains("nokcam"));
+}

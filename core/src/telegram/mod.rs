@@ -338,6 +338,31 @@ impl HttpTransport {
             .to_string())
     }
 
+    /// Регистрирует меню команд и краткое описание бота в Telegram (идемпотентно).
+    pub fn configure_menu(&self) -> Result<(), TelegramError> {
+        self.call(
+            "setMyCommands",
+            &json!({
+                "commands": [
+                    {"command": "status", "description": "Статус охраны и питания"},
+                    {"command": "snapshot", "description": "Свежий снимок с камеры"},
+                    {"command": "arm", "description": "Включить охрану"},
+                    {"command": "disarm", "description": "Снять с охраны"},
+                    {"command": "siren", "description": "Включить сирену"},
+                    {"command": "invite", "description": "Пригласить семью (просмотр)"},
+                    {"command": "help", "description": "Список команд пульта"}
+                ]
+            }),
+        )?;
+        self.call(
+            "setMyShortDescription",
+            &json!({
+                "short_description": "Личный охранный пульт nokcam: тревоги, снимки и управление камерами."
+            }),
+        )?;
+        Ok(())
+    }
+
     /// Получить пачку обновлений `getUpdates` (короткий опрос из фоновой службы).
     pub fn get_updates(&self, offset: i64) -> Result<Vec<Update>, TelegramError> {
         let value = self.call("getUpdates", &json!({"offset": offset, "timeout": 0}))?;
