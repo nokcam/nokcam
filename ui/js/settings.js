@@ -95,6 +95,25 @@
     } catch (e) { return ""; }
   }
 
+  function namedPinsHtml(lang) {
+    if (!bridge || !bridge.listNamedPins) return "";
+    try {
+      var ru = lang === "ru";
+      var pins = JSON.parse(bridge.listNamedPins() || "[]");
+      var rows = pins.map(function (p) {
+        var rights = [
+          p.can_arm ? (ru ? "постановка" : "arm") : "",
+          p.can_disarm ? (ru ? "снятие" : "disarm") : "",
+          p.can_dismiss ? (ru ? "ложная тревога" : "dismiss") : ""
+        ].filter(Boolean).join(" · ");
+        return '<div class="row"><span class="label">' + esc(p.label) + '<span class="sub">' + esc(rights || (ru ? "только просмотр" : "view only")) + '</span></span>' +
+          '<button class="btn sm ghost" onclick="NokcamUI.deleteNamedPin(\'' + esc(p.id) + '\')">' + (ru ? "Отозвать" : "Revoke") + '</button></div>';
+      }).join("");
+      return '<div style="margin-top:12px"><b>' + (ru ? "Именованные коды" : "Named PIN codes") + '</b>' + rows +
+        '<button class="btn sm secondary" style="margin-top:6px" onclick="NokcamUI.openNamedPinSheet()">' + ic("plus", true) + (ru ? "Добавить код" : "Add code") + '</button></div>';
+    } catch (e) { return ""; }
+  }
+
   window.onCloudOAuthResult = function (res) {
     if (res && res.ok) {
       NK.closeSheet();
@@ -190,6 +209,7 @@
           '<div class="row"><span class="label">' + (lang === "ru" ? "Отметка жизни раз в сутки" : "Daily heartbeat") + '</span>' + toggleHtml(st.heartbeat_enabled !== false, "NokcamUI.toggleSetting(\'heartbeat_enabled\')") + "</div>") +
         accItem("sec", lang === "ru" ? "Безопасность и PIN" : "Security & PIN",
           '<button class="btn secondary" onclick="NokcamUI.changePin()">' + (lang === "ru" ? "Задать / изменить PIN" : "Set / change PIN") + "</button>" +
+          namedPinsHtml(lang) +
           '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Полный сброс системы" : "Factory reset") + '<span class="sub">' + (lang === "ru" ? "Удаляет ключ бота, настройки и связи с камерами" : "Wipes bot token, settings and pairings") + '</span></span><button class="btn sm danger" onclick="NokcamUI.factoryReset()">' + (lang === "ru" ? "Сбросить" : "Reset") + '</button></div>') +
         accItem("cams", lang === "ru" ? "Камеры системы" : "System cameras", '<p class="muted">' + (lang === "ru" ? "Подключено дополнительных камер: " : "Extra cameras connected: ") + ((core.devices || []).length) + '</p><button class="btn secondary" onclick="NokcamUI.openPairSheet()">' + (lang === "ru" ? "Добавить камеру по QR или коду" : "Add camera via QR or code") + '</button>' +
           ((core.devices || []).filter(function (d) { return d.role !== "Console"; }).length > 0 && state.role !== "Camera"
@@ -1127,6 +1147,62 @@
       if (!/^\d{4}$/.test(val)) { NK.toast(state.lang === "ru" ? "Введите ровно 4 цифры" : "Enter exactly 4 digits"); return; }
       if (bridge && bridge.setPin) bridge.setPin(val);
       state.pinSet = true; NK.persist(); NK.closeSheet(); NK.toast("PIN " + (state.lang === "ru" ? "сохранён" : "saved"));
+    },
+    openNamedPinSheet: function () {
+      var ru = state.lang === "ru";
+      state.namedPinDraft = { arm: true, disarm: false, dismiss: true };
+      function chip(key, label) {
+        return '<button class="chip' + (state.namedPinDraft[key] ? " active" : "") + '" onclick="NokcamUI.toggleNamedRight(\'' + key + '\')">' + label + '</button>';
+      }
+      NK.openSheet(
+        '<h2>' + (ru ? "Именованный код доступа" : "Named access code") + '</h2>' +
+        '<label class="field-label">' + (ru ? "Метка (например, Маша или Смена 1)" : "Label (e.g. Alex or Shift 1)") + '</label>' +
+        '<input type="text" id="namedPinLabel" maxlength="40" placeholder="' + (ru ? "Без ФИО" : "No full names") + '">' +
+        '<label class="field-label">PIN (4 ' + (ru ? "цифры" : "digits") + ')</label>' +
+        '<input type="password" id="namedPinValue" inputmode="numeric" maxlength="4">' +
+        '<label class="field-label">' + (ru ? "Права кода" : "Permissions") + '</label>' +
+        '<div class="chips" style="flex-wrap:wrap">' +
+          chip("arm", ru ? "Ставить на охрану" : "Arm") +
+          chip("disarm", ru ? "Снимать охрану" : "Disarm") +
+          chip("dismiss", ru ? "Закрывать ложные" : "Dismiss alerts") +
+        '</div>' +
+        '<button class="btn" style="margin-top:12px" onclick="NokcamUI.saveNamedPin()">' + t("save") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>'
+      );
+    },
+    toggleNamedRight: function (key) {
+      if (!state.namedPinDraft) return;
+      state.namedPinDraft[key] = !state.namedPinDraft[key];
+      var ru = state.lang === "ru";
+      var label = document.getElementById("namedPinLabel");
+      var pin = document.getElementById("namedPinValue");
+      var savedLabel = label ? label.value : "";
+      var savedPin = pin ? pin.value : "";
+      NokcamUI.openNamedPinSheet();
+      if (document.getElementById("namedPinLabel")) document.getElementById("namedPinLabel").value = savedLabel;
+      if (document.getElementById("namedPinValue")) document.getElementById("namedPinValue").value = savedPin;
+    },
+    saveNamedPin: function () {
+      var ru = state.lang === "ru";
+      var label = (document.getElementById("namedPinLabel") || {}).value || "";
+      var pin = ((document.getElementById("namedPinValue") || {}).value || "").trim();
+      if (!label.trim()) { NK.toast(ru ? "Введите метку кода" : "Enter a label"); return; }
+      if (!/^\d{4}$/.test(pin)) { NK.toast(ru ? "Введите ровно 4 цифры" : "Enter exactly 4 digits"); return; }
+      var d = state.namedPinDraft || { arm: true, disarm: false, dismiss: true };
+      var res = JSON.parse(bridge.saveNamedPin("", label.trim(), pin, d.arm, d.disarm, d.dismiss));
+      if (!res.ok) { NK.toast(res.error || "Error"); return; }
+      state.namedPinDraft = null;
+      NK.closeSheet(); NK.render(); NK.toast(ru ? "Код сохранён" : "Code saved");
+    },
+    deleteNamedPin: function (id) {
+      var ru = state.lang === "ru";
+      NK.openConfirm({
+        title: ru ? "Отозвать код?" : "Revoke code?",
+        body: ru ? "Этот PIN-код сразу перестанет работать." : "This PIN code will stop working immediately.",
+        confirmLabel: ru ? "Отозвать" : "Revoke",
+        danger: true,
+        onOk: function () { bridge.deleteNamedPin(id); NK.closeSheet(); NK.render(); }
+      });
     },
     openZones: function () {
       var bits = (state.core && state.core.settings && state.core.settings.masked_cells) || [0, 0, 0];

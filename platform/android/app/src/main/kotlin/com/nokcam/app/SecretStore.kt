@@ -119,6 +119,110 @@ class SecretStore(context: Context) {
         return digest.digest()
     }
 
+    data class NamedPin(
+        val id: String,
+        val label: String,
+        val canArm: Boolean,
+        val canDisarm: Boolean,
+        val canDismiss: Boolean,
+    )
+
+    private data class StoredNamedPin(
+        val info: NamedPin,
+        val saltB64: String,
+        val hashB64: String,
+        val iterations: Int,
+    )
+
+    fun listNamedPins(): List<NamedPin> = readNamedPins().map { it.info }
+
+    private fun readNamedPins(): List<StoredNamedPin> {
+        val raw = getSecret("named_pins") ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                StoredNamedPin(
+                    info = NamedPin(
+                        id = o.optString("id"),
+                        label = o.optString("label"),
+                        canArm = o.optBoolean("can_arm", true),
+                        canDisarm = o.optBoolean("can_disarm", false),
+                        canDismiss = o.optBoolean("can_dismiss", true),
+                    ),
+                    saltB64 = o.optString("salt"),
+                    hashB64 = o.optString("hash"),
+                    iterations = o.optInt("iter", PBKDF2_ITERATIONS),
+                )
+            }
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось прочитать список именованных PIN: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun writeNamedPins(items: List<StoredNamedPin>) {
+        val arr = org.json.JSONArray()
+        for (p in items) {
+            arr.put(
+                org.json.JSONObject()
+                    .put("id", p.info.id)
+                    .put("label", p.info.label)
+                    .put("can_arm", p.info.canArm)
+                    .put("can_disarm", p.info.canDisarm)
+                    .put("can_dismiss", p.info.canDismiss)
+                    .put("salt", p.saltB64)
+                    .put("hash", p.hashB64)
+                    .put("iter", p.iterations),
+            )
+        }
+        putSecret("named_pins", arr.toString())
+    }
+
+    @Synchronized
+    fun saveNamedPin(
+        id: String?,
+        label: String,
+        pin: String,
+        canArm: Boolean,
+        canDisarm: Boolean,
+        canDismiss: Boolean,
+    ): NamedPin {
+        require(pin.length == 4 && pin.all { it.isDigit() }) { "PIN должен состоять из 4 цифр" }
+        val cleanLabel = label.trim().take(40).ifEmpty { "Код" }
+        val items = readNamedPins().toMutableList()
+        val pinId = id?.takeIf { it.isNotBlank() } ?: "p${System.currentTimeMillis()}"
+        items.removeAll { it.info.id == pinId || (id == null && it.info.label == cleanLabel) }
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val info = NamedPin(pinId, cleanLabel, canArm, canDisarm, canDismiss)
+        items.add(
+            StoredNamedPin(
+                info = info,
+                saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP),
+                hashB64 = Base64.encodeToString(pinHashPbkdf2(pin, salt, PBKDF2_ITERATIONS), Base64.NO_WRAP),
+                iterations = PBKDF2_ITERATIONS,
+            ),
+        )
+        writeNamedPins(items)
+        return info
+    }
+
+    @Synchronized
+    fun deleteNamedPin(id: String) {
+        writeNamedPins(readNamedPins().filterNot { it.info.id == id })
+    }
+
+    /** Находит именованный PIN по вводу; владельческий PIN в этот список не входит. */
+    fun matchNamedPin(pin: String): NamedPin? {
+        if (pin.length != 4 || !pin.all { it.isDigit() }) return null
+        for (stored in readNamedPins()) {
+            val salt = Base64.decode(stored.saltB64, Base64.NO_WRAP)
+            val actual = Base64.encodeToString(pinHashPbkdf2(pin, salt, stored.iterations), Base64.NO_WRAP)
+            if (MessageDigest.isEqual(actual.toByteArray(), stored.hashB64.toByteArray())) return stored.info
+        }
+        return null
+    }
+
     companion object {
         private const val KEY_ALIAS = "nokcam_master_key"
         private const val PBKDF2_ITERATIONS = 120_000
