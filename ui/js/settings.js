@@ -67,7 +67,7 @@
         '<p class="muted" style="margin:4px 0 8px">' + esc(adv.family === "generic"
           ? (ru ? "Стандартные настройки Android: отключите оптимизацию батареи для nokcam." : "Standard Android settings: exclude nokcam from battery optimization.")
           : adv.notes) + '</p>' +
-        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<div class="flex-gap-8 flex-wrap-btns" style="flex-wrap:wrap">' +
           '<button class="btn sm secondary" onclick="NokcamUI.requestBattery()">' + (ru ? "Без ограничений батареи" : "Unrestricted battery") + '</button>' +
           (adv.autostartRequired ? '<button class="btn sm secondary" onclick="NokcamUI.openOem(\'autostart\')">' + (ru ? "Открыть автозапуск" : "Open autostart") + '</button>' : "") +
         '</div>' + accItem("em", ru ? "Резерв без интернета: SMS и звонок" : "Offline fallback: SMS & call", emBody) + '</div>';
@@ -124,20 +124,20 @@
       '<input type="range" min="0" max="100" value="' + sens + '" onchange="NokcamUI.setSensitivity(this.value)">' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Только крупное движение" : "Large motion only") + '<span class="sub">' + (lang === "ru" ? "Игнорировать мелкие блики и тени" : "Ignore small glints and shadows") + '</span></span>' +
         toggleHtml(!!st.large_only, "NokcamUI.toggleLargeOnly()") + "</div>" +
-      '<div class="row"><span class="label">' + (lang === "ru" ? "Время на выход" : "Exit delay") + '<span class="sub">' + (lang === "ru" ? "Сколько секунд есть, чтобы уйти до старта тревог" : "Time to leave before alerts start") + '</span></span><div class="chips" style="margin:0">' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Время на выход" : "Exit delay") + '<span class="sub">' + (lang === "ru" ? "Сколько секунд есть, чтобы уйти до старта тревог" : "Time to leave before alerts start") + '</span></span><div class="chips exit-delay-chips" style="margin:0">' +
         [30, 60, 120].map(function (s) { var cur = st.exit_delay_secs || 60; return '<button class="chip ' + (cur === s ? "active" : "") + '" onclick="NokcamUI.setExitDelay(' + s + ')">' + (s < 60 ? s + " " + (lang === "ru" ? "с" : "s") : (s / 60) + " " + (lang === "ru" ? "мин" : "min")) + "</button>"; }).join("") + "</div></div>" +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Зоны «не следить»" : "Ignored zones") + '<span class="sub">' + (lang === "ru" ? "Закрыто клеток: " : "Masked cells: ") + masked + " / 144</span></span>" +
         '<button class="btn sm secondary" onclick="NokcamUI.openZones()">' + (lang === "ru" ? "Настроить" : "Edit") + "</button></div></div>" +
 
       '<div class="card"><h2>' + (lang === "ru" ? "Ночной режим" : "Night mode") + '</h2>' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "По расписанию" : "Scheduled") + '</span>' + toggleHtml(st.night_enabled !== false, "NokcamUI.toggleSetting(\'night_enabled\')") + "</div>" +
-      '<div class="row"><span class="label">' + (lang === "ru" ? "Время ночи" : "Night hours") + '</span><div style="display:flex;gap:6px;align-items:center">' +
+      '<div class="row"><span class="label">' + (lang === "ru" ? "Время ночи" : "Night hours") + '</span><div class="flex-gap-6" style="align-items:center">' +
         '<input type="time" style="width:96px;margin:0" value="' + hm(night.start_min) + '" onchange="NokcamUI.setNightTime(\'start\',this.value)">' +
         '<span>—</span><input type="time" style="width:96px;margin:0" value="' + hm(night.end_min) + '" onchange="NokcamUI.setNightTime(\'end\',this.value)"></div></div>' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Ночной слух" : "Night hearing") + '<span class="sub">' + (lang === "ru" ? "Реагировать на резкий звук, не сохраняя аудио" : "React to sharp sounds without saving audio") + '</span></span>' +
         toggleHtml(!!st.night_hearing, "NokcamUI.toggleSetting(\'night_hearing\')") + "</div>" +
       (core.has_flash ? '<div class="row"><span class="label">' + (lang === "ru" ? "Подсвечивать в темноте" : "Flash in the dark") + '<span class="sub">' + (lang === "ru" ? "Вспышка при тревоге или шорохе ночью" : "Torch on alert or night sound") + '</span></span>' + toggleHtml(!!st.flash_in_dark, "NokcamUI.toggleSetting(\'flash_in_dark\')") + "</div>" +
-        '<div class="row"><span class="label">' + (lang === "ru" ? "Свечение фонарика" : "Torch duration") + '</span><div style="display:flex;gap:6px;align-items:center"><input type="number" min="2" max="30" style="width:72px;margin:0" value="' + Math.round(((st.night_config && st.night_config.torch_duration_ms) || 7000) / 1000) + '" onchange="NokcamUI.setNightParam(\'torch_duration_ms\',this.value)"><span class="muted">' + (lang === "ru" ? "с" : "s") + '</span></div></div>' : "") + "</div>" +
+        '<div class="row"><span class="label">' + (lang === "ru" ? "Свечение фонарика" : "Torch duration") + '</span><div class="flex-gap-6" style="align-items:center"><input type="number" min="2" max="30" style="width:72px;margin:0" value="' + Math.round(((st.night_config && st.night_config.torch_duration_ms) || 7000) / 1000) + '" onchange="NokcamUI.setNightParam(\'torch_duration_ms\',this.value)"><span class="muted">' + (lang === "ru" ? "с" : "s") + '</span></div></div>' : "") + "</div>" +
 
       '<div class="card"><h2>' + (lang === "ru" ? "Звук и сирена" : "Sound & siren") + '</h2>' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Звук в записях" : "Record audio") + '<span class="sub">' + (lang === "ru" ? "В ряде стран требует предупреждения людей" : "May require notifying people by law") + '</span></span>' +
@@ -183,7 +183,7 @@
               return '<button class="chip ' + ((state.palette || "forest") === pl[0] ? "active" : "") + '" onclick="NokcamUI.setPalette(\'' + pl[0] + '\')">' + pl[1] + '</button>';
             }).join("") + "</div></div>" +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Режим «Незаметно»" : "Stealth mode") + '</span>' + toggleHtml(!!st.stealth_mode, "NokcamUI.toggleStealth()") + "</div>" +
-          '<div class="row"><span class="label">' + (lang === "ru" ? "Перенос настроек" : "Transfer settings") + '</span><div style="display:flex;gap:6px"><button class="btn sm secondary" onclick="NokcamUI.exportSettings()">' + (lang === "ru" ? "Выгрузить" : "Export") + '</button><button class="btn sm secondary" onclick="NokcamUI.importSettings()">' + (lang === "ru" ? "Загрузить" : "Import") + "</button></div></div>" +
+          '<div class="row"><span class="label">' + (lang === "ru" ? "Перенос настроек" : "Transfer settings") + '</span><div class="flex-gap-6"><button class="btn sm secondary" onclick="NokcamUI.exportSettings()">' + (lang === "ru" ? "Выгрузить" : "Export") + '</button><button class="btn sm secondary" onclick="NokcamUI.importSettings()">' + (lang === "ru" ? "Загрузить" : "Import") + "</button></div></div>" +
           '<p class="muted">nokcam 0.1.0 · AGPL-3.0 · github.com/nokcam/nokcam</p>') +
       "</div>";
   };

@@ -156,6 +156,14 @@ p { margin: 0 0 10px; color: var(--on-surface-variant); }
 .hero.alert { background: var(--warning-container); color: var(--on-warning-container); }
 .hero.critical { background: var(--error-container); color: var(--on-error-container); }
 .hero-top { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; }
+.hero-top > * + * { margin-left: 14px; }
+.flex-gap-6 { display: flex; gap: 6px; }
+.flex-gap-6 > * + * { margin-left: 6px; }
+.flex-gap-8 { display: flex; gap: 8px; }
+.flex-gap-8 > * + * { margin-left: 8px; }
+.flex-gap-10 { display: flex; gap: 10px; }
+.flex-gap-10 > * + * { margin-left: 10px; }
+.flex-wrap-btns .btn { margin: 0 8px 6px 0; }
 .hero:last-child { margin-bottom: 0; }
 .hero-icon {
   width: 48px; height: 48px; border-radius: var(--shape-md); display: flex; align-items: center; justify-content: center;
@@ -393,6 +401,7 @@ body.standby-active main { padding: 0; max-width: none; }
 .hab-icon svg.ic { width: 22px; height: 22px; }
 .hab-head .hc-text span { color: inherit; opacity: 0.8; }
 .hab-actions { display: flex; gap: 8px; }
+.hab-actions > * + * { margin-left: 8px; }
 .hab-actions .btn { flex: 1; }
 .hab-actions .btn.secondary { background: rgba(255,255,255,0.35); border-color: transparent; color: inherit; }
 .hab-confirm {
@@ -438,6 +447,7 @@ body.standby-active main { padding: 0; max-width: none; }
   display: flex; gap: 8px; margin-top: 10px; padding: 10px 12px;
   background: var(--surface-low); border: 1px solid var(--outline-variant); border-radius: 14px;
 }
+.home-sys-strip > * + * { margin-left: 8px; }
 [data-theme="dark"] .home-sys-strip { border-color: rgba(255,255,255,0.05); }
 .hs-item { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .hs-k { font-size: 11px; color: var(--on-surface-variant); }
@@ -542,6 +552,8 @@ h1, h2, .hero-title, .hc-text b { letter-spacing: -0.015em; }
 .event-row-inner > * + * { margin-left: 12px; }
 .event-filters { display: grid; grid-template-columns: 0.65fr 1.55fr 1.3fr 0.9fr; gap: 5px; margin: 4px 0 8px; }
 .event-filters .chip { padding: 7px 4px; font-size: 12px; text-align: center; white-space: nowrap; }
+.exit-delay-chips { display: grid; grid-template-columns: repeat(3, auto); gap: 5px; }
+.exit-delay-chips .chip { padding: 7px 11px; font-size: 12px; white-space: nowrap; }
 .event-row:active { background: var(--state-press); }
 .zone-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 2px 6px; font-size: var(--fs-label); font-weight: 600; color: var(--on-surface-variant); }
 .zone-guard-chip { padding: 3px 10px; font-size: 11px; min-height: 26px; }
