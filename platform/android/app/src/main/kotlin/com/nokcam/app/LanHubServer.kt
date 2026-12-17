@@ -688,6 +688,18 @@ object LanHubServer {
                                     respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("video", false))
                                 }
                             }
+                            "/remote/settings" -> {
+                                val req = JSONObject(body)
+                                val fenced = fencedResponse(ctx, req)
+                                if (fenced != null) {
+                                    respond(s.getOutputStream(), 409, fenced)
+                                    return@handle
+                                }
+                                val patch = req.optJSONObject("patch") ?: JSONObject()
+                                val res = NativeBridge.updateSettingsJson(patch.toString())
+                                Log.i("nokcam", "Настройки камеры обновлены через Telegram-хаб: ${patch.keys().asSequence().toList()}")
+                                respond(s.getOutputStream(), 200, JSONObject(res))
+                            }
                             "/remote/switch_camera" -> {
                                 if (WebRtcSession.isOutgoingActive() || H264StreamSession.active) {
                                     respond(s.getOutputStream(), 200, JSONObject().put("ok", false).put("error", "Идёт прямой эфир — переключение недоступно"))

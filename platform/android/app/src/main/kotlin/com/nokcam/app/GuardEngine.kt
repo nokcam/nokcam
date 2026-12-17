@@ -1464,6 +1464,12 @@ object GuardEngine {
                             if (remoteCmd != null) {
                                 handleTelegramRemoteCommand(ctx, token, remoteCmd)
                             }
+                            if (action.optBoolean("local_switch_camera")) {
+                                val cameras = listCameras()
+                                val currentId = selectedCameraId()
+                                val next = cameras.firstOrNull { it.id != currentId } ?: cameras.firstOrNull()
+                                if (next != null) switchCamera(next.id)
+                            }
                         }
                     }
                 }
@@ -1509,6 +1515,40 @@ object GuardEngine {
                 LanCameraClient.callCamera(ctx, targetDev, "/remote/snapshot", req, LanHubServer.sharedSecret)
             }
             "live" -> LanCameraClient.callCamera(ctx, targetDev, "/remote/live_clip", org.json.JSONObject(), LanHubServer.sharedSecret)
+            "settings" -> {
+                val key = cmd.optString("key", "")
+                val value = cmd.opt("value")
+                val curSettings = try {
+                    org.json.JSONObject(NativeBridge.homeStateJson()).optJSONObject("settings") ?: org.json.JSONObject()
+                } catch (_: Exception) { org.json.JSONObject() }
+                val patch = org.json.JSONObject()
+                var desc = key
+                when (key) {
+                    "sensitivity" -> {
+                        val delta = (value as? Number)?.toInt() ?: 0
+                        val nextSens = (curSettings.optInt("sensitivity", 50) + delta).coerceIn(0, 100)
+                        patch.put("sensitivity", nextSens)
+                        desc = "чувствительность $nextSens %"
+                    }
+                    "large_only", "night_enabled", "record_audio", "siren_auto" -> {
+                        val nextBool = !curSettings.optBoolean(key, false)
+                        patch.put(key, nextBool)
+                        desc = "$key = ${if (nextBool) "вкл" else "выкл"}"
+                    }
+                    "switch_camera" -> {
+                        val res = LanCameraClient.callCamera(ctx, targetDev, "/remote/switch_camera", org.json.JSONObject(), LanHubServer.sharedSecret)
+                        if (res.optBoolean("ok") && chatId != 0L) {
+                            NativeBridge.sendTelegramMessage(token, chatId, "✅ $label: камера переключена", false)
+                        }
+                        return
+                    }
+                }
+                val res = LanCameraClient.callCamera(ctx, targetDev, "/remote/settings", org.json.JSONObject().put("patch", patch), LanHubServer.sharedSecret)
+                if (res.optBoolean("ok") && chatId != 0L) {
+                    NativeBridge.sendTelegramMessage(token, chatId, "✅ $label: $desc", false)
+                }
+                res
+            }
             "siren" -> LanCameraClient.callCamera(
                 ctx, targetDev, "/remote/siren",
                 org.json.JSONObject().put("start", cmd.optBoolean("start", true)),
