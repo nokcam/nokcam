@@ -507,6 +507,11 @@ pub enum BotAction {
     SetDeviceGuard {
         chat_id: i64,
         device_id: String,
+        message_id: Option<i64>,
+    },
+    ToggleLocalGuard {
+        chat_id: i64,
+        message_id: Option<i64>,
     },
     ControlSiren {
         chat_id: i64,
@@ -882,15 +887,24 @@ impl<T: Transport> BotEngine<T> {
                     actions.push(BotAction::SetDeviceGuard {
                         chat_id: person_chat_id,
                         device_id: device_id.to_string(),
+                        message_id,
                     });
-                    if let Some(mid) = message_id {
-                        actions.push(BotAction::RefreshGuardPanel {
-                            chat_id: person_chat_id,
-                            message_id: mid,
-                            role,
-                        });
-                    }
+                    actions.push(BotAction::AnswerCallback {
+                        callback_id: cb.id.clone(),
+                        text: "Переключаю охрану на камере…".to_string(),
+                    });
                 }
+                return;
+            }
+            if rest == "hub:toggle" {
+                actions.push(BotAction::ToggleLocalGuard {
+                    chat_id: person_chat_id,
+                    message_id,
+                });
+                actions.push(BotAction::AnswerCallback {
+                    callback_id: cb.id.clone(),
+                    text: "Переключаю охрану на головном устройстве…".to_string(),
+                });
                 return;
             }
             match rest {
