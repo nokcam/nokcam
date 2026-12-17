@@ -486,8 +486,9 @@ class CameraController(
             MediaStamper.stampJpeg(file, currentPlaceName(), frame.timestampMs)
             val thumb = makeLightThumb(file)
             onMotionSnapshot(alertId, file, thumb)
-            // Полноразмерный снимок 1280×960 делаем чуть позже и обновляем локальный файл без дубля в Telegram.
-            mainHandler.postDelayed({ captureHiResSnapshot(alertId) }, 1_500L)
+            // Полноразмерный takePicture во время записи заставляет HAL Xiaomi перестраивать сессию
+            // и роняет видеосегменты в пустые файлы — делаем его после завершения ролика события.
+            mainHandler.postDelayed({ captureHiResSnapshot(alertId) }, eventClipSecs * 1_000L + 2_000L)
         } catch (e: Exception) {
             Log.w("nokcam", "Ошибка сохранения кадра из буфера: ${e.message}")
             captureSnapshot(alertId)
