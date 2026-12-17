@@ -30,8 +30,10 @@ import java.util.concurrent.Executors
 
 /**
  * Запись MP4 через аппаратный кодировщик CameraX (ТЗ, п. 5.6):
- * - кольцевой буфер последних ~6 с в 2-секундных сегментах на диске, пока активна охрана;
- * - при тревоге буфер склеивается с основным роликом (10/15/30 с) без перекодирования;
+ * - в покое кольцевой буфер пишется 15-секундными сегментами (реже перезапусков MediaCodec на MIUI),
+ *   хранится последний закрытый сегмент;
+ * - при тревоге буфер обрезается до ~8 с от ближайшего keyframe и склеивается с основным роликом
+ *   (10/15/30 с) без перекодирования;
  * - аварийная запись режется сегментами по 60 с.
  */
 class VideoRecorder(
@@ -163,12 +165,14 @@ class VideoRecorder(
                                 if (System.currentTimeMillis() >= continuousEventDeadlineMs) {
                                     finishContinuousEvent()
                                 }
-                                if (ringWanted) maybeStartRing()
+                                // Пауза 150 мс: на MIUI MediaCodec ещё освобождается после Finalize,
+                                // мгновенный повторный start даёт пустой сегмент без keyframe.
+                                if (ringWanted) mainHandler.postDelayed({ maybeStartRing() }, 150L)
                             } else if (segmentStartPending && activeAlertId != null) {
                                 // Буфер полностью остановлен и Recorder свободен — начинаем ролик тревоги.
                                 startSegment(capture)
                             } else if (ringWanted) {
-                                maybeStartRing()
+                                mainHandler.postDelayed({ maybeStartRing() }, 150L)
                             }
                         }
                         else -> Unit
@@ -195,7 +199,7 @@ class VideoRecorder(
         ioExecutor.execute {
             if (segments.isEmpty()) return@execute
             val merged = File(outputDir, "event_${dateFormat.format(Date())}_merged.mp4")
-            if (Mp4Merger.concat(segments, merged)) {
+            if (Mp4Merger.concat(segments, merged, PRE_ROLL_TRIM_US)) {
                 segments.forEach { it.delete() }
                 Log.i("nokcam", "Непрерывный ролик события склеен без разрыва: ${merged.name} (${merged.length() / 1024} КБ)")
                 listener(alertId, merged, true)
@@ -221,8 +225,8 @@ class VideoRecorder(
     ) {
         val capture = videoCapture ?: return
         if (!emergency && ringWanted) {
-            // Непрерывный режим: не останавливаем Recorder, а сохраняем 2 сегмента до события
-            // и продолжаем писать 2-секундные сегменты до конца ролика — без разрыва потока.
+            // Непрерывный режим: не останавливаем Recorder, а сохраняем последний закрытый сегмент
+            // буфера (при склейке обрежется до ~8 с) + текущий сегмент с началом события.
             if (continuousEventActive) {
                 onSegmentReady = listener
                 activeAlertId = alertId
@@ -235,14 +239,14 @@ class VideoRecorder(
             outputDir.mkdirs()
             val pre = ringDir.listFiles { f -> f.extension == "mp4" }
                 ?.sortedBy { it.lastModified() }
-                ?.takeLast(2)
+                ?.takeLast(1)
                 .orEmpty()
             continuousSegments.clear()
             for (f in pre) {
                 val dst = File(outputDir, "pre_${f.name}")
                 if (f.renameTo(dst)) continuousSegments.add(dst)
             }
-            recordingStartedAtMs = System.currentTimeMillis() - pre.size * RING_SEGMENT_MS
+            recordingStartedAtMs = System.currentTimeMillis() - pre.size * PRE_ROLL_TRIM_MS
             Log.i("nokcam", "Непрерывная запись события $alertId: буфер ${pre.size} сегм., длительность $eventDurationSecs с")
             return
         }
@@ -388,7 +392,7 @@ class VideoRecorder(
                 return@execute
             }
             val merged = File(outputDir, "event_${dateFormat.format(Date(eventFile.lastModified()))}_merged.mp4")
-            if (Mp4Merger.concat(pre + eventFile, merged)) {
+            if (Mp4Merger.concat(pre + eventFile, merged, PRE_ROLL_TRIM_US)) {
                 eventFile.delete()
                 pre.forEach { it.delete() }
                 Log.i("nokcam", "Ролик с буфером до события склеен: ${merged.name} (${merged.length() / 1024} КБ)")
@@ -433,9 +437,11 @@ class VideoRecorder(
 
     companion object {
         const val SEGMENT_DURATION_SECS = 60L
-        // 4-секундный сегмент: на MIUI за 2 с под нагрузкой события кодировщик иногда не выдаёт keyframe,
-        // и Media3Muxer оставляет файл пустым. За 4 с ключевой кадр гарантированно попадает в сегмент.
-        const val RING_SEGMENT_MS = 4_000L
-        const val RING_KEEP_SEGMENTS = 3
+        // 15-секундный сегмент в покое: в 4 раза меньше перезапусков MediaCodec на MIUI (источник
+        // пустых сегментов), а при тревоге Mp4Merger берёт только хвост ~8 с от последнего keyframe.
+        const val RING_SEGMENT_MS = 15_000L
+        const val RING_KEEP_SEGMENTS = 2
+        const val PRE_ROLL_TRIM_MS = 8_000L
+        const val PRE_ROLL_TRIM_US = PRE_ROLL_TRIM_MS * 1_000L
     }
 }
