@@ -607,8 +607,9 @@ object GuardEngine {
         }
     }
 
-    /** Узел принял роль нового головного по команде владельца: поднимаем сервер и P2P-координатор. */
-    fun onBecameHub(ctx: Context) {
+    /** Узел принял роль головного: поднимаем сервер и P2P-координатор. При авто-failover сохраняем клиентский туннель для возврата прежнего хаба. */
+    @JvmOverloads
+    fun onBecameHub(ctx: Context, keepClientTunnel: Boolean = false) {
         val state = org.json.JSONObject(NativeBridge.homeStateJson())
         val localId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             .getString("device_id", "").orEmpty()
@@ -622,9 +623,12 @@ object GuardEngine {
             }
         }
         ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-            .edit().putString("local_role", "Hub").remove("hub_ip").remove("hub_p2p")
+            .edit().putString("local_role", "Hub").remove("hub_ip")
+            .apply {
+                if (!keepClientTunnel) remove("hub_p2p")
+            }
             .putString("peer_directory", peers.toString()).apply()
-        P2pTransport.stop()
+        if (!keepClientTunnel) P2pTransport.stop()
         LanHubServer.start(ctx)
         P2pTransport.ensureHub(ctx)
         webView?.post {
@@ -1177,7 +1181,7 @@ object GuardEngine {
                         }
                         if (localId.isNotEmpty() && NativeBridge.checkHubFailover(localId, reachable.toString(), now)) {
                             Log.w("nokcam", "Хаб молчит >45 с — этот узел принимает роль головного устройства")
-                            onBecameHub(ctx)
+                            onBecameHub(ctx, keepClientTunnel = true)
                         }
                     }
                 }
