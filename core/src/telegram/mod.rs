@@ -443,6 +443,40 @@ fn parse_api_response(
     Ok(parsed.get("result").cloned().unwrap_or(Value::Null))
 }
 
+/// Действие, для которого в Telegram выбирается целевое устройство (Б15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetAction {
+    Snapshot,
+    Live,
+    Siren,
+    Voice,
+}
+
+impl TargetAction {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Snapshot => "📸 Снимок",
+            Self::Live => "🎥 Вживую",
+            Self::Siren => "🚨 Сирена",
+            Self::Voice => "🎤 Голосовое",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "snapshot" => Some(Self::Snapshot),
+            "live" => Some(Self::Live),
+            "siren" => Some(Self::Siren),
+            "voice" => Some(Self::Voice),
+            _ => None,
+        }
+    }
+
+    pub fn requires_full(self) -> bool {
+        matches!(self, Self::Siren | Self::Voice)
+    }
+}
+
 /// Действия, которые движок просит выполнить (в тестах проверяются напрямую).
 #[derive(Debug, Clone, PartialEq)]
 pub enum BotAction {
@@ -525,6 +559,25 @@ pub enum BotAction {
         chat_id: i64,
         file_id: String,
     },
+    RequestTarget {
+        chat_id: i64,
+        action: TargetAction,
+        role: Role,
+    },
+    TargetCommand {
+        chat_id: i64,
+        action: TargetAction,
+        /// `"hub"` — головное устройство, иначе идентификатор камеры в реестре.
+        target: String,
+        /// Для сирены: `true` — включить на 30 с, `false` — выключить.
+        start: bool,
+        file_id: Option<String>,
+    },
+    CloseTargetPanel {
+        chat_id: i64,
+        message_id: i64,
+        text: String,
+    },
 }
 
 /// Настройки движка Telegram.
@@ -555,6 +608,8 @@ pub struct BotEngine<T: Transport> {
     people: Vec<Person>,
     invites: Vec<Invite>,
     alerts: Vec<AlertEvent>,
+    /// Ожидающие выбора камеры голосовые сообщения: chat_id → (file_id, получено в ms).
+    pending_voices: std::collections::HashMap<i64, (String, i64)>,
 }
 
 impl<T: Transport> BotEngine<T> {
@@ -572,6 +627,7 @@ impl<T: Transport> BotEngine<T> {
             }],
             invites: Vec::new(),
             alerts: Vec::new(),
+            pending_voices: std::collections::HashMap::new(),
         }
     }
 
@@ -596,6 +652,7 @@ impl<T: Transport> BotEngine<T> {
             people: snap.people,
             invites: snap.invites,
             alerts: snap.alerts,
+            pending_voices: std::collections::HashMap::new(),
         }
     }
 
@@ -786,9 +843,12 @@ impl<T: Transport> BotEngine<T> {
         let role = person.role;
         if let Some(v) = voice {
             if role == Role::Full {
-                actions.push(BotAction::PlayVoice {
+                self.pending_voices
+                    .insert(chat_id, (v.file_id.clone(), now_ms));
+                actions.push(BotAction::RequestTarget {
                     chat_id,
-                    file_id: v.file_id.clone(),
+                    action: TargetAction::Voice,
+                    role,
                 });
             }
             return;
@@ -796,12 +856,21 @@ impl<T: Transport> BotEngine<T> {
         let lower = text.to_lowercase();
         let cmd = lower.split_whitespace().next().unwrap_or("");
         match lower.as_str() {
-            "📸 снимок" => actions.push(BotAction::TakeSnapshot { chat_id, role }),
+            "📸 снимок" if role != Role::NotifyOnly => {
+                actions.push(BotAction::RequestTarget {
+                    chat_id,
+                    action: TargetAction::Snapshot,
+                    role,
+                })
+            }
             "📊 статус" => actions.push(BotAction::SendStatus { chat_id, role }),
-            "🎥 вживую" => actions.push(BotAction::OpenLive {
-                chat_id,
-                alert_id: "latest".to_string(),
-            }),
+            "🎥 вживую" if role != Role::NotifyOnly => {
+                actions.push(BotAction::RequestTarget {
+                    chat_id,
+                    action: TargetAction::Live,
+                    role,
+                })
+            }
             "⚙️ настройки" => {
                 let people = self.people.len();
                 actions.push(BotAction::SendMessage {
@@ -817,9 +886,10 @@ impl<T: Transport> BotEngine<T> {
             "🛡 охрана" if role == Role::Full => {
                 actions.push(BotAction::SendGuardPanel { chat_id, role })
             }
-            "🚨 сирена" if role == Role::Full => actions.push(BotAction::ControlSiren {
+            "🚨 сирена" if role == Role::Full => actions.push(BotAction::RequestTarget {
                 chat_id,
-                start: true,
+                action: TargetAction::Siren,
+                role,
             }),
             "👥 пригласить" if role == Role::Full => {
                 let code = format!("{:x}{:x}", now_ms as u64, user_id.unsigned_abs() % 65536);
@@ -835,7 +905,11 @@ impl<T: Transport> BotEngine<T> {
                         role,
                     });
                 }
-                "/snapshot" => actions.push(BotAction::TakeSnapshot { chat_id, role }),
+                "/snapshot" if role != Role::NotifyOnly => actions.push(BotAction::RequestTarget {
+                    chat_id,
+                    action: TargetAction::Snapshot,
+                    role,
+                }),
                 "/status" => actions.push(BotAction::SendStatus { chat_id, role }),
                 "/arm" if role == Role::Full => {
                     actions.push(BotAction::SetGuard { chat_id, arm: true })
@@ -847,13 +921,17 @@ impl<T: Transport> BotEngine<T> {
                     chat_id,
                     arm: false,
                 }),
-                "/siren" if role == Role::Full => actions.push(BotAction::ControlSiren {
+                "/siren" if role == Role::Full => actions.push(BotAction::RequestTarget {
                     chat_id,
-                    start: true,
+                    action: TargetAction::Siren,
+                    role,
                 }),
-                "/stopsiren" if role == Role::Full => actions.push(BotAction::ControlSiren {
+                "/stopsiren" if role == Role::Full => actions.push(BotAction::TargetCommand {
                     chat_id,
+                    action: TargetAction::Siren,
+                    target: "hub".to_string(),
                     start: false,
+                    file_id: None,
                 }),
                 "/invite" if role == Role::Full => {
                     let code = format!("{:x}{:x}", now_ms as u64, user_id.unsigned_abs() % 65536);
@@ -875,6 +953,103 @@ impl<T: Transport> BotEngine<T> {
         let person_chat_id = person.chat_id;
         let role = person.role;
         let name = person.display_name.clone();
+
+        // Выбор целевой камеры для команд пульта: "t:<action>:<hub|device_id>", "t:stop_siren:<target>", "t:cancel".
+        if let Some(rest) = cb.data.strip_prefix("t:") {
+            let message_id = cb.message.as_ref().map(|m| m.message_id);
+            if rest == "cancel" {
+                if let Some(mid) = message_id {
+                    actions.push(BotAction::CloseTargetPanel {
+                        chat_id: person_chat_id,
+                        message_id: mid,
+                        text: "Отменено.".to_string(),
+                    });
+                }
+                actions.push(BotAction::AnswerCallback {
+                    callback_id: cb.id.clone(),
+                    text: "Отменено".to_string(),
+                });
+                return;
+            }
+            let Some((action_raw, target)) = rest.split_once(':') else {
+                return;
+            };
+            if target.is_empty() {
+                return;
+            }
+            if action_raw == "stop_siren" {
+                if role != Role::Full {
+                    return;
+                }
+                actions.push(BotAction::TargetCommand {
+                    chat_id: person_chat_id,
+                    action: TargetAction::Siren,
+                    target: target.to_string(),
+                    start: false,
+                    file_id: None,
+                });
+                if let Some(mid) = message_id {
+                    actions.push(BotAction::CloseTargetPanel {
+                        chat_id: person_chat_id,
+                        message_id: mid,
+                        text: "🔇 Сирена выключена.".to_string(),
+                    });
+                }
+                actions.push(BotAction::AnswerCallback {
+                    callback_id: cb.id.clone(),
+                    text: "Выключаю сирену…".to_string(),
+                });
+                return;
+            }
+            let Some(action) = TargetAction::parse(action_raw) else {
+                return;
+            };
+            if role == Role::NotifyOnly || (action.requires_full() && role != Role::Full) {
+                return;
+            }
+            let file_id = if action == TargetAction::Voice {
+                match self.pending_voices.get(&person_chat_id) {
+                    Some((fid, received_at)) if now_ms - *received_at < 5 * 60_000 => {
+                        let fid = fid.clone();
+                        self.pending_voices.remove(&person_chat_id);
+                        Some(fid)
+                    }
+                    _ => {
+                        actions.push(BotAction::AnswerCallback {
+                            callback_id: cb.id.clone(),
+                            text: "Голосовое устарело — отправьте его ещё раз.".to_string(),
+                        });
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            let target_label = if target == "hub" {
+                self.config.place.clone()
+            } else {
+                target.to_string()
+            };
+            actions.push(BotAction::TargetCommand {
+                chat_id: person_chat_id,
+                action,
+                target: target.to_string(),
+                start: true,
+                file_id,
+            });
+            if let Some(mid) = message_id {
+                actions.push(BotAction::CloseTargetPanel {
+                    chat_id: person_chat_id,
+                    message_id: mid,
+                    text: format!("{} · {}", action.title(), target_label),
+                });
+            }
+            actions.push(BotAction::AnswerCallback {
+                callback_id: cb.id.clone(),
+                text: "Выполняю…".to_string(),
+            });
+            return;
+        }
 
         // Инлайн-тумблеры охраны по устройствам: "g:all:on", "g:all:off", "g:dev:<device_id>".
         if let Some(rest) = cb.data.strip_prefix("g:") {

@@ -1835,8 +1835,9 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_ingestPeerEvent(
     if !thumb.is_empty() {
         rt.peer_thumbs.insert(device_id.clone(), thumb);
     }
-    if kind == "cover" {
-        // Дежурная обложка плитки: обновляем время контакта и снимок, но не создаём событие в журнале.
+    if kind == "cover" || kind == "snapshot" {
+        // Дежурная обложка плитки или снимок по запросу из Telegram: обновляем контакт и кадр,
+        // но не создаём событие в журнале и не поднимаем ложную тревогу.
         return 1;
     }
     // Зонированная охрана (ТЗ 5.11): камера из снятой с охраны зоны обновляет статус, но не поднимает тревогу.
@@ -2308,6 +2309,60 @@ fn build_guard_panel(rt: &CoreRuntime, role: crate::telegram::Role) -> (String, 
     (text, serde_json::json!({"inline_keyboard": rows}))
 }
 
+/// Строит панель выбора целевой камеры для команд снимка, эфира, сирены и голосового мегафона (Б15).
+fn build_target_picker(
+    rt: &CoreRuntime,
+    action: crate::telegram::TargetAction,
+    role: crate::telegram::Role,
+) -> (String, serde_json::Value) {
+    let text = format!(
+        "{} · {}\nВыберите устройство — команда выполнится только на нём.",
+        action.title(),
+        rt.settings.place_name
+    );
+    if role == crate::telegram::Role::NotifyOnly {
+        return (text, serde_json::json!({"inline_keyboard": []}));
+    }
+    let action_key = match action {
+        crate::telegram::TargetAction::Snapshot => "snapshot",
+        crate::telegram::TargetAction::Live => "live",
+        crate::telegram::TargetAction::Siren => "siren",
+        crate::telegram::TargetAction::Voice => "voice",
+    };
+    let hub_label = if rt.devices.local_model.is_empty() {
+        format!("{} (головное)", rt.settings.place_name)
+    } else {
+        format!(
+            "{} · {} (головное)",
+            rt.devices.local_model, rt.settings.place_name
+        )
+    };
+    let mut rows = vec![serde_json::json!([{
+        "text": hub_label,
+        "callback_data": format!("t:{action_key}:hub"),
+    }])];
+    for d in &rt.devices.devices {
+        if d.role == crate::devices::DeviceRole::Console {
+            continue;
+        }
+        let icon = if d.online { "🟢" } else { "⚫" };
+        let label = if d.zone.is_empty() || d.zone == "Основная" {
+            format!("{icon} {}", d.name)
+        } else {
+            format!("{icon} {} · {}", d.name, d.zone)
+        };
+        rows.push(serde_json::json!([{
+            "text": label,
+            "callback_data": format!("t:{action_key}:{}", d.id),
+        }]));
+    }
+    rows.push(serde_json::json!([{
+        "text": "❌ Отмена",
+        "callback_data": "t:cancel",
+    }]));
+    (text, serde_json::json!({"inline_keyboard": rows}))
+}
+
 /// Опрос `getUpdates` в фоне: первый `/start` становится владельцем, кнопки тревог применяются к ядру.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
@@ -2651,6 +2706,135 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                     crate::telegram::BotAction::PlayVoice { chat_id, file_id } => {
                         actions_json
                             .push(format!(r#"{{"voice":"{file_id}","chat_id":{chat_id}}}"#));
+                    }
+                    crate::telegram::BotAction::RequestTarget {
+                        chat_id,
+                        action,
+                        role,
+                    } => {
+                        if let Ok(rt) = cell.lock() {
+                            let (text, markup) = build_target_picker(&rt, action, role);
+                            let _ = bot.transport().call(
+                                "sendMessage",
+                                &serde_json::json!({
+                                    "chat_id": chat_id,
+                                    "text": text,
+                                    "reply_markup": markup,
+                                }),
+                            );
+                        }
+                    }
+                    crate::telegram::BotAction::CloseTargetPanel {
+                        chat_id,
+                        message_id,
+                        text,
+                    } => {
+                        let _ = bot.transport().call(
+                            "editMessageText",
+                            &serde_json::json!({
+                                "chat_id": chat_id,
+                                "message_id": message_id,
+                                "text": text,
+                                "reply_markup": {"inline_keyboard": []},
+                            }),
+                        );
+                    }
+                    crate::telegram::BotAction::TargetCommand {
+                        chat_id,
+                        action,
+                        target,
+                        start,
+                        file_id,
+                    } => {
+                        if target == "hub" {
+                            match action {
+                                crate::telegram::TargetAction::Snapshot => {
+                                    actions_json.push(format!(r#"{{"snapshot":{chat_id}}}"#));
+                                }
+                                crate::telegram::TargetAction::Live => {
+                                    actions_json
+                                        .push(format!(r#"{{"snapshot":{chat_id},"live":true}}"#));
+                                }
+                                crate::telegram::TargetAction::Siren => {
+                                    let cmd = if start { "start" } else { "stop" };
+                                    actions_json.push(format!(
+                                        r#"{{"siren":"{cmd}","chat_id":{chat_id}}}"#
+                                    ));
+                                    if start {
+                                        let hub_name = cell
+                                            .lock()
+                                            .ok()
+                                            .map(|rt| rt.settings.place_name.clone())
+                                            .unwrap_or_default();
+                                        let _ = bot.transport().call(
+                                            "sendMessage",
+                                            &serde_json::json!({
+                                                "chat_id": chat_id,
+                                                "text": format!("🚨 Включаю сирену на 30 с · {hub_name}"),
+                                                "reply_markup": {"inline_keyboard": [[{"text": "🔇 Выключить сирену", "callback_data": "t:stop_siren:hub"}]]},
+                                            }),
+                                        );
+                                    }
+                                }
+                                crate::telegram::TargetAction::Voice => {
+                                    if let Some(fid) = file_id {
+                                        actions_json.push(format!(
+                                            r#"{{"voice":"{fid}","chat_id":{chat_id}}}"#
+                                        ));
+                                    }
+                                }
+                            }
+                        } else {
+                            let (label, online) = cell
+                                .lock()
+                                .ok()
+                                .and_then(|rt| {
+                                    rt.devices.devices.iter().find(|d| d.id == target).map(|d| {
+                                        let lbl = if d.zone.is_empty() || d.zone == "Основная"
+                                        {
+                                            d.name.clone()
+                                        } else {
+                                            format!("{} · {}", d.name, d.zone)
+                                        };
+                                        (lbl, d.online)
+                                    })
+                                })
+                                .unwrap_or_else(|| (target.clone(), false));
+                            if !online {
+                                let _ = bot.transport().call(
+                                    "sendMessage",
+                                    &serde_json::json!({
+                                        "chat_id": chat_id,
+                                        "text": format!("⚫ Камера {label} не в сети — команда не доставлена."),
+                                    }),
+                                );
+                            } else {
+                                let action_key = match action {
+                                    crate::telegram::TargetAction::Snapshot => "snapshot",
+                                    crate::telegram::TargetAction::Live => "live",
+                                    crate::telegram::TargetAction::Siren => "siren",
+                                    crate::telegram::TargetAction::Voice => "voice",
+                                };
+                                let fid_json = file_id
+                                    .as_deref()
+                                    .and_then(|s| serde_json::to_string(s).ok())
+                                    .unwrap_or_else(|| "null".into());
+                                actions_json.push(format!(
+                                    r#"{{"remote_cmd":{{"device_id":{},"action":"{action_key}","start":{start},"file_id":{fid_json},"chat_id":{chat_id}}}}}"#,
+                                    serde_json::to_string(&target).unwrap_or_else(|_| "\"\"".into()),
+                                ));
+                                if action == crate::telegram::TargetAction::Siren && start {
+                                    let _ = bot.transport().call(
+                                        "sendMessage",
+                                        &serde_json::json!({
+                                            "chat_id": chat_id,
+                                            "text": format!("🚨 Включаю сирену на 30 с · {label}"),
+                                            "reply_markup": {"inline_keyboard": [[{"text": "🔇 Выключить сирену", "callback_data": format!("t:stop_siren:{target}")}]]},
+                                        }),
+                                    );
+                                }
+                            }
+                        }
                     }
                     crate::telegram::BotAction::SendClip { chat_id, alert_id } => {
                         let videos = cell
