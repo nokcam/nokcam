@@ -74,11 +74,14 @@ object LiveTunnel {
             channel.outputStream = output
             channel.connect(8_000)
 
-            val urlRegex = Regex("https://[a-zA-Z0-9.-]+\\.(?:pinggy\\.(?:link|io)|lhr\\.life)")
+            val urlRegex = Regex("https://[a-zA-Z0-9.-]+\\.(?:pinggy\\.(?:link|io|net)|pinggy-free\\.link|lhr\\.life)")
             val deadline = System.currentTimeMillis() + 12_000
             var found: String? = null
             while (System.currentTimeMillis() < deadline && s.isConnected) {
-                val match = urlRegex.find(output.toString(Charsets.UTF_8.name()))
+                val rawBanner = output.toString(Charsets.UTF_8.name())
+                val match = urlRegex.findAll(rawBanner).firstOrNull { m ->
+                    !m.value.contains("dashboard.pinggy") && !m.value.endsWith(".pinggy.io")
+                }
                 if (match != null) {
                     found = match.value
                     break
@@ -86,6 +89,7 @@ object LiveTunnel {
                 Thread.sleep(200)
             }
             if (found == null) {
+                Log.i(TAG, "Баннер туннеля ${ep.host}: ${output.toString(Charsets.UTF_8.name()).replace("\r", " ").replace("\n", " | ").take(1500)}")
                 s.disconnect()
                 Log.w(TAG, "Туннель ${ep.host} не выдал адрес за 12 с")
                 return null
