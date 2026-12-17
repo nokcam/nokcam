@@ -889,7 +889,13 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_notePeerGuard(
         return 0;
     };
     if rt.devices.update_peer_guard(&id, armed != 0, now_ms) {
+        let manually_disarmed = rt
+            .devices
+            .devices
+            .iter()
+            .any(|d| d.id == id && d.manual_disarmed);
         let unauthorized = armed == 0
+            && !manually_disarmed
             && rt.devices.guard_intent_armed
             && matches!(rt.guard, GuardMode::Armed { .. });
         if unauthorized {

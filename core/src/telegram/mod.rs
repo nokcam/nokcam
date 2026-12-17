@@ -345,6 +345,7 @@ impl HttpTransport {
             &json!({
                 "commands": [
                     {"command": "status", "description": "Статус охраны и питания"},
+                    {"command": "guard", "description": "Панель охраны по камерам"},
                     {"command": "snapshot", "description": "Свежий снимок с камеры"},
                     {"command": "arm", "description": "Включить охрану"},
                     {"command": "disarm", "description": "Снять с охраны"},

@@ -1317,12 +1317,13 @@ object GuardEngine {
                 }
                 NativeBridge.setConnectionState(lastTgError == null, readUnsentAlerts(ctx).size)
                 if (response.optBoolean("ok")) {
-                    if (!prefs.getBoolean("bot_menu_configured", false)) {
+                    // Версия меню: 2 — добавлена команда /guard (панель охраны по камерам).
+                    if (prefs.getInt("bot_menu_version", 0) < 2) {
                         try {
                             val menuRes = org.json.JSONObject(NativeBridge.configureTelegramMenu(token))
                             if (menuRes.optBoolean("ok")) {
-                                prefs.edit().putBoolean("bot_menu_configured", true).apply()
-                                Log.i("nokcam", "Меню команд Telegram-бота настроено")
+                                prefs.edit().putInt("bot_menu_version", 2).apply()
+                                Log.i("nokcam", "Меню команд Telegram-бота обновлено (v2)")
                             } else {
                                 Log.w("nokcam", "Не удалось настроить меню бота: ${menuRes.optString("error")}")
                             }
@@ -1369,6 +1370,9 @@ object GuardEngine {
                                         .firstOrNull { it.optString("id") == devId }
                                 }
                                 if (targetDev != null) {
+                                    // Помечаем точечное решение владельца заранее, чтобы /ping камеры
+                                    // не был принят за несанкционированное снятие охраны.
+                                    NativeBridge.setPeerManualGuard(devId, devArmed)
                                     val r = LanCameraClient.callCamera(
                                         ctx, targetDev, "/remote/guard",
                                         org.json.JSONObject().put("armed", devArmed), LanHubServer.sharedSecret,

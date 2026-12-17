@@ -766,8 +766,8 @@ class MainActivity : FragmentActivity() {
                         org.json.JSONObject().put("armed", armed), LanHubServer.sharedSecret,
                     )
                     if (r.optBoolean("ok")) {
-                        NativeBridge.notePeerGuard(deviceId, armed, System.currentTimeMillis())
                         NativeBridge.setPeerManualGuard(deviceId, armed)
+                        NativeBridge.notePeerGuard(deviceId, armed, System.currentTimeMillis())
                     }
                     runOnUiThread {
                         webView.evaluateJavascript(
