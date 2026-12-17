@@ -153,7 +153,7 @@ class GuardService : Service() {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            MainActivity.createLaunchIntent(this),
             PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag(),
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
