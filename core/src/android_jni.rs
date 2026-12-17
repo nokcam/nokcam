@@ -1968,6 +1968,37 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramPhoto(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramVideo(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+    chat_id: jlong,
+    caption: JString,
+    path: JString,
+) -> jboolean {
+    let (Ok(token), Ok(caption), Ok(path)) = (
+        env.get_string(&token),
+        env.get_string(&caption),
+        env.get_string(&path),
+    ) else {
+        return 0;
+    };
+    let (token, caption, path): (String, String, String) =
+        (token.into(), caption.into(), path.into());
+    let Ok(bytes) = std::fs::read(path) else {
+        return 0;
+    };
+    if make_telegram_transport(token)
+        .send_video(chat_id, &caption, &bytes)
+        .is_ok()
+    {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_downloadTelegramVoice(
     mut env: JNIEnv,
     _class: JClass,

@@ -58,6 +58,7 @@ class CameraController(
     @Volatile var eventClipSecs: Long = 15L
     @Volatile var torchDurationMs = 7_000L
     @Volatile var selectedCameraId: String? = null
+    var onVideoReady: ((String, File) -> Unit)? = null
     private var lastPreviewAt = 0L
     private var lastColorBufferAtMs = 0L
     private var lastAnalyzedFrameNs = 0L
@@ -284,6 +285,8 @@ class CameraController(
 
     fun isRecording(): Boolean = videoRecorder.isRecording()
 
+    fun isEmergencyRecording(): Boolean = videoRecorder.isEmergencyMode()
+
     fun recordingStartedAtMs(): Long = videoRecorder.recordingStartedAtMs
 
     fun stop() {
@@ -371,7 +374,10 @@ class CameraController(
     private fun startAlertRecording(alertId: String) {
         videoRecorder.eventDurationSecs = eventClipSecs
         videoRecorder.startEventRecording(alertId, withAudio = recordAudioEnabled, emergency = false) { id, file, ok ->
-            if (ok) NativeBridge.markVideo(id, file.absolutePath)
+            if (ok) {
+                NativeBridge.markVideo(id, file.absolutePath)
+                onVideoReady?.invoke(id, file)
+            }
         }
     }
 
@@ -469,10 +475,15 @@ class CameraController(
             } else {
                 val sortedLuma = colorFrameBuffer.map { it.luma }.sorted()
                 val medianLuma = sortedLuma[sortedLuma.size / 2]
-                // Быстрая рука или силуэт может уже покинуть кадр к моменту срабатывания —
-                // выбираем кадр с пиковым отклонением от фона буфера, а не слепо последний.
-                val peak = colorFrameBuffer.maxByOrNull { kotlin.math.abs(it.luma - medianLuma) }
-                if (peak != null && kotlin.math.abs(peak.luma - medianLuma) >= 3f) peak else colorFrameBuffer.lastOrNull()
+                val last = colorFrameBuffer.lastOrNull()
+                // Детектор срабатывает за 0.1–0.2 с: при шаге 150 мс последний кадр уже содержит объект.
+                // Если последний кадр совпадает с фоном (быстрое движение ушло), берём кадр с пиковым изменением.
+                if (last != null && kotlin.math.abs(last.luma - medianLuma) >= 2f) {
+                    last
+                } else {
+                    val peak = colorFrameBuffer.maxByOrNull { kotlin.math.abs(it.luma - medianLuma) }
+                    if (peak != null && kotlin.math.abs(peak.luma - medianLuma) >= 6f) peak else last
+                }
             }
         }
         if (frame == null || now - frame.timestampMs > 2_500L) {
@@ -641,8 +652,8 @@ class CameraController(
     }
 
     companion object {
-        private const val COLOR_BUFFER_INTERVAL_MS = 300L
-        private const val COLOR_BUFFER_MAX = 8
+        private const val COLOR_BUFFER_INTERVAL_MS = 150L
+        private const val COLOR_BUFFER_MAX = 16
         private const val IDLE_ANALYSIS_INTERVAL_NS = 100_000_000L
     }
 }

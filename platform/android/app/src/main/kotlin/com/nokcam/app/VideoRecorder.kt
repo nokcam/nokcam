@@ -61,6 +61,8 @@ class VideoRecorder(
 
     fun isRecording(): Boolean = recording != null && !recordingIsRing
 
+    fun isEmergencyMode(): Boolean = emergencyMode
+
     /** Идёт сохранение события: в этот момент нельзя дёргать сессию камеры перепривязкой Preview. */
     fun hasActiveEvent(): Boolean = continuousEventActive || activeAlertId != null
 
@@ -404,7 +406,10 @@ class VideoRecorder(
 
     fun stopEventRecording(keepEmergency: Boolean = false) {
         if (continuousEventActive) finishContinuousEvent()
-        if (!keepEmergency) emergencyMode = false
+        if (!keepEmergency) {
+            emergencyMode = false
+            activeAlertId = null
+        }
         mainHandler.post {
             mainHandler.removeCallbacks(rotateSegment)
             recording?.stop()
