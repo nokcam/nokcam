@@ -498,7 +498,8 @@
 
   window.onUnlockResult = function (res) {
     if (res.result === "unlocked") {
-      state.pinSet = false;
+      // Фактическое наличие PIN при следующем refreshCore подтвердит нативный pin_set.
+      if (state.core) state.pinSet = state.core.pin_set !== false;
       state.controlUnlockedUntil = Date.now() + 120000;
       NK.closeSheet();
       NK.render();

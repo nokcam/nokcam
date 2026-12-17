@@ -454,7 +454,15 @@ class MainActivity : FragmentActivity() {
                     "{\"initialized\":true,\"guard\":\"off\",\"connection_online\":false,\"devices\":[],\"recent_events\":[],\"active_alerts\":[],\"console_error\":\"hub_unreachable\"}"
                 }
             }
-            return NativeBridge.homeStateJson()
+            val raw = NativeBridge.homeStateJson()
+            return try {
+                org.json.JSONObject(raw)
+                    .put("pin_set", getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("pin_set", false))
+                    .toString()
+            } catch (e: org.json.JSONException) {
+                Log.w("nokcam", "Не удалось добавить pin_set в состояние: ${e.message}")
+                raw
+            }
         }
 
         @JavascriptInterface
