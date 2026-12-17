@@ -406,6 +406,49 @@ fn snapshot_lens_picker_routes_front_camera() {
     )));
 }
 
+#[test]
+fn settings_panel_opens_and_routes_changes_by_role() {
+    let (mut bot, _) = engine_with_family();
+    let actions = bot.handle_updates(&[start_message(1, "private", "⚙️ Настройки")], 10_000);
+    assert!(matches!(
+        &actions[0],
+        BotAction::RequestTarget {
+            action: super::TargetAction::Settings,
+            ..
+        }
+    ));
+
+    // Роль «просмотр» не открывает настройки.
+    let denied = bot.handle_updates(
+        &[callback("cb-n-denied", 2, "n:toggle:night_enabled:cam-42")],
+        10_500,
+    );
+    assert!(denied.is_empty());
+
+    let actions = bot.handle_updates(&[callback("cb-n-open", 1, "t:settings:cam-42")], 11_000);
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        BotAction::OpenSettings { target, .. } if target == "cam-42"
+    )));
+
+    let actions = bot.handle_updates(&[callback("cb-n-sens", 1, "n:sens:+10:cam-42")], 11_500);
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        BotAction::ChangeSetting { target, key, value, .. }
+            if target == "cam-42" && key == "sensitivity" && value.as_i64() == Some(10)
+    )));
+
+    let actions = bot.handle_updates(
+        &[callback("cb-n-tog", 1, "n:toggle:record_audio:hub")],
+        12_000,
+    );
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        BotAction::ChangeSetting { target, key, .. }
+            if target == "hub" && key == "record_audio"
+    )));
+}
+
 /// Минимальный локальный HTTP-сервер Bot API на 127.0.0.1 для проверки реального HTTP-обмена.
 fn spawn_local_bot_api(status_code: u16) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

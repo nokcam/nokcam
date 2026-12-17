@@ -450,6 +450,7 @@ pub enum TargetAction {
     Live,
     Siren,
     Voice,
+    Settings,
 }
 
 impl TargetAction {
@@ -459,6 +460,7 @@ impl TargetAction {
             Self::Live => "🎥 Вживую",
             Self::Siren => "🚨 Сирена",
             Self::Voice => "🎤 Голосовое",
+            Self::Settings => "⚙️ Настройки",
         }
     }
 
@@ -468,12 +470,13 @@ impl TargetAction {
             "live" => Some(Self::Live),
             "siren" => Some(Self::Siren),
             "voice" => Some(Self::Voice),
+            "settings" => Some(Self::Settings),
             _ => None,
         }
     }
 
     pub fn requires_full(self) -> bool {
-        matches!(self, Self::Siren | Self::Voice)
+        matches!(self, Self::Siren | Self::Voice | Self::Settings)
     }
 }
 
@@ -578,6 +581,20 @@ pub enum BotAction {
     RequestLensPicker {
         chat_id: i64,
         device_id: String,
+        message_id: Option<i64>,
+    },
+    OpenSettings {
+        chat_id: i64,
+        target: String,
+        message_id: Option<i64>,
+    },
+    ChangeSetting {
+        chat_id: i64,
+        target: String,
+        /// Имя параметра (`sensitivity`, `large_only`, `night_enabled`, `record_audio`, `siren_auto`, `tech_silent`, `switch_camera`).
+        key: String,
+        /// Новое значение или шаг изменения (например, `10` / `-10` для чувствительности).
+        value: Value,
         message_id: Option<i64>,
     },
     CloseTargetPanel {
@@ -878,17 +895,12 @@ impl<T: Transport> BotEngine<T> {
                     role,
                 })
             }
-            "⚙️ настройки" => {
-                let people = self.people.len();
-                actions.push(BotAction::SendMessage {
+            "⚙️ настройки" if role == Role::Full => {
+                actions.push(BotAction::RequestTarget {
                     chat_id,
-                    text: format!(
-                        "⚙️ Место: {}. Подключено людей: {people}. Смена места, чувствительности и зон — в приложении nokcam.",
-                        self.config.place
-                    ),
-                    alert_id: None,
+                    action: TargetAction::Settings,
                     role,
-                });
+                })
             }
             "🛡 охрана" if role == Role::Full => {
                 actions.push(BotAction::SendGuardPanel { chat_id, role })
@@ -961,6 +973,93 @@ impl<T: Transport> BotEngine<T> {
         let person_chat_id = person.chat_id;
         let role = person.role;
         let name = person.display_name.clone();
+
+        // Панель настроек выбранного устройства: "n:sens:<delta>:<target>", "n:toggle:<key>:<target>", "n:switch:<target>".
+        if let Some(rest) = cb.data.strip_prefix("n:") {
+            if role != Role::Full {
+                return;
+            }
+            let message_id = cb.message.as_ref().map(|m| m.message_id);
+            if rest == "close" {
+                if let Some(mid) = message_id {
+                    actions.push(BotAction::CloseTargetPanel {
+                        chat_id: person_chat_id,
+                        message_id: mid,
+                        text: "Настройки закрыты.".to_string(),
+                    });
+                }
+                actions.push(BotAction::AnswerCallback {
+                    callback_id: cb.id.clone(),
+                    text: "Готово".to_string(),
+                });
+                return;
+            }
+            let Some((op, tail)) = rest.split_once(':') else {
+                return;
+            };
+            match op {
+                "sens" => {
+                    let Some((delta_raw, target)) = tail.split_once(':') else {
+                        return;
+                    };
+                    let Ok(delta) = delta_raw.parse::<i64>() else {
+                        return;
+                    };
+                    actions.push(BotAction::ChangeSetting {
+                        chat_id: person_chat_id,
+                        target: target.to_string(),
+                        key: "sensitivity".to_string(),
+                        value: json!(delta),
+                        message_id,
+                    });
+                    actions.push(BotAction::AnswerCallback {
+                        callback_id: cb.id.clone(),
+                        text: "Сохраняю…".to_string(),
+                    });
+                }
+                "toggle" => {
+                    let Some((key, target)) = tail.split_once(':') else {
+                        return;
+                    };
+                    if !matches!(
+                        key,
+                        "large_only"
+                            | "night_enabled"
+                            | "record_audio"
+                            | "siren_auto"
+                            | "tech_silent"
+                    ) {
+                        return;
+                    }
+                    actions.push(BotAction::ChangeSetting {
+                        chat_id: person_chat_id,
+                        target: target.to_string(),
+                        key: key.to_string(),
+                        value: json!("toggle"),
+                        message_id,
+                    });
+                    actions.push(BotAction::AnswerCallback {
+                        callback_id: cb.id.clone(),
+                        text: "Переключаю…".to_string(),
+                    });
+                }
+                "switch" => {
+                    actions.push(BotAction::ChangeSetting {
+                        chat_id: person_chat_id,
+                        target: tail.to_string(),
+                        key: "switch_camera".to_string(),
+                        value: json!(true),
+                        message_id,
+                    });
+                    actions.push(BotAction::AnswerCallback {
+                        callback_id: cb.id.clone(),
+                        text: "Переключаю камеру…".to_string(),
+                    });
+                }
+                _ => {}
+            }
+            return;
+        }
 
         // Выбор целевой камеры для команд пульта: "t:<action>:<hub|device_id>", "t:stop_siren:<target>", "t:cancel".
         if let Some(rest) = cb.data.strip_prefix("t:") {
@@ -1060,6 +1159,18 @@ impl<T: Transport> BotEngine<T> {
                 return;
             };
             if role == Role::NotifyOnly || (action.requires_full() && role != Role::Full) {
+                return;
+            }
+            if action == TargetAction::Settings {
+                actions.push(BotAction::OpenSettings {
+                    chat_id: person_chat_id,
+                    target: target.to_string(),
+                    message_id,
+                });
+                actions.push(BotAction::AnswerCallback {
+                    callback_id: cb.id.clone(),
+                    text: String::new(),
+                });
                 return;
             }
             let file_id = if action == TargetAction::Voice {

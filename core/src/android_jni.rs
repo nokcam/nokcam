@@ -2328,6 +2328,7 @@ fn build_target_picker(
         crate::telegram::TargetAction::Live => "live",
         crate::telegram::TargetAction::Siren => "siren",
         crate::telegram::TargetAction::Voice => "voice",
+        crate::telegram::TargetAction::Settings => "settings",
     };
     let hub_label = if rt.devices.local_model.is_empty() {
         format!("{} (головное)", rt.settings.place_name)
@@ -2372,6 +2373,48 @@ fn build_target_picker(
         "callback_data": "t:cancel",
     }]));
     (text, serde_json::json!({"inline_keyboard": rows}))
+}
+
+/// Панель настроек головного устройства с текущими значениями (Б18).
+fn build_hub_settings_panel(rt: &CoreRuntime) -> (String, serde_json::Value) {
+    let s = &rt.settings;
+    let on_off = |v: bool| if v { "вкл" } else { "выкл" };
+    let text = format!(
+        "⚙️ Настройки · {} (головное)\nЧувствительность: {} %\nКрупные объекты: {} · Ночной режим: {}\nЗапись звука: {} · Авто-сирена: {}",
+        s.place_name,
+        s.sensitivity,
+        on_off(s.large_only),
+        on_off(s.night_enabled),
+        on_off(s.record_audio),
+        on_off(s.siren_auto),
+    );
+    let markup = serde_json::json!({"inline_keyboard": [
+        [{"text": "🔽 −10 %", "callback_data": "n:sens:-10:hub"}, {"text": "🔼 +10 %", "callback_data": "n:sens:+10:hub"}],
+        [{"text": format!("👤 Только крупные: {}", on_off(s.large_only)), "callback_data": "n:toggle:large_only:hub"}],
+        [{"text": format!("🌙 Ночной режим: {}", on_off(s.night_enabled)), "callback_data": "n:toggle:night_enabled:hub"}],
+        [{"text": format!("🎙 Запись звука: {}", on_off(s.record_audio)), "callback_data": "n:toggle:record_audio:hub"}],
+        [{"text": format!("🚨 Авто-сирена: {}", on_off(s.siren_auto)), "callback_data": "n:toggle:siren_auto:hub"}],
+        [{"text": "🔄 Сменить камеру (передняя/задняя)", "callback_data": "n:switch:hub"}],
+        [{"text": "✅ Готово", "callback_data": "n:close"}],
+    ]});
+    (text, markup)
+}
+
+/// Панель настроек удалённой камеры: значения применяются на камере, подтверждение приходит в чат (Б18).
+fn build_remote_settings_panel(label: &str, target: &str) -> (String, serde_json::Value) {
+    let text = format!(
+        "⚙️ Настройки · {label}\nИзменения применяются на камере сразу, подтверждение придёт сообщением."
+    );
+    let markup = serde_json::json!({"inline_keyboard": [
+        [{"text": "🔽 Чувствительность −10 %", "callback_data": format!("n:sens:-10:{target}")}, {"text": "🔼 +10 %", "callback_data": format!("n:sens:+10:{target}")}],
+        [{"text": "👤 Переключить: только крупные объекты", "callback_data": format!("n:toggle:large_only:{target}")}],
+        [{"text": "🌙 Переключить: ночной режим", "callback_data": format!("n:toggle:night_enabled:{target}")}],
+        [{"text": "🎙 Переключить: запись звука", "callback_data": format!("n:toggle:record_audio:{target}")}],
+        [{"text": "🚨 Переключить: авто-сирена", "callback_data": format!("n:toggle:siren_auto:{target}")}],
+        [{"text": "🔄 Сменить камеру (передняя/задняя)", "callback_data": format!("n:switch:{target}")}],
+        [{"text": "✅ Готово", "callback_data": "n:close"}],
+    ]});
+    (text, markup)
 }
 
 /// Опрос `getUpdates` в фоне: первый `/start` становится владельцем, кнопки тревог применяются к ядру.
@@ -2826,6 +2869,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                                     crate::telegram::TargetAction::Live => "live",
                                     crate::telegram::TargetAction::Siren => "siren",
                                     crate::telegram::TargetAction::Voice => "voice",
+                                    crate::telegram::TargetAction::Settings => "settings",
                                 };
                                 let fid_json = file_id
                                     .as_deref()
@@ -2905,6 +2949,98 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                                     "reply_markup": {"inline_keyboard": rows},
                                 }),
                             );
+                        }
+                    }
+                    crate::telegram::BotAction::OpenSettings {
+                        chat_id,
+                        target,
+                        message_id,
+                    } => {
+                        if target == "hub" {
+                            if let Ok(rt) = cell.lock() {
+                                let (text, markup) = build_hub_settings_panel(&rt);
+                                if let Some(mid) = message_id {
+                                    let _ = bot.transport().call(
+                                        "editMessageText",
+                                        &serde_json::json!({"chat_id": chat_id, "message_id": mid, "text": text, "reply_markup": markup}),
+                                    );
+                                }
+                            }
+                        } else {
+                            let (label, online) = cell
+                                .lock()
+                                .ok()
+                                .and_then(|rt| {
+                                    rt.devices.devices.iter().find(|d| d.id == target).map(|d| {
+                                        let lbl = if d.zone.is_empty() || d.zone == "Основная"
+                                        {
+                                            d.name.clone()
+                                        } else {
+                                            format!("{} · {}", d.name, d.zone)
+                                        };
+                                        (lbl, d.online)
+                                    })
+                                })
+                                .unwrap_or_else(|| (target.clone(), false));
+                            if !online {
+                                let _ = bot.transport().call(
+                                    "sendMessage",
+                                    &serde_json::json!({"chat_id": chat_id, "text": format!("⚫ Камера {label} не в сети — настройки недоступны.")}),
+                                );
+                            } else if let Some(mid) = message_id {
+                                let (text, markup) = build_remote_settings_panel(&label, &target);
+                                let _ = bot.transport().call(
+                                    "editMessageText",
+                                    &serde_json::json!({"chat_id": chat_id, "message_id": mid, "text": text, "reply_markup": markup}),
+                                );
+                            }
+                        }
+                    }
+                    crate::telegram::BotAction::ChangeSetting {
+                        chat_id,
+                        target,
+                        key,
+                        value,
+                        message_id,
+                    } => {
+                        if target == "hub" {
+                            let mut updated_panel = None;
+                            if let Ok(mut rt) = cell.lock() {
+                                let mut next = rt.settings.clone();
+                                match key.as_str() {
+                                    "sensitivity" => {
+                                        let delta = value.as_i64().unwrap_or(0) as i32;
+                                        next.sensitivity =
+                                            (next.sensitivity as i32 + delta).clamp(0, 100) as u8;
+                                    }
+                                    "large_only" => next.large_only = !next.large_only,
+                                    "night_enabled" => next.night_enabled = !next.night_enabled,
+                                    "record_audio" => next.record_audio = !next.record_audio,
+                                    "siren_auto" => next.siren_auto = !next.siren_auto,
+                                    "switch_camera" => {
+                                        actions_json.push(r#"{"local_switch_camera":true}"#.into());
+                                    }
+                                    _ => {}
+                                }
+                                if key != "switch_camera" {
+                                    let _ = rt.update_settings(next);
+                                }
+                                updated_panel = Some(build_hub_settings_panel(&rt));
+                            }
+                            if let (Some(mid), Some((text, markup))) = (message_id, updated_panel) {
+                                let _ = bot.transport().call(
+                                    "editMessageText",
+                                    &serde_json::json!({"chat_id": chat_id, "message_id": mid, "text": text, "reply_markup": markup}),
+                                );
+                            }
+                        } else {
+                            let key_json =
+                                serde_json::to_string(&key).unwrap_or_else(|_| "\"\"".into());
+                            let val_json = value.to_string();
+                            actions_json.push(format!(
+                                r#"{{"remote_cmd":{{"device_id":{},"action":"settings","key":{key_json},"value":{val_json},"chat_id":{chat_id}}}}}"#,
+                                serde_json::to_string(&target).unwrap_or_else(|_| "\"\"".into()),
+                            ));
                         }
                     }
                     crate::telegram::BotAction::SendClip { chat_id, alert_id } => {
