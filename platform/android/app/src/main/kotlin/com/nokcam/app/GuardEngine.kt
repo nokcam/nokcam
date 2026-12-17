@@ -892,6 +892,8 @@ object GuardEngine {
 
     @Volatile private var lastCoverRefreshMs = 0L
     @Volatile private var ambientLux = -1f
+    @Volatile private var lightSensorRegistered = false
+    private var lightSensorListener: android.hardware.SensorEventListener? = null
     @Volatile private var blackSinceMs = 0L
     @Volatile private var lastLensWarnMs = 0L
 
@@ -903,16 +905,35 @@ object GuardEngine {
 
     /** Детектор закрытого объектива (LENS-01): в освещённом помещении кадр не должен быть полностью чёрным. */
     private fun checkLensCover(ctx: Context) {
-        if (ambientLux < 0f) {
+        if (!lightSensorRegistered) {
             val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
-            sm.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT)?.let { sensor ->
-                sm.registerListener(object : android.hardware.SensorEventListener {
+            val sensor = sm.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT)
+            if (sensor == null) {
+                ambientLux = -2f // Датчика света нет — не делаем ложных выводов о темноте.
+                lightSensorRegistered = true
+            } else {
+                val listener = object : android.hardware.SensorEventListener {
                     override fun onSensorChanged(event: android.hardware.SensorEvent?) {
                         if (event != null) ambientLux = event.values[0]
                     }
                     override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
-                }, sensor, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
-            } ?: run { ambientLux = -2f } // Датчика света нет — не делаем ложных выводов о темноте.
+                }
+                lightSensorListener = listener
+                lightSensorRegistered = true
+                try {
+                    sm.registerListener(listener, sensor, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+                } catch (e: IllegalStateException) {
+                    // Страховка от лимита 128 слушателей на старых прошивках: снимаем прежний и повторяем один раз.
+                    Log.w("nokcam", "Датчик света: повторная регистрация после IllegalStateException: ${e.message}")
+                    runCatching { sm.unregisterListener(listener) }
+                    try {
+                        sm.registerListener(listener, sensor, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+                    } catch (e2: IllegalStateException) {
+                        Log.e("nokcam", "Датчик света недоступен: ${e2.message}")
+                        lightSensorRegistered = false
+                    }
+                }
+            }
         }
         if (ambientLux < 20f) {
             blackSinceMs = 0L
