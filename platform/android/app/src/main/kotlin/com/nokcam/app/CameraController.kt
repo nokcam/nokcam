@@ -74,6 +74,8 @@ class CameraController(
         videoRecorder.setRingBufferEnabled(enabled)
     }
 
+    fun latestRingSegment(): File? = videoRecorder.latestRingSegment()
+
     fun startEmergencyForAlert(alertId: String) {
         // Если тревога подтверждена во время обычного ролика — переводим текущую запись в аварийную.
         videoRecorder.eventDurationSecs = eventClipSecs

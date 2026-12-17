@@ -205,6 +205,7 @@ object LanHubServer {
                 var chunked = false
                 var token = ""
                 var alertIdHeader = ""
+                var deviceIdHeader = ""
                 while (true) {
                     val line = readLineBytes(input) ?: break
                     if (line.isEmpty()) break
@@ -213,6 +214,7 @@ object LanHubServer {
                     if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) chunked = true
                     if (lower.startsWith("x-nokcam-token:")) token = line.substringAfter(":").trim()
                     if (lower.startsWith("x-nokcam-alert-id:")) alertIdHeader = line.substringAfter(":").trim()
+                    if (lower.startsWith("x-nokcam-device-id:")) deviceIdHeader = line.substringAfter(":").trim()
                 }
                 if (method == "POST" && path == "/remote/event_video") {
                     // Потоковый приём ролика с камеры без загрузки мегабайтов base64 в память (важно для 2 ГБ ОЗУ).
@@ -242,6 +244,39 @@ object LanHubServer {
                     } catch (e: Exception) {
                         dest.delete()
                         Log.w("nokcam", "Ошибка приёма ролика от камеры: ${e.message}")
+                        respond(s.getOutputStream(), 500, JSONObject().put("ok", false))
+                    }
+                    return@handle
+                }
+                if (method == "POST" && path == "/remote/live_video") {
+                    // Потоковый приём живого фрагмента по кнопке «Вживую» из Telegram (Б17).
+                    if (!isAuthorized(ctx, token)) {
+                        respond(s.getOutputStream(), 403, JSONObject().put("ok", false))
+                        return@handle
+                    }
+                    val deviceId = deviceIdHeader.filter { it.isLetterOrDigit() || it == '-' }.take(48).ifEmpty { "cam" }
+                    if (contentLength < 1_024 || contentLength > 40_000_000) {
+                        respond(s.getOutputStream(), 400, JSONObject().put("ok", false).put("error", "bad live clip"))
+                        return@handle
+                    }
+                    val dest = java.io.File(ctx.filesDir, "events/videos/live_${deviceId}_${System.currentTimeMillis()}.mp4")
+                    try {
+                        dest.parentFile?.mkdirs()
+                        var remaining = contentLength
+                        dest.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (remaining > 0) {
+                                val n = input.read(buf, 0, minOf(buf.size, remaining))
+                                if (n < 0) throw java.io.EOFException("unexpected end of live clip")
+                                out.write(buf, 0, n)
+                                remaining -= n
+                            }
+                        }
+                        respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                        GuardEngine.notifyPeerLiveClip(ctx, deviceId, dest.absolutePath)
+                    } catch (e: Exception) {
+                        dest.delete()
+                        Log.w("nokcam", "Ошибка приёма живого фрагмента: ${e.message}")
                         respond(s.getOutputStream(), 500, JSONObject().put("ok", false))
                     }
                     return@handle
@@ -636,6 +671,22 @@ object LanHubServer {
                                     LanCameraClient.sendEvent(ctx, "snapshot", saved)
                                 }
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                            }
+                            "/remote/live_clip" -> {
+                                GuardEngine.startCamera()
+                                val clip = GuardEngine.captureLiveClipCopy()
+                                if (clip != null && LanCameraClient.uploadLiveClip(ctx, clip)) {
+                                    clip.delete()
+                                    respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("video", true))
+                                } else {
+                                    clip?.delete()
+                                    // Буфер ещё пуст или сеть недоступна — отдаём свежий снимок.
+                                    GuardEngine.takeManualSnapshot { saved ->
+                                        Thread.sleep(350)
+                                        LanCameraClient.sendEvent(ctx, "snapshot", saved)
+                                    }
+                                    respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("video", false))
+                                }
                             }
                             "/remote/switch_camera" -> {
                                 if (WebRtcSession.isOutgoingActive() || H264StreamSession.active) {

@@ -355,6 +355,17 @@ object GuardEngine {
         cameraController?.takeManualSnapshot(onSaved)
     }
 
+    /** Копия последнего 15-секундного сегмента кольцевого буфера для отправки живого фрагмента в Telegram (Б17). */
+    fun captureLiveClipCopy(): java.io.File? {
+        val ctx = appContext ?: return null
+        val src = cameraController?.latestRingSegment() ?: return null
+        return runCatching {
+            val dst = java.io.File(ctx.cacheDir, "live_${System.currentTimeMillis()}.mp4")
+            src.copyTo(dst, overwrite = true)
+            dst
+        }.getOrNull()
+    }
+
     /** Текущий кадр PreviewView для лёгкой обложки на главной (вызывать из главного потока). */
     fun currentPreviewBitmap(): android.graphics.Bitmap? = previewView?.bitmap
 
@@ -1411,13 +1422,31 @@ object GuardEngine {
                             val snapshotChat = action.optLong("snapshot", 0L)
                             if (snapshotChat != 0L) {
                                 val isLive = action.optBoolean("live", false)
-                                mainHandler.post {
-                                    takeManualSnapshot { file ->
-                                        ioExecutor.execute {
-                                            val place = try { org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name") } catch (_: Exception) { "Камера" }
-                                            Thread.sleep(300)
-                                            val caption = if (isLive) "🎥 Вживую · $place\nПолный живой эфир — в приложении nokcam" else "📸 Снимок · $place"
-                                            NativeBridge.sendTelegramPhoto(token, snapshotChat, caption, file.absolutePath)
+                                if (isLive) {
+                                    val clip = captureLiveClipCopy()
+                                    if (clip != null) {
+                                        val place = try { org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name") } catch (_: Exception) { "Камера" }
+                                        NativeBridge.sendTelegramVideo(token, snapshotChat, "🎥 Вживую · $place · последние секунды", clip.absolutePath)
+                                        clip.delete()
+                                    } else {
+                                        mainHandler.post {
+                                            takeManualSnapshot { file ->
+                                                ioExecutor.execute {
+                                                    val place = try { org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name") } catch (_: Exception) { "Камера" }
+                                                    Thread.sleep(300)
+                                                    NativeBridge.sendTelegramPhoto(token, snapshotChat, "🎥 Вживую · $place\nЗапись видео сейчас не велась — свежий снимок.", file.absolutePath)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    mainHandler.post {
+                                        takeManualSnapshot { file ->
+                                            ioExecutor.execute {
+                                                val place = try { org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name") } catch (_: Exception) { "Камера" }
+                                                Thread.sleep(300)
+                                                NativeBridge.sendTelegramPhoto(token, snapshotChat, "📸 Снимок · $place", file.absolutePath)
+                                            }
                                         }
                                     }
                                 }
@@ -1474,11 +1503,12 @@ object GuardEngine {
         }
         val lens = cmd.optString("lens", "").takeIf { it.isNotBlank() }
         val res = when (kind) {
-            "snapshot", "live" -> {
+            "snapshot" -> {
                 val req = org.json.JSONObject()
                 if (lens != null) req.put("lens", lens)
                 LanCameraClient.callCamera(ctx, targetDev, "/remote/snapshot", req, LanHubServer.sharedSecret)
             }
+            "live" -> LanCameraClient.callCamera(ctx, targetDev, "/remote/live_clip", org.json.JSONObject(), LanHubServer.sharedSecret)
             "siren" -> LanCameraClient.callCamera(
                 ctx, targetDev, "/remote/siren",
                 org.json.JSONObject().put("start", cmd.optBoolean("start", true)),
@@ -1532,6 +1562,33 @@ object GuardEngine {
                 NativeBridge.sendTelegramPhoto(token, ownerId, "📸 Снимок · $label", savedPath)
             } catch (t: Throwable) {
                 Log.w("nokcam", "Не удалось отправить снимок камеры $deviceId в Telegram: ${t.message}")
+            }
+        }
+    }
+
+    /** Живой видеофрагмент с камеры по кнопке «Вживую»: пересылаем владельцу в Telegram. */
+    internal fun notifyPeerLiveClip(ctx: Context, deviceId: String, savedPath: String) {
+        val token = SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() } ?: return
+        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+        if (ownerId == 0L) return
+        val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+        var label = deviceId
+        if (devices != null) {
+            for (i in 0 until devices.length()) {
+                val d = devices.optJSONObject(i) ?: continue
+                if (d.optString("id") == deviceId) {
+                    val name = d.optString("name", deviceId)
+                    val zone = d.optString("zone", "")
+                    label = if (zone.isBlank() || zone == "Основная") name else "$name · $zone"
+                    break
+                }
+            }
+        }
+        ioExecutor.execute {
+            try {
+                NativeBridge.sendTelegramVideo(token, ownerId, "🎥 Вживую · $label · последние секунды", savedPath)
+            } catch (t: Throwable) {
+                Log.w("nokcam", "Не удалось отправить живой фрагмент камеры $deviceId в Telegram: ${t.message}")
             }
         }
     }
