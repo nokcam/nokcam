@@ -613,6 +613,22 @@ object LanHubServer {
                                 respond(s.getOutputStream(), 200, res)
                             }
                             "/remote/snapshot" -> {
+                                val req = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+                                val requestedLens = req.optString("lens", "")
+                                if (requestedLens == "back" || requestedLens == "front") {
+                                    val targetFacing = if (requestedLens == "front") {
+                                        androidx.camera.core.CameraSelector.LENS_FACING_FRONT
+                                    } else {
+                                        androidx.camera.core.CameraSelector.LENS_FACING_BACK
+                                    }
+                                    val option = GuardEngine.listCameras().firstOrNull { it.facing == targetFacing }
+                                    val current = GuardEngine.selectedCameraId()
+                                    if (option != null && option.id != current) {
+                                        GuardEngine.switchCamera(option.id)
+                                        // Ждём переподключения CameraX к выбранному объективу.
+                                        Thread.sleep(1_500)
+                                    }
+                                }
                                 GuardEngine.startCamera()
                                 GuardEngine.takeManualSnapshot { saved ->
                                     // Даём MediaStamper 350 мс нанести штамп даты/места до кодирования в base64.

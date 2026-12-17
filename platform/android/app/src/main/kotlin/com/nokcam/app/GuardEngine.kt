@@ -1472,8 +1472,13 @@ object GuardEngine {
             if (chatId != 0L) NativeBridge.sendTelegramMessage(token, chatId, "Камера $label не найдена в реестре.", false)
             return
         }
+        val lens = cmd.optString("lens", "").takeIf { it.isNotBlank() }
         val res = when (kind) {
-            "snapshot", "live" -> LanCameraClient.callCamera(ctx, targetDev, "/remote/snapshot", org.json.JSONObject(), LanHubServer.sharedSecret)
+            "snapshot", "live" -> {
+                val req = org.json.JSONObject()
+                if (lens != null) req.put("lens", lens)
+                LanCameraClient.callCamera(ctx, targetDev, "/remote/snapshot", req, LanHubServer.sharedSecret)
+            }
             "siren" -> LanCameraClient.callCamera(
                 ctx, targetDev, "/remote/siren",
                 org.json.JSONObject().put("start", cmd.optBoolean("start", true)),

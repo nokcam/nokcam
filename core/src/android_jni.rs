@@ -2351,9 +2351,20 @@ fn build_target_picker(
         } else {
             format!("{icon} {} · {}", d.name, d.zone)
         };
+        let callback = if action == crate::telegram::TargetAction::Snapshot
+            && d.online
+            && d.telemetry
+                .as_ref()
+                .map(|t| t.lenses.len() > 1)
+                .unwrap_or(false)
+        {
+            format!("t:snap_lens:{}", d.id)
+        } else {
+            format!("t:{action_key}:{}", d.id)
+        };
         rows.push(serde_json::json!([{
             "text": label,
-            "callback_data": format!("t:{action_key}:{}", d.id),
+            "callback_data": callback,
         }]));
     }
     rows.push(serde_json::json!([{
@@ -2745,6 +2756,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                         target,
                         start,
                         file_id,
+                        lens,
                     } => {
                         if target == "hub" {
                             match action {
@@ -2819,8 +2831,12 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                                     .as_deref()
                                     .and_then(|s| serde_json::to_string(s).ok())
                                     .unwrap_or_else(|| "null".into());
+                                let lens_json = lens
+                                    .as_deref()
+                                    .and_then(|s| serde_json::to_string(s).ok())
+                                    .unwrap_or_else(|| "null".into());
                                 actions_json.push(format!(
-                                    r#"{{"remote_cmd":{{"device_id":{},"action":"{action_key}","start":{start},"file_id":{fid_json},"chat_id":{chat_id}}}}}"#,
+                                    r#"{{"remote_cmd":{{"device_id":{},"action":"{action_key}","start":{start},"file_id":{fid_json},"lens":{lens_json},"chat_id":{chat_id}}}}}"#,
                                     serde_json::to_string(&target).unwrap_or_else(|_| "\"\"".into()),
                                 ));
                                 if action == crate::telegram::TargetAction::Siren && start {
@@ -2834,6 +2850,61 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                                     );
                                 }
                             }
+                        }
+                    }
+                    crate::telegram::BotAction::RequestLensPicker {
+                        chat_id,
+                        device_id,
+                        message_id,
+                    } => {
+                        let label = cell
+                            .lock()
+                            .ok()
+                            .and_then(|rt| {
+                                rt.devices
+                                    .devices
+                                    .iter()
+                                    .find(|d| d.id == device_id)
+                                    .map(|d| {
+                                        let mut lenses = Vec::new();
+                                        if let Some(t) = &d.telemetry {
+                                            if t.lenses.iter().any(|l| l == "back") {
+                                                lenses.push("back");
+                                            }
+                                            if t.lenses.iter().any(|l| l == "front") {
+                                                lenses.push("front");
+                                            }
+                                        }
+                                        (d.name.clone(), lenses)
+                                    })
+                            })
+                            .unwrap_or_else(|| (device_id.clone(), vec!["back", "front"]));
+                        let mut rows = Vec::new();
+                        for lens in label.1 {
+                            let text = if lens == "front" {
+                                "🤳 Фронтальная камера"
+                            } else {
+                                "📷 Задняя камера"
+                            };
+                            rows.push(serde_json::json!([{
+                                "text": text,
+                                "callback_data": format!("t:snap:{lens}:{}", device_id),
+                            }]));
+                        }
+                        rows.push(serde_json::json!([{
+                            "text": "❌ Отмена",
+                            "callback_data": "t:cancel",
+                        }]));
+                        if let Some(mid) = message_id {
+                            let _ = bot.transport().call(
+                                "editMessageText",
+                                &serde_json::json!({
+                                    "chat_id": chat_id,
+                                    "message_id": mid,
+                                    "text": format!("📸 Снимок · {}\nВыберите камеру для снимка:", label.0),
+                                    "reply_markup": {"inline_keyboard": rows},
+                                }),
+                            );
                         }
                     }
                     crate::telegram::BotAction::SendClip { chat_id, alert_id } => {

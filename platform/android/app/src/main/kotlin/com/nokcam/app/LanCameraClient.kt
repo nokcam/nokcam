@@ -314,15 +314,23 @@ object LanCameraClient {
         val localArmed = try {
             org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off") != "off"
         } catch (e: Exception) { false }
-        // Лёгкая телеметрия камеры для сводного /status на хабе (заряд, температура, свободное место, модель).
+        // Лёгкая телеметрия камеры для сводного /status на хабе (заряд, температура, свободное место, модель, объективы).
         val telemetry = try {
             val pwr = GuardEngine.readPowerStatus()
+            val lenses = GuardEngine.listCameras().map { cam ->
+                when (cam.facing) {
+                    androidx.camera.core.CameraSelector.LENS_FACING_BACK -> "back"
+                    androidx.camera.core.CameraSelector.LENS_FACING_FRONT -> "front"
+                    else -> "other"
+                }
+            }
             JSONObject()
                 .put("model", android.os.Build.MODEL)
                 .put("battery_pct", pwr.levelPct.takeIf { it >= 0 } ?: JSONObject.NULL)
                 .put("temp_c", pwr.tempC.takeIf { it > 0f } ?: JSONObject.NULL)
                 .put("plugged", pwr.plugged)
                 .put("free_storage_mb", DeviceCapabilities.freeStorageMb())
+                .put("lenses", org.json.JSONArray(lenses))
         } catch (e: Exception) { null }
         fun pingBase(base: String, timeoutMs: Int): JSONObject? {
             if (deviceId.isNotEmpty() && camP2p.isNotEmpty() && !secret.isNullOrEmpty()) {

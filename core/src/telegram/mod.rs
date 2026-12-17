@@ -572,6 +572,13 @@ pub enum BotAction {
         /// Для сирены: `true` — включить на 30 с, `false` — выключить.
         start: bool,
         file_id: Option<String>,
+        /// Для снимка: `"back"` или `"front"`, если владелец выбрал конкретный объектив.
+        lens: Option<String>,
+    },
+    RequestLensPicker {
+        chat_id: i64,
+        device_id: String,
+        message_id: Option<i64>,
     },
     CloseTargetPanel {
         chat_id: i64,
@@ -932,6 +939,7 @@ impl<T: Transport> BotEngine<T> {
                     target: "hub".to_string(),
                     start: false,
                     file_id: None,
+                    lens: None,
                 }),
                 "/invite" if role == Role::Full => {
                     let code = format!("{:x}{:x}", now_ms as u64, user_id.unsigned_abs() % 65536);
@@ -974,6 +982,52 @@ impl<T: Transport> BotEngine<T> {
             let Some((action_raw, target)) = rest.split_once(':') else {
                 return;
             };
+            if action_raw == "snap_lens" {
+                if role == Role::NotifyOnly || target.is_empty() {
+                    return;
+                }
+                actions.push(BotAction::RequestLensPicker {
+                    chat_id: person_chat_id,
+                    device_id: target.to_string(),
+                    message_id,
+                });
+                actions.push(BotAction::AnswerCallback {
+                    callback_id: cb.id.clone(),
+                    text: String::new(),
+                });
+                return;
+            }
+            if action_raw == "snap" {
+                if role == Role::NotifyOnly || target.is_empty() {
+                    return;
+                }
+                let Some((lens, device_id)) = target.split_once(':') else {
+                    return;
+                };
+                if lens != "back" && lens != "front" || device_id.is_empty() {
+                    return;
+                }
+                actions.push(BotAction::TargetCommand {
+                    chat_id: person_chat_id,
+                    action: TargetAction::Snapshot,
+                    target: device_id.to_string(),
+                    start: true,
+                    file_id: None,
+                    lens: Some(lens.to_string()),
+                });
+                if let Some(mid) = message_id {
+                    actions.push(BotAction::CloseTargetPanel {
+                        chat_id: person_chat_id,
+                        message_id: mid,
+                        text: format!("📸 Снимок · {device_id}"),
+                    });
+                }
+                actions.push(BotAction::AnswerCallback {
+                    callback_id: cb.id.clone(),
+                    text: "Делаю снимок…".to_string(),
+                });
+                return;
+            }
             if target.is_empty() {
                 return;
             }
@@ -987,6 +1041,7 @@ impl<T: Transport> BotEngine<T> {
                     target: target.to_string(),
                     start: false,
                     file_id: None,
+                    lens: None,
                 });
                 if let Some(mid) = message_id {
                     actions.push(BotAction::CloseTargetPanel {
@@ -1036,6 +1091,7 @@ impl<T: Transport> BotEngine<T> {
                 target: target.to_string(),
                 start: true,
                 file_id,
+                lens: None,
             });
             if let Some(mid) = message_id {
                 actions.push(BotAction::CloseTargetPanel {
