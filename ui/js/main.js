@@ -28,6 +28,7 @@
 
   function cameraGridHtml(core) {
     var lang = state.lang;
+    var armed = (core.guard || "off") === "armed";
     var devices = (core.devices || []).filter(function (d) { return d.role !== "Console"; });
     var localZone = state.pairZone || (lang === "ru" ? "Основная" : "Main");
     var groups = {};
