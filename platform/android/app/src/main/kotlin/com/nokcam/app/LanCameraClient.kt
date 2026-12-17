@@ -316,6 +316,14 @@ object LanCameraClient {
 
     private fun applyHubSync(ctx: Context, json: JSONObject) {
         val now = System.currentTimeMillis()
+        if (json.has("system_id")) {
+            val localSystem = org.json.JSONObject(NativeBridge.getHubSyncJson()).optString("system_id", "")
+            val remoteSystem = json.optString("system_id", "")
+            if (localSystem.isNotEmpty() && remoteSystem.isNotEmpty() && localSystem != remoteSystem) {
+                Log.w(TAG, "Ответ /ping от чужой системы $remoteSystem — синхронизация отклонена")
+                return
+            }
+        }
         if (json.has("epoch")) {
             val epoch = json.optLong("epoch")
             if (!NativeBridge.noteHubAlive(epoch, now)) {

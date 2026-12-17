@@ -571,8 +571,10 @@ object GuardEngine {
         return org.json.JSONObject().put("ok", true).put("epoch", newEpoch)
     }
 
+    @Volatile private var lastHubAnnounceAtMs = 0L
+
     /** Оживший хаб уведомляет известные камеры о своём присутствии для разрешения иерархии по эпохам и рангам. */
-    private fun announceHubPresence(ctx: Context) {
+    internal fun announceHubPresence(ctx: Context) {
         val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
         val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
         val secret = LanHubServer.sharedSecret
@@ -587,6 +589,7 @@ object GuardEngine {
                     org.json.JSONObject()
                         .put("device_id", localId.ifEmpty { "hub" })
                         .put("hub_id", localId)
+                        .put("system_id", sync.optString("system_id", ""))
                         .put("epoch", sync.optLong("epoch", 1L))
                         .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray())
                         // Передаём актуальный P2P-адрес хаба (включая релей после перехода на 4G).
@@ -950,6 +953,14 @@ object GuardEngine {
                                 announceHubPresence(ctx)
                             }
                             if (paired) P2pTransport.restoreIfNeeded(ctx)
+                        } else if (hasCameras && !paired) {
+                            // Раз в минуту объявляемся камерам: если на хабе сменился P2P-ключ,
+                            // камеры получат новый hub_p2p без ручного пересопряжения.
+                            val now = System.currentTimeMillis()
+                            if (now - lastHubAnnounceAtMs > 60_000L) {
+                                lastHubAnnounceAtMs = now
+                                announceHubPresence(ctx)
+                            }
                         }
                     } catch (e: Exception) {
                         Log.w("nokcam", "Ошибка фоновой проверки P2P-канала", e)
