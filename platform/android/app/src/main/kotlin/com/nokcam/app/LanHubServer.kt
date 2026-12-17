@@ -720,6 +720,31 @@ object LanHubServer {
                                 val res = JSONObject(WebRtcSession.handleOffer(ctx, JSONObject(body).optString("sdp")))
                                 respond(s.getOutputStream(), 200, res)
                             }
+                            "/remote/torch" -> {
+                                val req = JSONObject(body)
+                                val fenced = fencedResponse(ctx, req)
+                                if (fenced != null) {
+                                    respond(s.getOutputStream(), 409, fenced)
+                                    return@handle
+                                }
+                                GuardEngine.setTorch(req.optBoolean("on", true), 30_000L)
+                                respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                            }
+                            "/remote/zoom" -> {
+                                val req = JSONObject(body)
+                                val fenced = fencedResponse(ctx, req)
+                                if (fenced != null) {
+                                    respond(s.getOutputStream(), 409, fenced)
+                                    return@handle
+                                }
+                                GuardEngine.startCamera()
+                                val res = if (req.has("ratio")) {
+                                    JSONObject(GuardEngine.setZoom(req.optDouble("ratio", 1.0).toFloat()))
+                                } else {
+                                    JSONObject(GuardEngine.getZoomState())
+                                }
+                                respond(s.getOutputStream(), 200, res)
+                            }
                             "/remote/siren" -> {
                                 val req = JSONObject(body)
                                 val fenced = fencedResponse(ctx, req)
@@ -862,17 +887,33 @@ object LanHubServer {
                         val seg = path.removePrefix("/hub/watch/").split("/")
                         val device = if (seg.size >= 2) findDevice(seg[0]) else null
                         val watchToken = if (seg.size >= 2) seg[1] else ""
-                        if (device == null || !NativeBridge.validateLiveToken(watchToken)) {
+                        if (seg.size != 2) {
+                            respond(s.getOutputStream(), 404, JSONObject().put("ok", false))
+                        } else if (device == null || !NativeBridge.validateLiveToken(watchToken)) {
                             respondHtml(s.getOutputStream(), 403, "Сеанс просмотра истёк или ссылка недействительна.")
                         } else {
-                            val html = """
-                                <!doctype html><html><head><meta charset="utf-8">
-                                <meta name="viewport" content="width=device-width,initial-scale=1">
-                                <style>body{margin:0;background:#0b1220;color:#e2e8f0;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh}
-                                img{width:100%;height:100vh;object-fit:contain;display:block;background:#000}p{position:fixed;bottom:4px;left:0;right:0;text-align:center;font-size:13px;opacity:.75;margin:0}</style></head>
-                                <body><img src="/hub/proxy/${seg[0]}/$watchToken" alt="live"><p>nokcam · прямой эфир · ${device.optString("name")}</p></body></html>
-                            """.trimIndent()
-                            respondHtml(s.getOutputStream(), 200, html)
+                            val base = "/hub/watch/${seg[0]}/$watchToken"
+                            respondHtml(s.getOutputStream(), 200, liveWatchHtml("/hub/proxy/${seg[0]}/$watchToken", base, device.optString("name")))
+                        }
+                    }
+                    (method == "GET" || method == "POST") && path.startsWith("/hub/watch/") -> {
+                        val seg = path.removePrefix("/hub/watch/").split("/")
+                        val device = if (seg.size >= 2) findDevice(seg[0]) else null
+                        if (device == null || seg.size < 3 || !NativeBridge.validateLiveToken(seg[1])) {
+                            respond(s.getOutputStream(), 403, JSONObject().put("ok", false))
+                        } else {
+                            val req = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+                            val res = when (seg[2]) {
+                                "switch" -> LanCameraClient.callCamera(ctx, device, "/remote/switch_camera", JSONObject(), sharedSecret)
+                                "torch" -> LanCameraClient.callCamera(ctx, device, "/remote/torch", JSONObject().put("on", req.optBoolean("on", true)), sharedSecret)
+                                "zoom" -> LanCameraClient.callCamera(ctx, device, "/remote/zoom", if (method == "POST") JSONObject().put("ratio", req.optDouble("ratio", 1.0)) else JSONObject(), sharedSecret)
+                                "snapshot" -> {
+                                    LanCameraClient.callCamera(ctx, device, "/remote/snapshot", JSONObject(), sharedSecret)
+                                    JSONObject().put("ok", true).put("sent_to_telegram", true)
+                                }
+                                else -> JSONObject().put("ok", false)
+                            }
+                            respond(s.getOutputStream(), 200, res)
                         }
                     }
                     method == "GET" && path == "/preview" -> {
@@ -898,22 +939,48 @@ object LanHubServer {
                     method == "GET" && path == "/preview/h264" -> {
                         streamH264(ctx, s)
                     }
-                    method == "GET" && path.startsWith("/live/") -> {
+                    (method == "GET" || method == "POST") && path.startsWith("/live/") -> {
                         val segments = path.removePrefix("/live/").split("/")
                         val liveToken = segments.firstOrNull().orEmpty()
                         if (!NativeBridge.validateLiveToken(liveToken)) {
                             respond(s.getOutputStream(), 403, JSONObject().put("ok", false).put("error", "Сеанс просмотра истёк"))
-                        } else if (segments.size == 1) {
-                            val html = """
-                                <!doctype html><html><head><meta charset="utf-8">
-                                <meta name="viewport" content="width=device-width,initial-scale=1">
-                                <style>body{margin:0;background:#0b1220;color:#e2e8f0;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh}
-                                img{width:100%;height:100vh;object-fit:contain;display:block;background:#000}p{position:fixed;bottom:4px;left:0;right:0;text-align:center;font-size:13px;opacity:.75;margin:0}</style></head>
-                                <body><img src="/live/$liveToken/stream" alt="live"><p>nokcam · прямой эфир · сеанс до 60 секунд</p></body></html>
-                            """.trimIndent()
-                            respondHtml(s.getOutputStream(), 200, html)
+                        } else if (method == "GET" && segments.size == 1) {
+                            val place = try { JSONObject(NativeBridge.homeStateJson()).optString("place_name", "Камера") } catch (_: Exception) { "Камера" }
+                            respondHtml(s.getOutputStream(), 200, liveWatchHtml("/live/$liveToken/stream", "/live/$liveToken", "$place (головное)"))
                         } else if (segments.size == 2 && segments[1] == "stream") {
                             streamLive(s, liveToken)
+                        } else if (segments.size == 2 && segments[1] == "snapshot") {
+                            val latch = java.util.concurrent.CountDownLatch(1)
+                            var snapFile: File? = null
+                            GuardEngine.startCamera()
+                            GuardEngine.takeManualSnapshot { f -> snapFile = f; latch.countDown() }
+                            latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                            val f = snapFile
+                            if (f != null && f.isFile) {
+                                val bytes = f.readBytes()
+                                s.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8))
+                                s.getOutputStream().write(bytes)
+                                s.getOutputStream().flush()
+                            } else {
+                                respond(s.getOutputStream(), 503, JSONObject().put("ok", false).put("error", "Камера ещё не готова"))
+                            }
+                        } else if (segments.size == 2 && segments[1] == "switch") {
+                            val cameras = GuardEngine.listCameras()
+                            val next = cameras.firstOrNull { it.id != GuardEngine.selectedCameraId() } ?: cameras.firstOrNull()
+                            if (next != null) GuardEngine.switchCamera(next.id)
+                            respond(s.getOutputStream(), 200, JSONObject().put("ok", next != null))
+                        } else if (segments.size == 2 && segments[1] == "torch") {
+                            val on = runCatching { JSONObject(body).optBoolean("on", true) }.getOrDefault(true)
+                            GuardEngine.setTorch(on, 30_000L)
+                            respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                        } else if (segments.size == 2 && segments[1] == "zoom") {
+                            val res = if (method == "POST") {
+                                val ratio = runCatching { JSONObject(body).optDouble("ratio", 1.0).toFloat() }.getOrDefault(1f)
+                                JSONObject(GuardEngine.setZoom(ratio))
+                            } else {
+                                JSONObject(GuardEngine.getZoomState())
+                            }
+                            respond(s.getOutputStream(), 200, res)
                         } else if (segments.size == 2 && segments[1] == "h264") {
                             GuardEngine.onLiveSessionChanged(true)
                             try {
@@ -971,7 +1038,7 @@ object LanHubServer {
 
     /** MJPEG-поток на время жизни одноразового токена (ТЗ, п. 5.5). */
     private fun streamLive(socket: Socket, token: String) {
-        val deadline = System.currentTimeMillis() + 60_000L
+        val deadline = System.currentTimeMillis() + 300_000L
         streamMjpeg(
             socket,
             onFinish = {
@@ -996,6 +1063,11 @@ object LanHubServer {
             while (shouldContinue()) {
                 val frame = GuardEngine.latestLiveFrame()
                 if (frame != null && frame.second > lastSentAt) {
+                    // До 10 к/с: на бесплатном туннеле 20–30 к/с забивают канал и картинка встаёт.
+                    if (lastSentAt != 0L && frame.second - lastSentAt < 100L) {
+                        Thread.sleep(15)
+                        continue
+                    }
                     lastSentAt = frame.second
                     val jpeg = frame.first
                     out.write(
@@ -1036,6 +1108,52 @@ object LanHubServer {
             try { socket.close() } catch (_: java.io.IOException) {}
         }
     }
+
+    /** Тёмная страница живого просмотра с боковой панелью опций (снимок, фонарик, зум, смена камеры). */
+    private fun liveWatchHtml(streamSrc: String, apiBase: String, title: String): String = """
+        <!doctype html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+        <style>
+        *{box-sizing:border-box}html,body{margin:0;height:100%;background:#0b1220;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;overflow:hidden}
+        .wrap{display:flex;height:100%}.stage{flex:1;position:relative;display:flex;align-items:center;justify-content:center;background:#000;min-width:0}
+        img{width:100%;height:100%;object-fit:contain;display:block}
+        .badge{position:absolute;top:12px;left:14px;background:rgba(15,23,42,.78);padding:6px 12px;border-radius:999px;font-size:13px;display:flex;align-items:center;gap:8px}
+        .dot{width:8px;height:8px;border-radius:50%;background:#4ade80;box-shadow:0 0 8px #4ade80}
+        .panel{width:188px;background:#111a2e;border-left:1px solid #1e293b;padding:16px 12px;display:flex;flex-direction:column;gap:10px}
+        .panel h2{margin:0 0 4px;font-size:13px;font-weight:600;color:#94a3b8;text-transform:uppercase;letter-spacing:.06em}
+        button,.snap{background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:11px 10px;font-size:14px;cursor:pointer;text-align:center;text-decoration:none;transition:background .15s}
+        button:hover,.snap:hover{background:#334155}button.on{background:#0f766e;border-color:#14b8a6}
+        .zoom{display:flex;align-items:center;justify-content:space-between;gap:6px}
+        .zoom button{padding:9px 12px;flex:0 0 auto}.zoom span{font-variant-numeric:tabular-nums;font-size:14px}
+        .hint{margin-top:auto;font-size:12px;color:#64748b;line-height:1.4}
+        @media(max-width:700px){.wrap{flex-direction:column}.panel{width:100%;border-left:0;border-top:1px solid #1e293b;padding:10px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+        .panel h2,.hint{display:none}.zoom{grid-column:span 1}button,.snap{padding:10px 6px;font-size:13px}}
+        </style></head>
+        <body><div class="wrap">
+        <div class="stage"><div class="badge"><span class="dot"></span>${title}</div><img id="v" src="$streamSrc" alt="live"></div>
+        <div class="panel">
+          <h2>Управление</h2>
+          <a class="snap" href="$apiBase/snapshot" target="_blank">📸 Снимок</a>
+          <button id="torch" type="button">🔦 Фонарик</button>
+          <button id="switch" type="button">🔄 Камера</button>
+          <div class="zoom"><button id="zin" type="button">🔍+</button><span id="zr">1.0×</span><button id="zout" type="button">🔍−</button></div>
+          <button id="reload" type="button">↻ Переподключить</button>
+          <div class="hint">nokcam · временная ссылка живого просмотра · до 5 минут</div>
+        </div></div>
+        <script>
+        (function(){
+          var zoom=1.0,torch=false,base='$apiBase';
+          function post(path,body){return fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(function(r){return r.json()}).catch(function(){return null})}
+          document.getElementById('torch').onclick=function(){var b=this;torch=!torch;post('/torch',{on:torch}).then(function(r){if(r&&r.ok===false)torch=!torch;b.className=torch?'on':''})};
+          document.getElementById('switch').onclick=function(){post('/switch',{});var img=document.getElementById('v');setTimeout(function(){img.src='$streamSrc&t='+Date.now()},800)};
+          function setZ(z){zoom=Math.max(1,Math.min(4,z));document.getElementById('zr').textContent=zoom.toFixed(1)+'×';post('/zoom',{ratio:zoom})}
+          document.getElementById('zin').onclick=function(){setZ(zoom+0.5)};
+          document.getElementById('zout').onclick=function(){setZ(zoom-0.5)};
+          document.getElementById('reload').onclick=function(){document.getElementById('v').src='$streamSrc&t='+Date.now()};
+          document.getElementById('v').onerror=function(){var i=this;setTimeout(function(){i.src='$streamSrc&t='+Date.now()},2000)};
+        })();
+        </script></body></html>
+    """.trimIndent()
 
     private fun respondHtml(out: OutputStream, code: Int, html: String) {
         val bytes = html.toByteArray(Charsets.UTF_8)
