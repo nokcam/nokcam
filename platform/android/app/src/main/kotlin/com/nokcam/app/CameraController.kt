@@ -355,12 +355,12 @@ class CameraController(
                         onNewAlert(alertId)
                     }, 400)
                 } else {
-                    // Даём 400 мс, чтобы быстрое движение, задевшее край кадра, вошло в объектив,
-                    // и выбираем из буфера кадр с максимальным изменением относительно фона.
+                    // Даём 2.5 с, чтобы серия взмахов вошла в объектив (детектор может среагировать
+                    // на первый край руки за секунды до основного движения), и берём кадр с пиком изменения.
                     mainHandler.postDelayed({
                         captureSnapshotFromBuffer(alertId)
                         onNewAlert(alertId)
-                    }, 400L)
+                    }, 2_500L)
                     startAlertRecording(alertId)
                 }
             } else if (motion == 1) {
