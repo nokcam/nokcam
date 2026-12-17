@@ -256,6 +256,18 @@ class CameraController(
         }
     }
 
+    /** При зависании потока возвращаем Preview в сессию: на части HAL отвязка Preview может останавливать кадры. */
+    fun forcePreviewForRecovery() {
+        previewStreamEnabled = true
+        mainHandler.post {
+            val provider = cameraProvider ?: return@post
+            if (activeCamera == null) return@post
+            applyPreviewBinding(provider, lastBoundSelector ?: selectorFor(provider))
+        }
+    }
+
+    fun isPreviewBound(): Boolean = previewStreamBound
+
     fun setEmergencyRecording(active: Boolean) {
         videoRecorder.eventDurationSecs = eventClipSecs
         if (!active) {

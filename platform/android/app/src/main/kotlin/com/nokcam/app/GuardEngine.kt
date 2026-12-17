@@ -43,6 +43,8 @@ object GuardEngine {
     private var cameraRunning = false
     @Volatile private var cameraStartedAtMs = 0L
     @Volatile private var cameraStallCount = 0
+    @Volatile private var lastLensSwitchAtMs = 0L
+    @Volatile private var cameraStallNotified = false
     @Volatile private var recordAudioWanted = false
     private var motionMonitor: MotionSensorMonitor? = null
     @Volatile private var cachedTgIp: String? = null
@@ -889,6 +891,11 @@ object GuardEngine {
                 val noFramesEver = lastFrame == 0L && cameraStartedAtMs > 0L && now - cameraStartedAtMs > 15_000L
                 val stalled = lastFrame > 0L && now - lastFrame > 12_000L
                 if (noFramesEver || stalled) {
+                    // Если видоискатель был отвязан для экономии — возвращаем его: на части HAL это восстанавливает кадры.
+                    if (cameraController?.isPreviewBound() == false) {
+                        Log.w("nokcam", "CAM-01: возвращаем Preview в сессию перед перезапуском")
+                        cameraController?.forcePreviewForRecovery()
+                    }
                     cameraStallCount++
                     cameraController?.lastAnalysisAtMs = now
                     cameraStartedAtMs = now
@@ -899,20 +906,27 @@ object GuardEngine {
                     } else {
                         cameraStallCount = 0
                         val cams = cameraController?.listCameras().orEmpty()
-                        if (cams.size > 1) {
+                        // Не крутим объективы по кругу: переключаем не чаще одного раза в 15 минут.
+                        if (cams.size > 1 && now - lastLensSwitchAtMs > 15 * 60_000L) {
+                            lastLensSwitchAtMs = now
                             Log.w("nokcam", "CAM-01: перезапуск не помог — переключаемся на вторую камеру")
                             val cur = cameraController?.selectedCameraId
                             val next = cams.firstOrNull { it.id != cur } ?: cams.first()
                             switchCamera(next.id)
+                        } else if (!cameraStallNotified) {
+                            cameraStallNotified = true
                             val tk = SecretStore(ctx).getToken()
                             val owner = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
                             if (tk != null && owner != 0L) {
                                 ioExecutor.execute {
-                                    sendTg(ctx, tk, owner, "📷 Основная камера не отвечала — автоматически переключились на «${next.id}».", tech = true)
+                                    sendTg(ctx, tk, owner, "📷 Камера временно не выдаёт кадры (возможно, система ограничила фоновый доступ). Откройте nokcam на этом устройстве один раз — работа восстановится автоматически.", tech = true)
                                 }
                             }
                         }
                     }
+                } else if (lastFrame > 0L && now - lastFrame < 3_000L && now - cameraStartedAtMs > 60_000L) {
+                    // Полный сброс счётчиков и флага уведомления только после минуты стабильной съёмки.
+                    cameraStallNotified = false
                 }
             }
             if (System.currentTimeMillis() - lastClockCheckAt > 10 * 60_000L) {
