@@ -402,6 +402,7 @@ object LanHubServer {
                                     val oldHubP2p = prefs.getString("hub_p2p", "").orEmpty()
                                     if (newHubP2p != null && newHubP2p != oldHubP2p) {
                                         val newHubId = try { JSONObject(newHubP2p).optString("id", "") } catch (_: Exception) { "" }
+                                        NativeBridge.allowHubRecoveryWindow(0L)
                                         prefs.edit().putString("hub_p2p", newHubP2p)
                                             .apply {
                                                 if (newHubId.isNotBlank()) putString("hub_endpoint_id", newHubId)
@@ -554,6 +555,14 @@ object LanHubServer {
                     method == "GET" && path == "/lab/pair_payload" && BuildConfig.DEBUG -> {
                         // Только debug-сборка: выдача токена сопряжения для автоматизации стенда без сканирования камерой.
                         respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("payload", buildPairingPayload(ctx)))
+                    }
+                    method == "GET" && path == "/lab/hub_recovery" && BuildConfig.DEBUG -> {
+                        // Только debug-сборка: экспорт кода восстановления для автотеста Б14.
+                        respond(s.getOutputStream(), 200, GuardEngine.exportHubRecoveryCode(ctx))
+                    }
+                    method == "POST" && path == "/lab/hub_recovery" && BuildConfig.DEBUG -> {
+                        // Только debug-сборка: восстановление головного устройства по коду для автотеста Б14.
+                        respond(s.getOutputStream(), 200, GuardEngine.restoreHubFromCode(ctx, JSONObject(body).optString("code", "")))
                     }
                     method == "POST" && path == "/lab/pair" && BuildConfig.DEBUG -> {
                         // Только debug-сборка: приём токена сопряжения по ADB (adb forward) без открытия камеры сканера.

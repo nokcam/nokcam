@@ -112,6 +112,9 @@ object NativeBridge {
     external fun startP2pClient(hubAddrJson: String): String
 
     @JvmStatic
+    external fun allowHubRecoveryWindow(durationMs: Long)
+
+    @JvmStatic
     external fun getP2pStatus(): String
 
     @JvmStatic
