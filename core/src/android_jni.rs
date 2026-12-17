@@ -16,6 +16,22 @@ use crate::telegram::{BotConfig, BotEngine, HttpTransport, Transport};
 /// IPv4-адрес api.telegram.org, полученный через штатный резолвер Android (обновляется при смене сети).
 static TELEGRAM_IPS: std::sync::RwLock<Vec<std::net::IpAddr>> = std::sync::RwLock::new(Vec::new());
 
+/// До какого времени камера принимает входящий P2P от нового ключа головного устройства (Б14).
+/// HTTP-уровень всё равно требует shared_secret и совпадающий system_id.
+static HUB_RECOVERY_UNTIL_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_allowHubRecoveryWindow(
+    _env: JNIEnv,
+    _class: JClass,
+    duration_ms: jlong,
+) {
+    HUB_RECOVERY_UNTIL_MS.store(
+        now_ms() + duration_ms.max(0),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 fn make_telegram_transport(token: String) -> HttpTransport {
     let ips = TELEGRAM_IPS.read().map(|g| g.clone()).unwrap_or_default();
     HttpTransport::with_api_root_and_ips("https://api.telegram.org", token, ips)
@@ -1214,10 +1230,20 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pClient(
     let hub_id = serde_json::from_str::<iroh::EndpointAddr>(&addr_str)
         .map(|a| a.id.to_string())
         .unwrap_or_default();
-    let allow: crate::p2p::PeerAllowlist =
-        std::sync::Arc::new(move |peer_id| !hub_id.is_empty() && peer_id == hub_id);
+    let allow: crate::p2p::PeerAllowlist = std::sync::Arc::new(move |peer_id| {
+        (!hub_id.is_empty() && peer_id == hub_id)
+            || HUB_RECOVERY_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed) > now_ms()
+    });
     // У клиентского туннеля всегда постоянный ключ из p2p_client_key.bin: хаб узнаёт камеру
     // по публичному ключу даже после сброса зависшего туннеля при смене сети.
+    // Сначала гасим прежний узел с этим же ключом: иначе релей n0 видит два одновременных
+    // EndpointId и разрывает обе сессии («Another endpoint connected with the same endpoint id»).
+    if let Ok(mut guard) = p2p_client_cell().lock() {
+        if let Some(old) = guard.take() {
+            old.shutdown();
+            std::thread::sleep(std::time::Duration::from_millis(350));
+        }
+    }
     let key_res = crate::p2p::load_or_create_client_key(&root);
     let started = key_res
         .and_then(|key| crate::p2p::P2pNode::start_with_key(key, Some(&addr_str), 47833, allow));

@@ -2003,117 +2003,11 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        /**
-         * Код восстановления хаба с камеры (Б14): позволяет новому хабу после полной переустановки
-         * принять ту же систему и разослать камерам свой новый P2P-адрес без пересопряжения каждой камеры.
-         * Секрет не логируется; код показывается только в разблокированном UI.
-         */
         @JavascriptInterface
-        fun exportHubRecoveryCode(): String {
-            return try {
-                val lan = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-                val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
-                val systemId = sync.optString("system_id", "")
-                val secret = secretStore.getSecret("hub_shared_secret").orEmpty()
-                if (systemId.isBlank() || secret.isBlank()) {
-                    return org.json.JSONObject().put("ok", false)
-                        .put("error", "Камера ещё не сопряжена с системой").toString()
-                }
-                val selfId = lan.getString("device_id", "").orEmpty()
-                val selfP2p = P2pTransport.clientPeerAddrJson() ?: P2pTransport.peerAddrJson().orEmpty()
-                val peers = org.json.JSONArray()
-                var selfAdded = false
-                val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
-                if (devices != null) {
-                    for (i in 0 until devices.length()) {
-                        val d = devices.optJSONObject(i) ?: continue
-                        if (d.optString("role") == "Console") continue
-                        if (d.optString("id") == selfId) {
-                            d.put("p2p_addr", selfP2p)
-                            selfAdded = true
-                        }
-                        peers.put(d)
-                    }
-                }
-                if (!selfAdded && selfId.isNotEmpty()) {
-                    peers.put(org.json.JSONObject()
-                        .put("id", selfId)
-                        .put("name", sync.optString("place_name", android.os.Build.MODEL))
-                        .put("role", "Camera")
-                        .put("zone", lan.getString("local_zone", "Основная"))
-                        .put("p2p_addr", selfP2p))
-                }
-                val payload = org.json.JSONObject()
-                    .put("v", 1)
-                    .put("kind", "hub_recovery")
-                    .put("system_id", systemId)
-                    .put("shared_secret", secret)
-                    .put("epoch", sync.optLong("epoch", 1L) + 1L)
-                    .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray())
-                    .put("peers", peers)
-                val encoded = android.util.Base64.encodeToString(
-                    payload.toString().toByteArray(Charsets.UTF_8),
-                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP,
-                )
-                org.json.JSONObject().put("ok", true).put("code", "NOKREC1.$encoded").toString()
-            } catch (e: Exception) {
-                android.util.Log.w("nokcam", "Ошибка экспорта кода восстановления хаба: ${e.message}")
-                org.json.JSONObject().put("ok", false).put("error", e.message ?: "export error").toString()
-            }
-        }
+        fun exportHubRecoveryCode(): String = GuardEngine.exportHubRecoveryCode(applicationContext).toString()
 
         @JavascriptInterface
-        fun restoreHubFromCode(rawCode: String): String {
-            return try {
-                val code = rawCode.trim().removePrefix("NOKREC1.")
-                val json = org.json.JSONObject(String(android.util.Base64.decode(code, android.util.Base64.URL_SAFE), Charsets.UTF_8))
-                if (json.optString("kind") != "hub_recovery") throw IllegalArgumentException("bad kind")
-                val systemId = json.optString("system_id", "")
-                val secret = json.optString("shared_secret", "")
-                if (systemId.isBlank() || secret.isBlank()) throw IllegalArgumentException("empty ticket")
-                val current = org.json.JSONObject(NativeBridge.getHubSyncJson())
-                val currentDevices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
-                val hasOwnSystem = currentDevices != null && currentDevices.length() > 0 &&
-                    current.optString("system_id", "") != systemId &&
-                    current.optString("system_id", "").isNotEmpty()
-                if (hasOwnSystem) {
-                    return org.json.JSONObject().put("ok", false)
-                        .put("error", "На этом устройстве уже есть своя система. Сбросьте её перед восстановлением чужого хаба.").toString()
-                }
-                val epoch = json.optLong("epoch", current.optLong("epoch", 1L) + 1L)
-                val order = json.optJSONArray("successor_order") ?: org.json.JSONArray()
-                val peers = json.optJSONArray("peers") ?: org.json.JSONArray()
-                NativeBridge.adoptSystemTicket("Hub", systemId, secret, epoch, order.toString(), System.currentTimeMillis())
-                val imported = NativeBridge.importHubDevices(peers.toString())
-                getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
-                    .putString("local_role", "Hub")
-                    .putLong("epoch", epoch)
-                    .putString("successor_order", order.toString())
-                    .putString("peer_directory", peers.toString())
-                    .remove("hub_ip").remove("hub_p2p").remove("hub_endpoint_id")
-                    .apply()
-                Thread {
-                    try {
-                        P2pTransport.stop()
-                        P2pTransport.ensureHub(applicationContext)
-                        val deadline = System.currentTimeMillis() + 3_000L
-                        while (System.currentTimeMillis() < deadline) {
-                            val addr = P2pTransport.peerAddrJson().orEmpty()
-                            if (addr.contains("\"Relay\"")) break
-                            Thread.sleep(150)
-                        }
-                        GuardEngine.announceHubPresence(applicationContext)
-                    } catch (e: Exception) {
-                        android.util.Log.w("nokcam", "Ошибка запуска восстановленного хаба: ${e.message}")
-                    }
-                }.start()
-                android.util.Log.i("nokcam", "Хаб восстановлен по коду камеры: импортировано камер $imported")
-                org.json.JSONObject().put("ok", true).put("cameras", imported).toString()
-            } catch (e: Exception) {
-                android.util.Log.w("nokcam", "Ошибка восстановления хаба по коду: ${e.message}")
-                org.json.JSONObject().put("ok", false).put("error", "Неверный или повреждённый код восстановления").toString()
-            }
-        }
+        fun restoreHubFromCode(rawCode: String): String = GuardEngine.restoreHubFromCode(applicationContext, rawCode).toString()
 
         @JavascriptInterface
         fun getPeerThumb(deviceId: String): String {
