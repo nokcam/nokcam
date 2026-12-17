@@ -63,6 +63,9 @@ pub struct PeerTelemetry {
     pub plugged: bool,
     #[serde(default)]
     pub free_storage_mb: Option<u64>,
+    /// Доступные объективы камеры: "back", "front", "other".
+    #[serde(default)]
+    pub lenses: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

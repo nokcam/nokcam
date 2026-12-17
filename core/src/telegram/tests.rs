@@ -385,6 +385,27 @@ fn target_picker_routes_snapshot_siren_and_voice_to_selected_device() {
     );
 }
 
+#[test]
+fn snapshot_lens_picker_routes_front_camera() {
+    let (mut bot, _) = engine_with_family();
+    let actions = bot.handle_updates(&[callback("cb-lens", 1, "t:snap_lens:cam-42")], 10_000);
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        BotAction::RequestLensPicker { device_id, .. } if device_id == "cam-42"
+    )));
+
+    let actions = bot.handle_updates(&[callback("cb-front", 1, "t:snap:front:cam-42")], 10_500);
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        BotAction::TargetCommand {
+            target,
+            action: super::TargetAction::Snapshot,
+            lens: Some(lens),
+            ..
+        } if target == "cam-42" && lens == "front"
+    )));
+}
+
 /// Минимальный локальный HTTP-сервер Bot API на 127.0.0.1 для проверки реального HTTP-обмена.
 fn spawn_local_bot_api(status_code: u16) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
