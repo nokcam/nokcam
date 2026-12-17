@@ -433,7 +433,9 @@ class VideoRecorder(
 
     companion object {
         const val SEGMENT_DURATION_SECS = 60L
-        const val RING_SEGMENT_MS = 2_000L
+        // 4-секундный сегмент: на MIUI за 2 с под нагрузкой события кодировщик иногда не выдаёт keyframe,
+        // и Media3Muxer оставляет файл пустым. За 4 с ключевой кадр гарантированно попадает в сегмент.
+        const val RING_SEGMENT_MS = 4_000L
         const val RING_KEEP_SEGMENTS = 3
     }
 }
