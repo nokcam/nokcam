@@ -81,9 +81,7 @@ class BootReceiver : BroadcastReceiver() {
     private fun openRecoveryIntent(context: Context) = android.app.PendingIntent.getActivity(
         context,
         77,
-        Intent(context, MainActivity::class.java)
-            .putExtra(MainActivity.EXTRA_BOOT_RECOVERY, true)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        MainActivity.createLaunchIntent(context).putExtra(MainActivity.EXTRA_BOOT_RECOVERY, true),
         android.app.PendingIntent.FLAG_UPDATE_CURRENT or
             (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0),
     )
@@ -115,9 +113,8 @@ class BootReceiver : BroadcastReceiver() {
                         launched = true
                         try {
                             context.startActivity(
-                                Intent(context, MainActivity::class.java)
-                                    .putExtra(MainActivity.EXTRA_BOOT_RECOVERY, true)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                                MainActivity.createLaunchIntent(context)
+                                    .putExtra(MainActivity.EXTRA_BOOT_RECOVERY, true),
                             )
                             Log.i("nokcam", "Окно восстановления поднято после отрисовки оверлея")
                         } catch (e: RuntimeException) {

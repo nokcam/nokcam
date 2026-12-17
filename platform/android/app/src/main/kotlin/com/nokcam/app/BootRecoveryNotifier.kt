@@ -38,8 +38,7 @@ object BootRecoveryNotifier {
         val openIntent = PendingIntent.getActivity(
             ctx,
             0,
-            Intent(ctx, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            MainActivity.createLaunchIntent(ctx),
             PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0),
         )
@@ -84,9 +83,7 @@ object BootRecoveryNotifier {
         val openIntent = PendingIntent.getActivity(
             ctx,
             0,
-            Intent(ctx, MainActivity::class.java)
-                .putExtra(MainActivity.EXTRA_BOOT_RECOVERY, true)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            MainActivity.createLaunchIntent(ctx).putExtra(MainActivity.EXTRA_BOOT_RECOVERY, true),
             PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0),
         )

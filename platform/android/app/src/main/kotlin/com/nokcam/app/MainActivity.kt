@@ -28,6 +28,14 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         const val EXTRA_BOOT_RECOVERY = "com.nokcam.app.EXTRA_BOOT_RECOVERY"
+
+        /** Единый launch-интент: без ACTION_MAIN/CATEGORY_LAUNCHER система создаёт вторую карточку в recents. */
+        fun createLaunchIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                action = Intent.ACTION_MAIN
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
     }
 
     @Volatile private var userInteracted = false
