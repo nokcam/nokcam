@@ -355,9 +355,13 @@ class CameraController(
                         onNewAlert(alertId)
                     }, 400)
                 } else {
-                    captureSnapshotFromBuffer(alertId)
+                    // Даём 400 мс, чтобы быстрое движение, задевшее край кадра, вошло в объектив,
+                    // и выбираем из буфера кадр с максимальным изменением относительно фона.
+                    mainHandler.postDelayed({
+                        captureSnapshotFromBuffer(alertId)
+                        onNewAlert(alertId)
+                    }, 400L)
                     startAlertRecording(alertId)
-                    onNewAlert(alertId)
                 }
             } else if (motion == 1) {
                 motionLatched = true
@@ -476,14 +480,10 @@ class CameraController(
                 val sortedLuma = colorFrameBuffer.map { it.luma }.sorted()
                 val medianLuma = sortedLuma[sortedLuma.size / 2]
                 val last = colorFrameBuffer.lastOrNull()
-                // Детектор срабатывает за 0.1–0.2 с: при шаге 150 мс последний кадр уже содержит объект.
-                // Если последний кадр совпадает с фоном (быстрое движение ушло), берём кадр с пиковым изменением.
-                if (last != null && kotlin.math.abs(last.luma - medianLuma) >= 2f) {
-                    last
-                } else {
-                    val peak = colorFrameBuffer.maxByOrNull { kotlin.math.abs(it.luma - medianLuma) }
-                    if (peak != null && kotlin.math.abs(peak.luma - medianLuma) >= 6f) peak else last
-                }
+                // Берём кадр с пиковым изменением яркости относительно фона буфера, а не слепо последний:
+                // за 400 мс выдержки в буфере есть и пустые кадры до входа объекта, и сам объект.
+                val peak = colorFrameBuffer.maxByOrNull { kotlin.math.abs(it.luma - medianLuma) }
+                if (peak != null && kotlin.math.abs(peak.luma - medianLuma) >= 4f) peak else last
             }
         }
         if (frame == null || now - frame.timestampMs > 2_500L) {

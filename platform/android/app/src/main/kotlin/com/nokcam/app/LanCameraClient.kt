@@ -180,6 +180,48 @@ object LanCameraClient {
         return JSONObject().put("ok", false).put("error", "Камера недоступна по сети")
     }
 
+    /** Потоковая отправка склеенного ролика на головное устройство для пересылки в Telegram. */
+    fun uploadEventVideo(ctx: Context, file: File, alertId: String): Boolean {
+        val app = ctx.applicationContext
+        val prefs = app.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        if (!isPaired(app) || !file.exists()) return false
+        val secret = hubSecret(app)?.takeIf { it.isNotBlank() } ?: return false
+        val size = file.length().toInt()
+        if (size <= 0 || size > 40_000_000) return false
+        val hubIp = prefs.getString("hub_ip", "").orEmpty()
+        val bases = mutableListOf<String>()
+        if (hubIp.isNotBlank() && GuardEngine.isOnWifi(app)) bases.add("http://$hubIp:${LanHubServer.PORT}")
+        val port = P2pTransport.restoreIfNeeded(app)
+        if (port > 0) bases.add("http://127.0.0.1:$port")
+        for (base in bases) {
+            val conn = try {
+                (URL("$base/remote/event_video").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 5_000
+                    readTimeout = 20_000
+                    doOutput = true
+                    setFixedLengthStreamingMode(size)
+                    setRequestProperty("Content-Type", "application/octet-stream")
+                    setRequestProperty("X-Nokcam-Token", secret)
+                    setRequestProperty("X-Nokcam-Alert-Id", alertId)
+                }
+            } catch (e: Exception) {
+                continue
+            }
+            try {
+                file.inputStream().use { input -> conn.outputStream.use { output -> input.copyTo(output, 64 * 1024) } }
+                val ok = conn.responseCode == 200
+                conn.disconnect()
+                if (ok) return true
+            } catch (e: Exception) {
+                Log.w(TAG, "Пересылка ролика $alertId через $base не удалась: ${e.message}")
+            } finally {
+                conn.disconnect()
+            }
+        }
+        return false
+    }
+
     private fun hubSecret(ctx: Context): String? {
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         val store = SecretStore(ctx)
