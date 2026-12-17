@@ -73,6 +73,7 @@ object GuardEngine {
         liveSessionActive = active
         if (!active && !homePreviewActive) latestLiveJpeg = null
         applyPreviewEnabled()
+        updatePreviewStreamBinding()
         updateSmoothLoop()
     }
 
@@ -329,6 +330,7 @@ object GuardEngine {
             }
             previewView?.visibility = android.view.View.VISIBLE
             cameraStartedAtMs = System.currentTimeMillis()
+            updatePreviewStreamBinding()
             cameraController?.start()
             cameraRunning = true
         }
@@ -697,6 +699,14 @@ object GuardEngine {
     fun setUiForeground(foreground: Boolean) {
         uiForeground = foreground
         applyPreviewEnabled()
+        updatePreviewStreamBinding()
+    }
+
+    /** Видоискатель CameraX нужен только на включённом экране или при живом эфире; детектору и записи он не нужен. */
+    private fun updatePreviewStreamBinding() {
+        val needed = uiForeground || liveSessionActive ||
+            WebRtcSession.isOutgoingActive() || H264StreamSession.active
+        cameraController?.setPreviewStreamEnabled(needed)
     }
 
     private fun applyPreviewEnabled() {
