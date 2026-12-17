@@ -416,7 +416,7 @@ object LanHubServer {
                                 // Возобновление сессии: прежний хаб вернулся в 15-минутное окно после краткого
                                 // обрыва с тем же ключом iroh и той же системой — уступаем ему роль с новой эпохой.
                                 if (prefs.getString("local_role", "Hub") == "Hub" &&
-                                    LanCameraClient.isPaired(ctx) &&
+                                    !prefs.getString("hub_endpoint_id", "").isNullOrEmpty() &&
                                     incomingHubP2pId.isNotBlank() &&
                                     incomingHubP2pId == prefs.getString("hub_endpoint_id", "") &&
                                     req.optString("system_id", "").isNotEmpty() &&
