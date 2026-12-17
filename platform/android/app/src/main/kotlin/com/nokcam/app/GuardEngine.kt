@@ -1117,7 +1117,7 @@ object GuardEngine {
                 ioExecutor.execute {
                     try {
                         if (!P2pTransport.status().optBoolean("running")) {
-                            if (hasCameras) {
+                            if (hasCameras && !paired) {
                                 P2pTransport.ensureHub(ctx)
                                 announceHubPresence(ctx)
                             }
