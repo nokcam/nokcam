@@ -622,26 +622,38 @@ class CameraController(
         } catch (e: Exception) { "Камера" }
 
     fun takeManualSnapshot(onSaved: (File) -> Unit) {
-        val capture = imageCapture
-        if (capture == null) {
-            Log.w("nokcam", "Ручной снимок невозможен: камера ещё не завершила инициализацию")
-            return
-        }
-        val dir = File(context.filesDir, "events/snapshots").apply { mkdirs() }
-        val file = File(dir, "manual_${dateFormat.format(Date())}.jpg")
-        capture.takePicture(
-            ImageCapture.OutputFileOptions.Builder(file).build(),
-            ContextCompat.getMainExecutor(context),
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    Thread { MediaStamper.stampJpeg(file, currentPlaceName()) }.start()
-                    onSaved(file)
-                }
-                override fun onError(exception: ImageCaptureException) {
-                    Log.e("nokcam", "Не удалось сохранить ручной снимок", exception)
-                }
-            },
-        )
+        // Камера могла только начать подниматься по команде startCamera(): ждём готовности до 4 с,
+        // иначе снимок молча терялся при холодном старте.
+        Thread {
+            var capture = imageCapture
+            val deadline = System.currentTimeMillis() + 4_000L
+            while (capture == null && System.currentTimeMillis() < deadline) {
+                Thread.sleep(200)
+                capture = imageCapture
+            }
+            val ready = capture
+            if (ready == null) {
+                Log.w("nokcam", "Ручной снимок невозможен: камера не инициализировалась за 4 с")
+                return@Thread
+            }
+            ContextCompat.getMainExecutor(context).execute {
+                val dir = File(context.filesDir, "events/snapshots").apply { mkdirs() }
+                val file = File(dir, "manual_${dateFormat.format(Date())}.jpg")
+                ready.takePicture(
+                    ImageCapture.OutputFileOptions.Builder(file).build(),
+                    ContextCompat.getMainExecutor(context),
+                    object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                            Thread { MediaStamper.stampJpeg(file, currentPlaceName()) }.start()
+                            onSaved(file)
+                        }
+                        override fun onError(exception: ImageCaptureException) {
+                            Log.e("nokcam", "Не удалось сохранить ручной снимок", exception)
+                        }
+                    },
+                )
+            }
+        }.start()
     }
 
     private fun captureSnapshot(alertId: String) {
