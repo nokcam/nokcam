@@ -837,7 +837,7 @@ object GuardEngine {
             }
             // Автовозобновление камеры после перезагрузки или перезапуска процесса без открытия окна.
             cameraController?.setRingBufferEnabled(guardMode != "off")
-            val pwr = readPowerStatus()
+            val pwr = readPowerStatusCached()
             updateLowBatterySleep(ctx, pwr, guardMode)
             val pwrText = when {
                 pwr.insufficient -> "⚠️ Кабель не справляется: ${pwr.levelPct} %"
@@ -1441,6 +1441,20 @@ object GuardEngine {
                 }
             }
         }
+    }
+
+    @Volatile private var cachedPowerStatus: PowerStatus? = null
+    @Volatile private var lastPowerReadAtMs = 0L
+
+    /** Чтение батареи раз в 15 с вместо каждых 2 с: не дёргаем system_server лишними Binder-вызовами. */
+    private fun readPowerStatusCached(): PowerStatus {
+        val now = System.currentTimeMillis()
+        val cached = cachedPowerStatus
+        if (cached != null && now - lastPowerReadAtMs < 15_000L) return cached
+        val fresh = readPowerStatus()
+        cachedPowerStatus = fresh
+        lastPowerReadAtMs = now
+        return fresh
     }
 
     fun readPowerStatus(): PowerStatus {
