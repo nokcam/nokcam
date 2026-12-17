@@ -125,6 +125,9 @@ object NativeBridge {
     external fun shouldAutoArmPeer(deviceId: String): Boolean
 
     @JvmStatic
+    external fun editTelegramGuardPanel(token: String, chatId: Long, messageId: Long): String
+
+    @JvmStatic
     external fun initP2pContext(appContext: android.content.Context)
 
     @JvmStatic

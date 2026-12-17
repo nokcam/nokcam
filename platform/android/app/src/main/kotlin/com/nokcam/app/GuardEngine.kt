@@ -1380,6 +1380,28 @@ object GuardEngine {
                                     if (r.optBoolean("ok")) {
                                         NativeBridge.notePeerGuard(devId, devArmed, System.currentTimeMillis())
                                     }
+                                    val mid = deviceGuard.optLong("message_id", 0L)
+                                    if (mid > 0L) {
+                                        NativeBridge.editTelegramGuardPanel(token, deviceGuard.optLong("chat_id", 0L), mid)
+                                    }
+                                }
+                            }
+                            val localGuard = action.optJSONObject("local_guard")
+                            if (localGuard != null) {
+                                val armLocal = localGuard.optBoolean("arm", true)
+                                if (armLocal) {
+                                    NativeBridge.armNowWithReason("owner_telegram")
+                                    startCamera()
+                                } else {
+                                    cancelPendingLocalArm()
+                                    NativeBridge.disarmWithReason("owner_telegram")
+                                }
+                                ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
+                                    .edit().putBoolean("guard_armed", armLocal).apply()
+                                GuardFlags.setArmed(ctx, armLocal)
+                                val mid = localGuard.optLong("message_id", 0L)
+                                if (mid > 0L) {
+                                    NativeBridge.editTelegramGuardPanel(token, localGuard.optLong("chat_id", 0L), mid)
                                 }
                             }
                             when (action.optString("siren")) {

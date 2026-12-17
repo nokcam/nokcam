@@ -57,6 +57,42 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_configureTelegramMenu(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_editTelegramGuardPanel(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+    chat_id: jlong,
+    message_id: jlong,
+) -> jstring {
+    let Ok(raw) = env.get_string(&token) else {
+        return to_jstring(env, r#"{"ok":false}"#.to_string());
+    };
+    let Some(cell) = runtime().get() else {
+        return to_jstring(env, r#"{"ok":false}"#.to_string());
+    };
+    let transport = make_telegram_transport(raw.into());
+    let Ok(rt) = cell.lock() else {
+        return to_jstring(env, r#"{"ok":false}"#.to_string());
+    };
+    let (text, markup) = build_guard_panel(&rt, crate::telegram::Role::Full);
+    match transport.call(
+        "editMessageText",
+        &serde_json::json!({
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": text,
+            "reply_markup": markup,
+        }),
+    ) {
+        Ok(_) => to_jstring(env, r#"{"ok":true}"#.to_string()),
+        Err(e) => {
+            let msg = format!("{e:?}").replace('"', "'");
+            to_jstring(env, format!(r#"{{"ok":false,"error":"{msg}"}}"#))
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_setTelegramResolvedIp(
     mut env: JNIEnv,
     _class: JClass,
@@ -2223,6 +2259,24 @@ fn build_guard_panel(rt: &CoreRuntime, role: crate::telegram::Role) -> (String, 
         return (text, serde_json::json!({"inline_keyboard": []}));
     }
     let mut rows = Vec::new();
+    // Первой кнопкой идёт собственная камера головного устройства — ею тоже можно управлять отдельно.
+    let hub_icon = match rt.guard {
+        GuardMode::Armed { .. } => "🟢",
+        GuardMode::Arming { .. } => "🟡",
+        GuardMode::Off => "⚪",
+    };
+    let hub_label = if rt.devices.local_model.is_empty() {
+        format!("{hub_icon} {} (головное)", rt.settings.place_name)
+    } else {
+        format!(
+            "{hub_icon} {} · {} (головное)",
+            rt.devices.local_model, rt.settings.place_name
+        )
+    };
+    rows.push(serde_json::json!([{
+        "text": hub_label,
+        "callback_data": "g:hub:toggle",
+    }]));
     for d in &rt.devices.devices {
         if d.role == crate::devices::DeviceRole::Console {
             continue;
@@ -2549,8 +2603,9 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                         }
                     }
                     crate::telegram::BotAction::SetDeviceGuard {
-                        chat_id: _,
+                        chat_id,
                         device_id,
+                        message_id,
                     } => {
                         let target_armed = cell
                             .lock()
@@ -2564,8 +2619,22 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                             })
                             .unwrap_or(true);
                         actions_json.push(format!(
-                            r#"{{"device_guard":{{"device_id":{},"armed":{target_armed}}}}}"#,
-                            serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".into())
+                            r#"{{"device_guard":{{"device_id":{},"armed":{target_armed},"chat_id":{chat_id},"message_id":{}}}}}"#,
+                            serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".into()),
+                            message_id.unwrap_or(0),
+                        ));
+                    }
+                    crate::telegram::BotAction::ToggleLocalGuard {
+                        chat_id,
+                        message_id,
+                    } => {
+                        let arm = cell
+                            .lock()
+                            .map(|rt| !matches!(rt.guard, GuardMode::Armed { .. }))
+                            .unwrap_or(true);
+                        actions_json.push(format!(
+                            r#"{{"local_guard":{{"arm":{arm},"chat_id":{chat_id},"message_id":{}}}}}"#,
+                            message_id.unwrap_or(0),
                         ));
                     }
                     crate::telegram::BotAction::SendInvite { chat_id, code } => {
