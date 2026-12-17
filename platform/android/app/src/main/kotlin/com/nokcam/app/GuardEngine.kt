@@ -1464,6 +1464,10 @@ object GuardEngine {
                             if (remoteCmd != null) {
                                 handleTelegramRemoteCommand(ctx, token, remoteCmd)
                             }
+                            val liveTunnel = action.optJSONObject("live_tunnel")
+                            if (liveTunnel != null) {
+                                openTelegramLiveTunnel(ctx, token, liveTunnel)
+                            }
                             if (action.optBoolean("local_switch_camera")) {
                                 val cameras = listCameras()
                                 val currentId = selectedCameraId()
@@ -1482,6 +1486,75 @@ object GuardEngine {
     }
 
     @Volatile private var lastAutoVideoSentAtMs = 0L
+
+    /** Поднимает временный HTTPS-туннель без регистрации и присылает кнопку живого просмотра в Telegram (Б17). */
+    private fun openTelegramLiveTunnel(ctx: Context, token: String, cmd: org.json.JSONObject) {
+        val target = cmd.optString("target", "hub")
+        val chatId = cmd.optLong("chat_id", 0L)
+        if (chatId == 0L) return
+        val publicBase = LiveTunnel.start(LanHubServer.PORT)
+        if (publicBase == null) {
+            // Туннельный сервис недоступен — честно откатываемся на живой 15-секундный фрагмент.
+            NativeBridge.sendTelegramMessage(token, chatId, "Временный туннель сейчас недоступен — присылаю живой видеофрагмент.", false)
+            if (target == "hub") {
+                val clip = captureLiveClipCopy()
+                if (clip != null) {
+                    NativeBridge.sendTelegramVideo(token, chatId, "🎥 Вживую · последние секунды", clip.absolutePath)
+                    clip.delete()
+                }
+            } else {
+                val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+                val dev = devices?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.firstOrNull { it.optString("id") == target }
+                }
+                if (dev != null) {
+                    LanCameraClient.callCamera(ctx, dev, "/remote/live_clip", org.json.JSONObject(), LanHubServer.sharedSecret)
+                }
+            }
+            return
+        }
+        if (target == "hub") {
+            startCamera()
+            onLiveSessionChanged(true)
+            val sessionToken = org.json.JSONObject(NativeBridge.startLiveSession("hub")).optString("token", "")
+            if (sessionToken.isBlank()) {
+                LiveTunnel.stop()
+                NativeBridge.sendTelegramMessage(token, chatId, "Не удалось открыть сеанс просмотра на головном устройстве.", false)
+                return
+            }
+            val url = "$publicBase/live/$sessionToken"
+            val place = try { org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name") } catch (_: Exception) { "Камера" }
+            NativeBridge.sendTelegramUrlButton(
+                token, chatId,
+                "🎥 Живой просмотр · $place (головное)\nСсылка действует 5 минут и работает в любом браузере. Поток идёт напрямую с вашего устройства.",
+                url, "🎥 Смотреть вживую",
+            )
+        } else {
+            val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+            val dev = devices?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.firstOrNull { it.optString("id") == target }
+            }
+            if (dev == null) {
+                LiveTunnel.stop()
+                NativeBridge.sendTelegramMessage(token, chatId, "Камера не найдена в реестре.", false)
+                return
+            }
+            val res = LanCameraClient.callCamera(ctx, dev, "/remote/live", org.json.JSONObject(), LanHubServer.sharedSecret)
+            val sessionToken = res.optString("token", "")
+            if (!res.optBoolean("ok") || sessionToken.isBlank()) {
+                LiveTunnel.stop()
+                NativeBridge.sendTelegramMessage(token, chatId, "⚠️ Камера ${dev.optString("name")} не открыла сеанс просмотра.", false)
+                return
+            }
+            val url = "$publicBase/hub/watch/$target/$sessionToken"
+            val label = dev.optString("name", target)
+            NativeBridge.sendTelegramUrlButton(
+                token, chatId,
+                "🎥 Живой просмотр · $label\nСсылка действует 5 минут и работает в любом браузере. Поток идёт с камеры через ваше головное устройство.",
+                url, "🎥 Смотреть вживую",
+            )
+        }
+    }
 
     /** Адресная команда из Telegram на выбранную камеру через LAN или P2P-туннель (Б15). */
     private fun handleTelegramRemoteCommand(ctx: Context, token: String, cmd: org.json.JSONObject) {

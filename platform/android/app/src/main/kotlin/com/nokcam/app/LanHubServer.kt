@@ -857,6 +857,24 @@ object LanHubServer {
                             proxyCameraStream(s, device, seg[1])
                         }
                     }
+                    method == "GET" && path.startsWith("/hub/watch/") -> {
+                        // HTML-страница живого просмотра удалённой камеры по временной ссылке из Telegram (Б17).
+                        val seg = path.removePrefix("/hub/watch/").split("/")
+                        val device = if (seg.size >= 2) findDevice(seg[0]) else null
+                        val watchToken = if (seg.size >= 2) seg[1] else ""
+                        if (device == null || !NativeBridge.validateLiveToken(watchToken)) {
+                            respondHtml(s.getOutputStream(), 403, "Сеанс просмотра истёк или ссылка недействительна.")
+                        } else {
+                            val html = """
+                                <!doctype html><html><head><meta charset="utf-8">
+                                <meta name="viewport" content="width=device-width,initial-scale=1">
+                                <style>body{margin:0;background:#0b1220;color:#e2e8f0;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh}
+                                img{width:100%;height:100vh;object-fit:contain;display:block;background:#000}p{position:fixed;bottom:4px;left:0;right:0;text-align:center;font-size:13px;opacity:.75;margin:0}</style></head>
+                                <body><img src="/hub/proxy/${seg[0]}/$watchToken" alt="live"><p>nokcam · прямой эфир · ${device.optString("name")}</p></body></html>
+                            """.trimIndent()
+                            respondHtml(s.getOutputStream(), 200, html)
+                        }
+                    }
                     method == "GET" && path == "/preview" -> {
                         val html = """
                             <!doctype html><html><head><meta charset="utf-8">

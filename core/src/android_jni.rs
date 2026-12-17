@@ -2113,6 +2113,41 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramMessage(
     if res.is_ok() { 1 } else { 0 }
 }
 
+/// Отправка сообщения с кнопкой-ссылкой на живой просмотр по временному HTTPS-туннелю (Б17).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramUrlButton(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+    chat_id: jlong,
+    text: JString,
+    url: JString,
+    button_text: JString,
+) -> jboolean {
+    let (Ok(token), Ok(text), Ok(url), Ok(button_text)) = (
+        env.get_string(&token),
+        env.get_string(&text),
+        env.get_string(&url),
+        env.get_string(&button_text),
+    ) else {
+        return 0;
+    };
+    let res = make_telegram_transport(token.into()).call(
+        "sendMessage",
+        &serde_json::json!({
+            "chat_id": chat_id,
+            "text": String::from(text),
+            "reply_markup": {
+                "inline_keyboard": [[{
+                    "text": String::from(button_text),
+                    "url": String::from(url),
+                }]]
+            },
+        }),
+    );
+    if res.is_ok() { 1 } else { 0 }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramPhoto(
     mut env: JNIEnv,
@@ -2807,8 +2842,9 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                                     actions_json.push(format!(r#"{{"snapshot":{chat_id}}}"#));
                                 }
                                 crate::telegram::TargetAction::Live => {
-                                    actions_json
-                                        .push(format!(r#"{{"snapshot":{chat_id},"live":true}}"#));
+                                    actions_json.push(format!(
+                                        r#"{{"live_tunnel":{{"target":"hub","chat_id":{chat_id}}}}}"#
+                                    ));
                                 }
                                 crate::telegram::TargetAction::Siren => {
                                     let cmd = if start { "start" } else { "stop" };
@@ -2880,10 +2916,19 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                                     .as_deref()
                                     .and_then(|s| serde_json::to_string(s).ok())
                                     .unwrap_or_else(|| "null".into());
-                                actions_json.push(format!(
-                                    r#"{{"remote_cmd":{{"device_id":{},"action":"{action_key}","start":{start},"file_id":{fid_json},"lens":{lens_json},"chat_id":{chat_id}}}}}"#,
-                                    serde_json::to_string(&target).unwrap_or_else(|_| "\"\"".into()),
-                                ));
+                                if action == crate::telegram::TargetAction::Live {
+                                    actions_json.push(format!(
+                                        r#"{{"live_tunnel":{{"target":{},"chat_id":{chat_id}}}}}"#,
+                                        serde_json::to_string(&target)
+                                            .unwrap_or_else(|_| "\"\"".into()),
+                                    ));
+                                } else {
+                                    actions_json.push(format!(
+                                        r#"{{"remote_cmd":{{"device_id":{},"action":"{action_key}","start":{start},"file_id":{fid_json},"lens":{lens_json},"chat_id":{chat_id}}}}}"#,
+                                        serde_json::to_string(&target)
+                                            .unwrap_or_else(|_| "\"\"".into()),
+                                    ));
+                                }
                                 if action == crate::telegram::TargetAction::Siren && start {
                                     let _ = bot.transport().call(
                                         "sendMessage",
