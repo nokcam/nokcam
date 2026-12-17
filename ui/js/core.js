@@ -87,6 +87,7 @@
         state.step = "main";
         state.onboarded = true;
       }
+      if (bootCore && typeof bootCore.pin_set === "boolean") state.pinSet = bootCore.pin_set;
     } catch (e) {}
   }
   if (state.onboarded && state.step === "welcome") state.step = "main";
@@ -178,7 +179,10 @@
     if (!bridge || !bridge.getHomeState) return;
     try {
       var c = JSON.parse(bridge.getHomeState());
-      if (c && c.initialized) state.core = c;
+      if (c && c.initialized) {
+        state.core = c;
+        if (typeof c.pin_set === "boolean") state.pinSet = c.pin_set;
+      }
     } catch (e) {}
   }
   function refreshStorage() {
