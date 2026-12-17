@@ -27,13 +27,24 @@ object Mp4Merger {
             var trackIndex = -1
             var formatSet = false
             var offsetUs = 0L
+            var writtenSamples = 0L
             val buffer = ByteBuffer.allocateDirect(2 * 1024 * 1024)
             val info = MediaCodec.BufferInfo()
 
             for (file in inputs) {
+                if (!file.exists() || file.length() < 1_024L) {
+                    Log.w(TAG, "Пропуск пустого сегмента при склейке: ${file.name}")
+                    continue
+                }
                 val extractor = MediaExtractor()
                 try {
-                    extractor.setDataSource(file.absolutePath)
+                    try {
+                        extractor.setDataSource(file.absolutePath)
+                    } catch (e: Exception) {
+                        // Незакрытый или повреждённый сегмент не должен обнулять весь ролик события.
+                        Log.w(TAG, "Пропуск нечитаемого сегмента ${file.name}: ${e.message}")
+                        continue
+                    }
                     val srcTrack = (0 until extractor.trackCount).firstOrNull {
                         extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
                     } ?: continue
@@ -44,30 +55,40 @@ object Mp4Merger {
                         muxer.start()
                         formatSet = true
                     }
-                    var lastPts = 0L
+                    var firstSampleTime = -1L
+                    var maxSegmentPts = offsetUs
+                    var segmentSamples = 0L
                     while (true) {
                         buffer.clear()
                         val size = extractor.readSampleData(buffer, 0)
                         if (size < 0) break
+                        val rawTime = extractor.sampleTime
+                        if (firstSampleTime < 0L) firstSampleTime = rawTime
+                        // MediaExtractor отдаёт сэмплы в DTS-порядке: при B-кадрах PTS внутри сегмента
+                        // может быть немонотонным, поэтому нормализуем от начала сегмента, а не отсекаем B-кадры.
+                        val pts = offsetUs + (rawTime - firstSampleTime)
+                        if (segmentSamples > 0 && pts < offsetUs - 33_333L) continue
                         info.offset = 0
                         info.size = size
-                        info.presentationTimeUs = offsetUs + extractor.sampleTime
+                        info.presentationTimeUs = pts
                         info.flags = if ((extractor.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
                             android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME
                         } else {
                             0
                         }
                         muxer.writeSampleData(trackIndex, buffer, info)
-                        lastPts = info.presentationTimeUs
+                        if (pts > maxSegmentPts) maxSegmentPts = pts
+                        segmentSamples++
                         if (!extractor.advance()) break
                     }
-                    val duration = format.getLong(MediaFormat.KEY_DURATION)
-                    offsetUs = maxOf(offsetUs + duration, lastPts + 33_333L)
+                    writtenSamples += segmentSamples
+                    val duration = try { format.getLong(MediaFormat.KEY_DURATION) } catch (_: Exception) { 0L }
+                    offsetUs = maxOf(offsetUs + duration, maxSegmentPts + 33_333L)
                 } finally {
                     extractor.release()
                 }
             }
-            if (formatSet) {
+            if (formatSet && writtenSamples > 0L) {
                 muxer.stop()
                 true
             } else {

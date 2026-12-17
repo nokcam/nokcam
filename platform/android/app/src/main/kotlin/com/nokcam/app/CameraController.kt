@@ -62,7 +62,7 @@ class CameraController(
     private var lastColorBufferAtMs = 0L
     private var lastAnalyzedFrameNs = 0L
     private val colorFrameBuffer = ArrayDeque<ColorFrame>()
-    private data class ColorFrame(val timestampMs: Long, val jpeg: ByteArray)
+    private data class ColorFrame(val timestampMs: Long, val jpeg: ByteArray, val luma: Float)
 
     /** Фактически активная камера CameraX (а не только сохранённый в настройках ID). */
     fun currentCameraId(): String? =
@@ -385,12 +385,23 @@ class CameraController(
     private fun bufferColorFrame(proxy: ImageProxy, rotation: Int, nowMs: Long) {
         try {
             val nv21 = yuv420ToNv21(proxy)
+            // Средняя яркость Y-плоскости с шагом 16 пикселей: нужна для выбора кадра с самим движением.
+            var lumaSum = 0L
+            var lumaCount = 0
+            val yLimit = proxy.width * proxy.height
+            var idx = 0
+            while (idx < yLimit) {
+                lumaSum += nv21[idx].toInt() and 0xFF
+                lumaCount++
+                idx += 16
+            }
+            val meanLuma = if (lumaCount > 0) lumaSum.toFloat() / lumaCount else 0f
             val rawJpeg = ByteArrayOutputStream()
             android.graphics.YuvImage(nv21, android.graphics.ImageFormat.NV21, proxy.width, proxy.height, null)
                 .compressToJpeg(android.graphics.Rect(0, 0, proxy.width, proxy.height), 75, rawJpeg)
             val jpeg = rotateJpegBytes(rawJpeg.toByteArray(), rotation)
             synchronized(colorFrameBuffer) {
-                colorFrameBuffer.addLast(ColorFrame(nowMs, jpeg))
+                colorFrameBuffer.addLast(ColorFrame(nowMs, jpeg, meanLuma))
                 while (colorFrameBuffer.size > COLOR_BUFFER_MAX) colorFrameBuffer.removeFirst()
             }
         } catch (e: Exception) {
@@ -443,11 +454,22 @@ class CameraController(
         return out
     }
 
-    /** Первым отправляет свежий кадр из цветного буфера (с движением), а полный снимок обновляет запись позже. */
+    /** Отправляет кадр из буфера с максимальным изменением яркости (само движение), а полный снимок обновляет запись позже. */
     private fun captureSnapshotFromBuffer(alertId: String) {
-        val frame = synchronized(colorFrameBuffer) { colorFrameBuffer.lastOrNull() }
         val now = System.currentTimeMillis()
-        if (frame == null || now - frame.timestampMs > 1_500L) {
+        val frame = synchronized(colorFrameBuffer) {
+            if (colorFrameBuffer.isEmpty()) {
+                null
+            } else {
+                val sortedLuma = colorFrameBuffer.map { it.luma }.sorted()
+                val medianLuma = sortedLuma[sortedLuma.size / 2]
+                // Быстрая рука или силуэт может уже покинуть кадр к моменту срабатывания —
+                // выбираем кадр с пиковым отклонением от фона буфера, а не слепо последний.
+                val peak = colorFrameBuffer.maxByOrNull { kotlin.math.abs(it.luma - medianLuma) }
+                if (peak != null && kotlin.math.abs(peak.luma - medianLuma) >= 3f) peak else colorFrameBuffer.lastOrNull()
+            }
+        }
+        if (frame == null || now - frame.timestampMs > 2_500L) {
             captureSnapshot(alertId)
             return
         }
@@ -612,8 +634,8 @@ class CameraController(
     }
 
     companion object {
-        private const val COLOR_BUFFER_INTERVAL_MS = 600L
-        private const val COLOR_BUFFER_MAX = 5
+        private const val COLOR_BUFFER_INTERVAL_MS = 300L
+        private const val COLOR_BUFFER_MAX = 8
         private const val IDLE_ANALYSIS_INTERVAL_NS = 100_000_000L
     }
 }
