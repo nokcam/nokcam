@@ -1093,6 +1093,101 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_syncFromHub(
     0
 }
 
+/// Отметить точечную команду владельца по охране камеры (чтобы не включать её обратно автоматически).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setPeerManualGuard(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+    armed: jboolean,
+) {
+    let (Some(cell), Ok(device_id)) = (
+        runtime().get(),
+        env.get_string(&device_id).map(String::from),
+    ) else {
+        return;
+    };
+    if let Ok(mut rt) = cell.lock() {
+        rt.devices.set_peer_manual_guard(&device_id, armed != 0);
+        let _ = rt.persist();
+    }
+}
+
+/// Нужно ли поставить камеру на охрану при её /ping (возврат в сеть при активной общей охране).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_shouldAutoArmPeer(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+) -> jboolean {
+    let (Some(cell), Ok(device_id)) = (
+        runtime().get(),
+        env.get_string(&device_id).map(String::from),
+    ) else {
+        return 0;
+    };
+    let Ok(rt) = cell.lock() else { return 0 };
+    let zone = rt
+        .devices
+        .devices
+        .iter()
+        .find(|d| d.id == device_id)
+        .map(|d| d.zone.as_str())
+        .unwrap_or("");
+    if rt
+        .devices
+        .should_auto_arm_peer(&device_id, rt.is_zone_armed(zone))
+    {
+        1
+    } else {
+        0
+    }
+}
+
+/// Обновить модель локального узла для сводного статуса.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setLocalModel(
+    mut env: JNIEnv,
+    _class: JClass,
+    model: JString,
+    free_storage_mb: jlong,
+) {
+    let (Some(cell), Ok(model)) = (runtime().get(), env.get_string(&model).map(String::from))
+    else {
+        return;
+    };
+    if let Ok(mut rt) = cell.lock() {
+        rt.devices.local_model = model;
+        rt.devices.local_free_storage_mb = free_storage_mb.max(0) as u64;
+        let _ = rt.persist();
+    }
+}
+
+/// Обновить телеметрию сопряжённой камеры по её /ping.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_updatePeerTelemetry(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+    telemetry_json: JString,
+) {
+    let (Some(cell), Ok(device_id), Ok(raw)) = (
+        runtime().get(),
+        env.get_string(&device_id).map(String::from),
+        env.get_string(&telemetry_json).map(String::from),
+    ) else {
+        return;
+    };
+    let Ok(telemetry) = serde_json::from_str::<crate::devices::PeerTelemetry>(&raw) else {
+        return;
+    };
+    if let Ok(mut rt) = cell.lock() {
+        if rt.devices.update_peer_telemetry(&device_id, telemetry) {
+            let _ = rt.persist();
+        }
+    }
+}
+
 /// Временный хаб уступает роль вернувшемуся прежнему хабу в окне возобновления сессии.
 /// Возвращает новую эпоху или 0, если окно истекло.
 #[unsafe(no_mangle)]
@@ -2322,10 +2417,67 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                                     .ok()
                                     .map(|s| crate::power::format_power_text(&s))
                                     .unwrap_or_else(|| "неизвестно".to_string());
-                                format!(
-                                    "📊 Статус · {}\nОхрана: {state}\nСвязь: {conn}\nАктивных тревог: {active}\nПитание: {power}",
+                                let hub_icon = match rt.guard {
+                                    GuardMode::Armed { .. } => "🟢",
+                                    GuardMode::Arming { .. } => "🟡",
+                                    GuardMode::Off => "⚪",
+                                };
+                                let hub_name = if rt.devices.local_model.is_empty() {
+                                    rt.settings.place_name.clone()
+                                } else {
+                                    format!("{} · {}", rt.devices.local_model, rt.settings.place_name)
+                                };
+                                let hub_storage = if rt.devices.local_free_storage_mb > 0 {
+                                    format!(" · 💾 {} ГБ", rt.devices.local_free_storage_mb / 1024)
+                                } else {
+                                    String::new()
+                                };
+                                let mut text = format!(
+                                    "📊 Статус · {}\nАктивных тревог: {active}\n\n{hub_icon} {hub_name} (головное)\nОхрана: {state} · Связь: {conn} · 🔋 {power}{hub_storage}",
                                     rt.settings.place_name,
-                                )
+                                );
+                                for d in rt.devices.devices.iter().filter(|d| d.role != crate::devices::DeviceRole::Console) {
+                                    let icon = if !d.online {
+                                        "⚫"
+                                    } else if !d.guard_known {
+                                        "❔"
+                                    } else if d.guard_armed {
+                                        "🟢"
+                                    } else {
+                                        "⚪"
+                                    };
+                                    let label = if d.zone.is_empty() || d.zone == "Основная" {
+                                        format!("{icon} {}", d.name)
+                                    } else {
+                                        format!("{icon} {} · {}", d.name, d.zone)
+                                    };
+                                    text.push_str(&format!("\n\n{label}"));
+                                    if !d.online {
+                                        text.push_str("\nНе в сети — команда охраны будет доставлена при подключении");
+                                    } else {
+                                        let g = if !d.guard_known {
+                                            "статус уточняется"
+                                        } else if d.guard_armed {
+                                            "активна"
+                                        } else {
+                                            "снята"
+                                        };
+                                        let mut details = format!("Охрана: {g}");
+                                        if let Some(t) = &d.telemetry {
+                                            if let Some(pct) = t.battery_pct {
+                                                details.push_str(&format!(" · 🔋 {pct} %"));
+                                            }
+                                            if let Some(temp) = t.temp_c {
+                                                details.push_str(&format!(" ({temp:.0} °C)"));
+                                            }
+                                            if let Some(free) = t.free_storage_mb {
+                                                details.push_str(&format!(" · 💾 {} ГБ", free / 1024));
+                                            }
+                                        }
+                                        text.push_str(&format!("\n{details}"));
+                                    }
+                                }
+                                text
                             })
                             .unwrap_or_else(|_| "Статус временно недоступен".to_string());
                         let _ = bot.transport().call(

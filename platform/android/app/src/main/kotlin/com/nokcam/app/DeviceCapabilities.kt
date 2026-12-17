@@ -13,6 +13,11 @@ import java.util.TimeZone
 
 /** Сбор аппаратного профиля устройства для адаптивного конфига от координатора (ТЗ, 4.2 и 4.5). */
 object DeviceCapabilities {
+    fun freeStorageMb(): Long {
+        val stat = StatFs(Environment.getDataDirectory().path)
+        return (stat.availableBlocksLong * stat.blockSizeLong) / (1024 * 1024)
+    }
+
     fun collect(ctx: Context): JSONObject {
         val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val memInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }

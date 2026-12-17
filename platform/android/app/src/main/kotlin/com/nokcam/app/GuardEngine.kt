@@ -962,6 +962,13 @@ object GuardEngine {
                         )
                     }
                 }
+                // Сопряжённая камера сообщает о проблеме обзора на хаб со снимком из буфера.
+                val role = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                    .getString("local_role", "Hub")
+                if (role == "Camera" && LanCameraClient.isPaired(ctx)) {
+                    val frame = cameraController?.saveLatestBufferedFrame()
+                    LanCameraClient.sendEvent(ctx, "lens_cover", frame)
+                }
             }
         } else {
             blackSinceMs = 0L
@@ -1018,6 +1025,7 @@ object GuardEngine {
                     .put("insufficient", pwr.insufficient)
                     .toString(),
             )
+            NativeBridge.setLocalModel(android.os.Build.MODEL, DeviceCapabilities.freeStorageMb())
             // Если ядро включило аварийную запись по таймауту без реакции — запускаем её в прослойке.
             val activeAlerts = state.optJSONArray("active_alerts")
             var hasEmergencyAlert = false
@@ -1407,6 +1415,39 @@ object GuardEngine {
     }
 
     @Volatile private var lastAutoVideoSentAtMs = 0L
+
+    /** Принятое от камеры техническое предупреждение (закрытый объектив, помеха обзора): шлём в Telegram от имени хаба. */
+    internal fun notifyPeerTechIssue(ctx: Context, deviceId: String, kind: String, thumbPath: String) {
+        if (kind != "lens_cover") return
+        val token = SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() } ?: return
+        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+        if (ownerId == 0L) return
+        val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+        var label = deviceId
+        if (devices != null) {
+            for (i in 0 until devices.length()) {
+                val d = devices.optJSONObject(i) ?: continue
+                if (d.optString("id") == deviceId) {
+                    val name = d.optString("name", deviceId)
+                    val zone = d.optString("zone", "")
+                    label = if (zone.isBlank() || zone == "Основная") name else "$name · $zone"
+                    break
+                }
+            }
+        }
+        val text = "📷 Техническая проблема · $label\nПри свете камера видит полную темноту больше минуты — проверьте объектив или обзор."
+        ioExecutor.execute {
+            try {
+                if (thumbPath.isNotBlank() && java.io.File(thumbPath).isFile) {
+                    NativeBridge.sendTelegramAlert(token, ownerId, "tech-$deviceId-${System.currentTimeMillis()}", text, thumbPath, "")
+                } else {
+                    NativeBridge.sendTelegramMessage(token, ownerId, text, false)
+                }
+            } catch (t: Throwable) {
+                Log.w("nokcam", "Не удалось отправить техпредупреждение камеры $deviceId: ${t.message}")
+            }
+        }
+    }
 
     /** Принятый от камеры ролик: сохраняем в реестр события хаба (для кнопки «Прислать ролик») и шлём в Telegram. */
     internal fun ingestPeerVideo(ctx: Context, alertId: String, file: java.io.File) {

@@ -307,6 +307,7 @@ impl CoreRuntime {
     pub fn arm_now_with_reason(&mut self, now_ms: i64, reason: &str) -> io::Result<()> {
         self.guard = GuardMode::Armed { since_ms: now_ms };
         self.devices.guard_intent_armed = true;
+        self.devices.reset_manual_guard_overrides();
         let _ = self.journal.append(&JournalEntry {
             event_id: format!("sys-arm-now-{now_ms}"),
             timestamp_ms: now_ms,
