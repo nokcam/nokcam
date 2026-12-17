@@ -72,7 +72,7 @@ object GuardEngine {
     fun onLiveSessionChanged(active: Boolean) {
         liveSessionActive = active
         if (!active && !homePreviewActive) latestLiveJpeg = null
-        cameraController?.previewEnabled = active || localPreviewWanted
+        applyPreviewEnabled()
         updateSmoothLoop()
     }
 
@@ -91,7 +91,9 @@ object GuardEngine {
         updateSmoothLoop()
     }
 
-    private fun isHomePreviewNeeded(): Boolean = homePreviewActive && (!localMjpegActive || uiForeground)
+    // Локальное превью нужно только когда Activity на переднем плане и экран включён.
+    // Иначе за погашенным экраном продолжает крутиться чтение Bitmap и сжатие JPEG 20 к/с.
+    private fun isHomePreviewNeeded(): Boolean = homePreviewActive && uiForeground
 
     private fun updateSmoothLoop() {
         // При аппаратном захвате WebRTC или H.264 кадры идут напрямую из CameraX, без чтения Bitmap в UI-потоке.
