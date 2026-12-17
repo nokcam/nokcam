@@ -216,6 +216,10 @@ class VideoRecorder(
         if (excess > 0) files.take(excess).forEach { it.delete() }
     }
 
+    /** Последний завершённый 15-секундный сегмент кольцевого буфера для живого просмотра в Telegram. */
+    fun latestRingSegment(): File? =
+        ringDir.listFiles { f -> f.extension == "mp4" && f.length() > 20_000L }?.maxByOrNull { it.lastModified() }
+
     @Synchronized
     fun startEventRecording(
         alertId: String,

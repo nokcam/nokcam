@@ -186,7 +186,17 @@ object LanCameraClient {
     }
 
     /** Потоковая отправка склеенного ролика на головное устройство для пересылки в Telegram. */
-    fun uploadEventVideo(ctx: Context, file: File, alertId: String): Boolean {
+    fun uploadEventVideo(ctx: Context, file: File, alertId: String): Boolean =
+        uploadVideoStream(ctx, file, "/remote/event_video", mapOf("X-Nokcam-Alert-Id" to alertId))
+
+    /** Потоковая отправка живого 15-секундного фрагмента по кнопке «Вживую» из Telegram (Б17). */
+    fun uploadLiveClip(ctx: Context, file: File): Boolean {
+        val deviceId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .getString("device_id", "cam") ?: "cam"
+        return uploadVideoStream(ctx, file, "/remote/live_video", mapOf("X-Nokcam-Device-Id" to deviceId))
+    }
+
+    private fun uploadVideoStream(ctx: Context, file: File, path: String, headers: Map<String, String>): Boolean {
         val app = ctx.applicationContext
         val prefs = app.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         if (!isPaired(app) || !file.exists()) return false
@@ -200,15 +210,15 @@ object LanCameraClient {
         if (port > 0) bases.add("http://127.0.0.1:$port")
         for (base in bases) {
             val conn = try {
-                (URL("$base/remote/event_video").openConnection() as HttpURLConnection).apply {
+                (URL("$base$path").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 5_000
-                    readTimeout = 20_000
+                    readTimeout = 30_000
                     doOutput = true
                     setFixedLengthStreamingMode(size)
                     setRequestProperty("Content-Type", "application/octet-stream")
                     setRequestProperty("X-Nokcam-Token", secret)
-                    setRequestProperty("X-Nokcam-Alert-Id", alertId)
+                    for ((k, v) in headers) setRequestProperty(k, v)
                 }
             } catch (e: Exception) {
                 continue
@@ -219,7 +229,7 @@ object LanCameraClient {
                 conn.disconnect()
                 if (ok) return true
             } catch (e: Exception) {
-                Log.w(TAG, "Пересылка ролика $alertId через $base не удалась: ${e.message}")
+                Log.w(TAG, "Пересылка видео через $base не удалась: ${e.message}")
             } finally {
                 conn.disconnect()
             }
