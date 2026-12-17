@@ -1401,13 +1401,19 @@ object GuardEngine {
         if (!file.exists() || file.length() < 10_000L) return
         val token = SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() }
         val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
-        if ((token == null || ownerId == 0L) && LanCameraClient.isPaired(ctx)) {
-            // На камере нет активного получателя бота — пересылаем готовый ролик на головное устройство по LAN/P2P.
+        val role = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .getString("local_role", "Hub")
+        if (role == "Camera" && LanCameraClient.isPaired(ctx)) {
+            // Узел работает камерой в системе: ролик всегда сначала уходит на головное устройство,
+            // даже если на камере остался токен бота от старой автономной настройки.
             lastAutoVideoSentAtMs = now
             ioExecutor.execute {
                 try {
                     val sent = LanCameraClient.uploadEventVideo(ctx, file, alertId)
                     Log.i("nokcam", "Пересылка ролика $alertId на головное устройство: $sent")
+                    if (!sent && token != null && ownerId != 0L) {
+                        NativeBridge.sendTelegramVideo(token, ownerId, "🎥 Ролик события (локальный фолбэк)", file.absolutePath)
+                    }
                 } catch (t: Throwable) {
                     Log.e("nokcam", "Ошибка пересылки ролика $alertId на хаб: ${t.message}")
                 }
