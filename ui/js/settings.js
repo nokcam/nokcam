@@ -305,10 +305,17 @@
     for (var j = 0; j < tabBtns.length; j++) {
       tabBtns[j].className = tabBtns[j].getAttribute("data-tab") === state.tab ? "active" : "";
     }
-    if (state.tab === "events") app.innerHTML = '<div class="screen">' + NK.renderEvents(state.core || {}) + "</div>";
-    else if (state.tab === "settings") { NK.refreshStorage(); app.innerHTML = '<div class="screen">' + NK.renderSettings(state.core || {}) + "</div>"; }
-    else if (state.tab === "help") app.innerHTML = '<div class="screen">' + NK.renderHelp() + "</div>";
-    else {
+    if (state.tab === "events") {
+      if (bridge && bridge.setPreviewEnabled) bridge.setPreviewEnabled(false);
+      app.innerHTML = '<div class="screen">' + NK.renderEvents(state.core || {}) + "</div>";
+    } else if (state.tab === "settings") {
+      if (bridge && bridge.setPreviewEnabled) bridge.setPreviewEnabled(false);
+      NK.refreshStorage();
+      app.innerHTML = '<div class="screen">' + NK.renderSettings(state.core || {}) + "</div>";
+    } else if (state.tab === "help") {
+      if (bridge && bridge.setPreviewEnabled) bridge.setPreviewEnabled(false);
+      app.innerHTML = '<div class="screen">' + NK.renderHelp() + "</div>";
+    } else {
       var structKey = NK.homeStructureKey(state.core || {});
       // Если структура главной не изменилась, обновляем только текст: пересоздание DOM
       // перезагружает MJPEG-iframe и превращает локальное превью в слайд-шоу.
