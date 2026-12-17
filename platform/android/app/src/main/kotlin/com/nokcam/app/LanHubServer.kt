@@ -549,6 +549,9 @@ object LanHubServer {
                                     GuardEngine.cancelPendingLocalArm()
                                     NativeBridge.disarmWithReason("remote_guard")
                                 }
+                                ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
+                                    .edit().putBoolean("guard_armed", armed).apply()
+                                GuardFlags.setArmed(ctx, armed)
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("armed", armed))
                             }
                             "/remote/become_hub" -> {
