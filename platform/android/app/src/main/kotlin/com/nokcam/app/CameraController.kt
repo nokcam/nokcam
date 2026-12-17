@@ -253,6 +253,12 @@ class CameraController(
         mainHandler.post {
             val provider = cameraProvider ?: return@post
             if (activeCamera == null) return@post
+            // Во время записи события не отвязываем Preview при погашении экрана: на части HAL
+            // пересоздание сессии в этот момент обрывает сегменты Recorder (пустые 2-секундные файлы).
+            if (!previewStreamEnabled && videoRecorder.hasActiveEvent()) {
+                mainHandler.postDelayed({ setPreviewStreamEnabled(previewStreamEnabled) }, 2_000L)
+                return@post
+            }
             applyPreviewBinding(provider, lastBoundSelector ?: selectorFor(provider))
         }
     }
