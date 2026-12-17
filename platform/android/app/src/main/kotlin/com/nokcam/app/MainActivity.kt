@@ -252,6 +252,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        GuardEngine.setUiForeground(true)
         syncGuardFromCore()
         if (::webView.isInitialized) {
             notifyPermissionResult(GuardEngine.hasCameraPermission())
@@ -276,6 +277,7 @@ class MainActivity : FragmentActivity() {
     override fun onPause() {
         // При сворачивании или уходе в другое приложение останавливаем живой просмотр,
         // чтобы декодер и сетевой поток не продолжали работать в фоне.
+        GuardEngine.setUiForeground(false)
         jsBridge?.stopWebRtcLive()
         super.onPause()
     }

@@ -53,6 +53,7 @@ object GuardEngine {
     @Volatile private var latestLiveAtMs = 0L
     @Volatile private var liveSessionActive = false
     @Volatile private var localPreviewWanted = false
+    @Volatile private var uiForeground = true
     @Volatile private var homePreviewActive = false
     @Volatile private var smoothLoopRunning = false
     private val p2pCheckRunning = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -678,7 +679,17 @@ object GuardEngine {
 
     fun setPreviewEnabled(enabled: Boolean) {
         localPreviewWanted = enabled
-        cameraController?.previewEnabled = enabled || liveSessionActive
+        applyPreviewEnabled()
+    }
+
+    /** Учитывает видимость Activity: в фоне локальное превью не должно гонять кадры в WebView. */
+    fun setUiForeground(foreground: Boolean) {
+        uiForeground = foreground
+        applyPreviewEnabled()
+    }
+
+    private fun applyPreviewEnabled() {
+        cameraController?.previewEnabled = (localPreviewWanted && uiForeground) || liveSessionActive
     }
 
     fun setEmergencyRecording(active: Boolean) {
