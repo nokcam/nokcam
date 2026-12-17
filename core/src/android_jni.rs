@@ -2838,6 +2838,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                                         ));
                                     }
                                 }
+                                crate::telegram::TargetAction::Settings => {}
                             }
                         } else {
                             let (label, online) = cell
