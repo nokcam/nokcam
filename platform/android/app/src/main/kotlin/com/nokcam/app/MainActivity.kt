@@ -430,6 +430,10 @@ class MainActivity : FragmentActivity() {
         @Volatile private var consoleFetchRunning = false
         @Volatile private var lastConsoleFetchAt = 0L
 
+        @Volatile private var lastRawHomeState: String? = null
+        @Volatile private var lastPinSet: Boolean? = null
+        @Volatile private var lastEnrichedHomeState: String = ""
+
         @JavascriptInterface
         fun getHomeState(): String {
             val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
@@ -457,10 +461,19 @@ class MainActivity : FragmentActivity() {
                 }
             }
             val raw = NativeBridge.homeStateJson()
+            val pinSet = getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("pin_set", false)
+            // В покое JSON ядра не меняется: не парсим и не сериализуем его повторно на потоке JavaBridge.
+            if (raw == lastRawHomeState && pinSet == lastPinSet && lastEnrichedHomeState.isNotEmpty()) {
+                return lastEnrichedHomeState
+            }
             return try {
-                org.json.JSONObject(raw)
-                    .put("pin_set", getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("pin_set", false))
+                val enriched = org.json.JSONObject(raw)
+                    .put("pin_set", pinSet)
                     .toString()
+                lastRawHomeState = raw
+                lastPinSet = pinSet
+                lastEnrichedHomeState = enriched
+                enriched
             } catch (e: org.json.JSONException) {
                 Log.w("nokcam", "Не удалось добавить pin_set в состояние: ${e.message}")
                 raw
