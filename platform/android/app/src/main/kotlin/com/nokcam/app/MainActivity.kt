@@ -767,6 +767,7 @@ class MainActivity : FragmentActivity() {
                     )
                     if (r.optBoolean("ok")) {
                         NativeBridge.notePeerGuard(deviceId, armed, System.currentTimeMillis())
+                        NativeBridge.setPeerManualGuard(deviceId, armed)
                     }
                     runOnUiThread {
                         webView.evaluateJavascript(

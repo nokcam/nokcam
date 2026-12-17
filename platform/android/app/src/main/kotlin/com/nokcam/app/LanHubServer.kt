@@ -263,8 +263,12 @@ object LanHubServer {
                             val devId = req.optString("device_id")
                             if (devId.isNotEmpty()) {
                                 NativeBridge.notePeerAddress(devId, req.optString("p2p_addr"))
+                                req.optJSONObject("telemetry")?.let { telemetry ->
+                                    NativeBridge.updatePeerTelemetry(devId, telemetry.toString())
+                                }
                                 if (req.has("guard_armed")) {
-                                    val res = NativeBridge.notePeerGuard(devId, req.optBoolean("guard_armed"), System.currentTimeMillis())
+                                    val camArmed = req.optBoolean("guard_armed")
+                                    val res = NativeBridge.notePeerGuard(devId, camArmed, System.currentTimeMillis())
                                     if (res == 2) {
                                         val devName = try {
                                             val arr = JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
@@ -272,6 +276,24 @@ object LanHubServer {
                                                 .firstOrNull { it.optString("id") == devId }?.optString("name") ?: devId
                                         } catch (_: Exception) { devId }
                                         GuardEngine.warnUnauthorizedDisarm(ctx, devName)
+                                    }
+                                    // Камера вернулась в сеть при активной общей охране (не снятая вручную) —
+                                    // автоматически доставляем ей команду постановки.
+                                    if (!camArmed && NativeBridge.shouldAutoArmPeer(devId)) {
+                                        val dev = try {
+                                            val arr = JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+                                            (0 until (arr?.length() ?: 0)).mapNotNull { arr?.optJSONObject(it) }
+                                                .firstOrNull { it.optString("id") == devId }
+                                        } catch (_: Exception) { null }
+                                        if (dev != null) {
+                                            Log.i("nokcam", "Камера $devId вернулась при активной охране — ставим её на охрану")
+                                            Thread {
+                                                LanCameraClient.callCamera(
+                                                    ctx, dev, "/remote/guard",
+                                                    JSONObject().put("armed", true), sharedSecret,
+                                                )
+                                            }.start()
+                                        }
                                     }
                                 }
                             }
@@ -363,6 +385,9 @@ object LanHubServer {
                             thumbPath = file.absolutePath
                         }
                         NativeBridge.ingestPeerEvent(deviceId, kind, thumbPath)
+                        if (kind == "lens_cover") {
+                            GuardEngine.notifyPeerTechIssue(ctx, deviceId, kind, thumbPath)
+                        }
                         forwardEventToConsoles(ctx, json, token)
                         val sync = JSONObject(NativeBridge.getHubSyncJson())
                         respond(
@@ -413,12 +438,22 @@ object LanHubServer {
                                 val incomingHubP2pId = try {
                                     JSONObject(req.optString("hub_p2p", "")).optString("id", "")
                                 } catch (_: Exception) { "" }
-                                // Возобновление сессии: прежний хаб вернулся в 15-минутное окно после краткого
-                                // обрыва с тем же ключом iroh и той же системой — уступаем ему роль с новой эпохой.
+                                // Возврат командования старшему узлу: либо прежнему хабу по его ключу iroh,
+                                // либо любому старшему узлу в successor_order с тем же публичным ключом из реестра.
+                                val orderArr = syncBefore.optJSONArray("successor_order") ?: org.json.JSONArray()
+                                val peerDir = org.json.JSONArray(prefs.getString("peer_directory", "[]") ?: "[]")
+                                val localRank = orderArr.let { arr -> (0 until arr.length()).map { arr.optString(it) }.indexOf(localId) }
+                                val isSeniorPeer = incomingHubP2pId.isNotBlank() && localRank >= 0 && run {
+                                    (0 until peerDir.length()).any { i ->
+                                        val p = peerDir.optJSONObject(i) ?: return@any false
+                                        val peerRank = orderArr.let { arr -> (0 until arr.length()).map { arr.optString(it) }.indexOf(p.optString("id")) }
+                                        p.optString("public_key") == incomingHubP2pId && peerRank in 0 until localRank
+                                    }
+                                }
+                                val isPreviousHub = incomingHubP2pId.isNotBlank() &&
+                                    incomingHubP2pId == prefs.getString("hub_endpoint_id", "")
                                 if (prefs.getString("local_role", "Hub") == "Hub" &&
-                                    !prefs.getString("hub_endpoint_id", "").isNullOrEmpty() &&
-                                    incomingHubP2pId.isNotBlank() &&
-                                    incomingHubP2pId == prefs.getString("hub_endpoint_id", "") &&
+                                    (isPreviousHub || isSeniorPeer) &&
                                     req.optString("system_id", "").isNotEmpty() &&
                                     req.optString("system_id", "") == syncBefore.optString("system_id", "")
                                 ) {
@@ -430,7 +465,7 @@ object LanHubServer {
                                             .putLong("epoch", adoptedEpoch)
                                             .putString("hub_p2p", req.optString("hub_p2p", ""))
                                             .apply()
-                                        Log.i("nokcam", "Прежний хаб вернулся в окне сессии — уступаем роль с эпохой $adoptedEpoch")
+                                        Log.i("nokcam", "Старший узел вернулся — уступаем командование с эпохой $adoptedEpoch")
                                         respond(
                                             s.getOutputStream(), 200,
                                             JSONObject().put("ok", true).put("stepped_down", true)

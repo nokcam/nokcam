@@ -285,6 +285,21 @@ class CameraController(
 
     fun isRecording(): Boolean = videoRecorder.isRecording()
 
+    /** Сохраняет последний цветной кадр из буфера для технического отчёта на хаб (например, LENS-01). */
+    fun saveLatestBufferedFrame(): File? {
+        val frame = synchronized(colorFrameBuffer) { colorFrameBuffer.lastOrNull() } ?: return null
+        return try {
+            val dir = File(context.filesDir, "events/snapshots").apply { mkdirs() }
+            val file = File(dir, "tech_${dateFormat.format(Date(frame.timestampMs))}.jpg")
+            file.writeBytes(frame.jpeg)
+            MediaStamper.stampJpeg(file, currentPlaceName(), frame.timestampMs)
+            file
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось сохранить кадр для техотчёта: ${e.message}")
+            null
+        }
+    }
+
     fun isEmergencyRecording(): Boolean = videoRecorder.isEmergencyMode()
 
     fun recordingStartedAtMs(): Long = videoRecorder.recordingStartedAtMs

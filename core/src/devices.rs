@@ -19,7 +19,7 @@ pub enum DeviceRole {
     Console,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeerDevice {
     pub id: String,
     pub name: String,
@@ -42,7 +42,27 @@ pub struct PeerDevice {
     pub guard_armed: bool,
     #[serde(default)]
     pub guard_known: bool,
+    /// Камера снята с охраны точечной командой владельца — не ставить её обратно автоматически при /ping.
+    #[serde(default)]
+    pub manual_disarmed: bool,
     pub epoch: u64,
+    /// Телеметрия камеры по последнему /ping (заряд, температура, свободное место, модель).
+    #[serde(default)]
+    pub telemetry: Option<PeerTelemetry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PeerTelemetry {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub battery_pct: Option<u8>,
+    #[serde(default)]
+    pub temp_c: Option<f32>,
+    #[serde(default)]
+    pub plugged: bool,
+    #[serde(default)]
+    pub free_storage_mb: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,7 +84,7 @@ pub struct PairingRequest<'a> {
     pub zone: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemTicket {
     pub system_id: String,
     pub shared_secret: String,
@@ -93,6 +113,12 @@ pub struct DeviceRegistry {
     /// До какого момента действует возобновление прежней сессии, если этот узел принял роль временного хаба.
     #[serde(default)]
     pub resumable_hub_until_ms: i64,
+    /// Модель локального устройства (для отображения в статусе системы).
+    #[serde(default)]
+    pub local_model: String,
+    /// Свободное место на локальном устройстве в МБ.
+    #[serde(default)]
+    pub local_free_storage_mb: u64,
 }
 
 /// Профиль возможностей устройства, которое сканирует QR (аудит п. 5 и 11).
@@ -204,6 +230,8 @@ impl Default for DeviceRegistry {
             hub_last_seen_ms: 0,
             guard_intent_armed: false,
             resumable_hub_until_ms: 0,
+            local_model: String::new(),
+            local_free_storage_mb: 0,
         }
     }
 }
@@ -287,7 +315,9 @@ impl DeviceRegistry {
             watchdog_alerted: false,
             guard_armed: false,
             guard_known: false,
+            manual_disarmed: false,
             epoch: self.current_epoch,
+            telemetry: None,
         };
         self.devices.retain(|d| d.id != peer.id);
         self.devices.push(peer.clone());
@@ -399,6 +429,45 @@ impl DeviceRegistry {
             }
         }
         (newly_offline, recovered)
+    }
+
+    /// Обновить телеметрию камеры по свежему /ping.
+    pub fn update_peer_telemetry(&mut self, device_id: &str, telemetry: PeerTelemetry) -> bool {
+        if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
+            d.telemetry = Some(telemetry);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Отметить точечное решение владельца по охране конкретной камеры.
+    pub fn set_peer_manual_guard(&mut self, device_id: &str, armed: bool) {
+        if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
+            d.manual_disarmed = !armed;
+            d.guard_armed = armed;
+            d.guard_known = true;
+        }
+    }
+
+    /// Общая постановка/снятие охраны сбрасывает точечные исключения.
+    pub fn reset_manual_guard_overrides(&mut self) {
+        for d in &mut self.devices {
+            d.manual_disarmed = false;
+        }
+    }
+
+    /// Нужно ли автоматически поставить камеру на охрану при её /ping (общая охрана активна,
+    /// зона не снята, владелец не снимал именно эту камеру вручную).
+    pub fn should_auto_arm_peer(&self, device_id: &str, zone_armed: bool) -> bool {
+        if !self.guard_intent_armed || !zone_armed {
+            return false;
+        }
+        self.devices
+            .iter()
+            .find(|d| d.id == device_id)
+            .map(|d| d.guard_known && !d.guard_armed && !d.manual_disarmed)
+            .unwrap_or(false)
     }
 
     /// Удалить камеру из системы (отвязка с головного устройства).
@@ -568,14 +637,12 @@ impl DeviceRegistry {
         false
     }
 
-    /// Временный хаб уступает роль вернувшемуся прежнему координатору той же системы.
-    /// Возвращает новую эпоху (`max(текущая, входящая) + 1`) или 0, если окно возобновления истекло
-    /// либо узел не является временным хабом.
+    /// Временный хаб уступает роль вернувшемуся старшему координатору той же системы.
+    /// Вызывается только после проверки ключа iroh/ранга и `shared_secret` на транспортном уровне,
+    /// поэтому длительность разрыва не ограничена: старший по иерархии всегда забирает командование назад.
+    /// Возвращает новую эпоху (`max(текущая, входящая) + 1`) или 0, если узел не является временным хабом.
     pub fn resume_previous_hub(&mut self, remote_epoch: u64, now_ms: i64) -> u64 {
-        if self.local_role != DeviceRole::Hub
-            || self.resumable_hub_until_ms == 0
-            || now_ms > self.resumable_hub_until_ms
-        {
+        if self.local_role != DeviceRole::Hub || self.resumable_hub_until_ms == 0 {
             return 0;
         }
         self.current_epoch = self.current_epoch.max(remote_epoch) + 1;
@@ -777,7 +844,9 @@ mod tests {
             watchdog_alerted: false,
             guard_armed: false,
             guard_known: false,
+            manual_disarmed: false,
             epoch: 2,
+            telemetry: None,
         };
         assert_eq!(reg.import_peer_directory(vec![peer.clone()]), 1);
         assert_eq!(reg.devices.len(), 1);
@@ -1010,7 +1079,7 @@ mod tests {
         assert_eq!(hub.local_role, DeviceRole::Hub);
         assert!(!hub.adopt_remote_epoch(5));
 
-        // После истечения 15-минутного окна старый хаб уже не может забрать роль как «свою».
+        // Даже спустя часы после разрыва возврат старшему хабу остаётся возможным (ключ проверен в Kotlin).
         let mut late_cam = DeviceRegistry {
             local_role: DeviceRole::Camera,
             successor_order: vec!["cam-1".to_string()],
@@ -1019,10 +1088,42 @@ mod tests {
             ..DeviceRegistry::default()
         };
         assert!(late_cam.check_hub_failover("cam-1", 10_000 + HUB_SILENCE_TIMEOUT_MS + 1));
-        assert_eq!(
-            late_cam.resume_previous_hub(1, 10_000 + SESSION_RESUME_WINDOW_MS + 1),
-            0
-        );
-        assert_eq!(late_cam.local_role, DeviceRole::Hub);
+        assert!(late_cam.resume_previous_hub(1, 10_000 + SESSION_RESUME_WINDOW_MS + 3_600_000) > 0);
+        assert_eq!(late_cam.local_role, DeviceRole::Camera);
+    }
+
+    #[test]
+    fn auto_arm_on_return_respects_manual_disarm() {
+        let mut reg = DeviceRegistry {
+            guard_intent_armed: true,
+            devices: vec![PeerDevice {
+                id: "cam-1".into(),
+                name: "Гараж".into(),
+                role: DeviceRole::Camera,
+                zone: "Основная".into(),
+                address: None,
+                public_key: "pk1".into(),
+                p2p_addr: None,
+                last_seen_ms: 1,
+                online: false,
+                watchdog_alerted: false,
+                guard_armed: false,
+                guard_known: true,
+                manual_disarmed: false,
+                epoch: 1,
+                telemetry: None,
+            }],
+            ..DeviceRegistry::default()
+        };
+        // Общая охрана активна, камера не снималась вручную — ставим при возврате.
+        assert!(reg.should_auto_arm_peer("cam-1", true));
+        // Владелец точечно снял камеру — автоматически не включаем.
+        reg.set_peer_manual_guard("cam-1", false);
+        assert!(!reg.should_auto_arm_peer("cam-1", true));
+        // Новая команда «Включить все» сбрасывает исключение.
+        reg.reset_manual_guard_overrides();
+        assert!(reg.should_auto_arm_peer("cam-1", true));
+        // Снятая зона не ставится на охрану.
+        assert!(!reg.should_auto_arm_peer("cam-1", false));
     }
 }

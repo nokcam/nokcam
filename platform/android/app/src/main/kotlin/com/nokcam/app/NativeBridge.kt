@@ -113,6 +113,18 @@ object NativeBridge {
     external fun adoptRemoteEpoch(epoch: Long): Boolean
 
     @JvmStatic
+    external fun setLocalModel(model: String, freeStorageMb: Long)
+
+    @JvmStatic
+    external fun updatePeerTelemetry(deviceId: String, telemetryJson: String)
+
+    @JvmStatic
+    external fun setPeerManualGuard(deviceId: String, armed: Boolean)
+
+    @JvmStatic
+    external fun shouldAutoArmPeer(deviceId: String): Boolean
+
+    @JvmStatic
     external fun initP2pContext(appContext: android.content.Context)
 
     @JvmStatic
