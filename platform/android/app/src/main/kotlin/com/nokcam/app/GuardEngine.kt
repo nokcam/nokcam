@@ -1276,7 +1276,15 @@ object GuardEngine {
                 val stillHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                     .getString("local_role", "Hub") == "Hub"
                 if (!isHub || !stillHub) {
-                    NativeBridge.setConnectionState(lastTgError == null, readUnsentAlerts(ctx).size)
+                    // На сопряжённой камере «связь» — это живой канал до головного устройства (P2P/LAN),
+                    // а не доступность Telegram API. Автономная камера без хаба смотрит на наличие интернета.
+                    val lanPrefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                    val linked = if (LanCameraClient.isPaired(ctx)) {
+                        System.currentTimeMillis() - lanPrefs.getLong("hub_last_seen_ms", 0L) < 30_000L
+                    } else {
+                        EmergencyCellular.hasInternet(ctx)
+                    }
+                    NativeBridge.setConnectionState(linked, readUnsentAlerts(ctx).size)
                     return@execute
                 }
 
