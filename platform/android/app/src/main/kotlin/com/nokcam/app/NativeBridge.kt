@@ -272,4 +272,5 @@ object NativeBridge {
 
     @JvmStatic
     external fun sendTelegramMessage(token: String, chatId: Long, text: String, silent: Boolean): Boolean
+    external fun sendTelegramUrlButton(token: String, chatId: Long, text: String, url: String, buttonText: String): Boolean
 }
