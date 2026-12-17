@@ -707,6 +707,10 @@
       if (res.ok) {
         NK.closeSheet();
         state.role = "Hub";
+        state.step = "main";
+        state.tab = "home";
+        state.onboarded = true;
+        NK.persist();
         NK.toast((lang === "ru" ? "Система перенесена, камер: " : "System moved, cameras: ") + (res.cameras || 0));
         NK.render();
       } else {

@@ -579,7 +579,7 @@ object GuardEngine {
                 .remove("hub_ip").remove("hub_p2p").remove("hub_endpoint_id")
                 .apply()
             webView?.post {
-                webView?.evaluateJavascript("window.onHubRoleChanged && window.onHubRoleChanged()", null)
+                webView?.evaluateJavascript("window.NK && NK.render && NK.render()", null)
             }
             Thread {
                 try {
