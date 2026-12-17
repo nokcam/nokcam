@@ -245,13 +245,18 @@ object LanCameraClient {
         val seq = CameraOutbox.nextSeq(app)
         Thread {
             try {
-                CameraOutbox.flush(app) { s, k, path ->
-                    sendEventNow(app, s, k, if (path.isEmpty()) null else File(path))
-                }
-                if (!sendEventNow(app, seq, kind, thumbFile)) {
-                    CameraOutbox.enqueue(app, seq, kind, thumbFile)
-                } else {
+                // Ответ на адресный снимок из Telegram отправляем сразу, не дожидаясь досылки старой очереди.
+                if (kind == "snapshot" && sendEventNow(app, seq, kind, thumbFile)) {
                     prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
+                } else {
+                    CameraOutbox.flush(app) { s, k, path ->
+                        sendEventNow(app, s, k, if (path.isEmpty()) null else File(path))
+                    }
+                    if (!sendEventNow(app, seq, kind, thumbFile)) {
+                        CameraOutbox.enqueue(app, seq, kind, thumbFile)
+                    } else {
+                        prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
+                    }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Не удалось отправить событие на «мозг», ставим в очередь", e)
