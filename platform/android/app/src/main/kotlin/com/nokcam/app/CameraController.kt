@@ -60,6 +60,7 @@ class CameraController(
     @Volatile var selectedCameraId: String? = null
     private var lastPreviewAt = 0L
     private var lastColorBufferAtMs = 0L
+    private var lastAnalyzedFrameNs = 0L
     private val colorFrameBuffer = ArrayDeque<ColorFrame>()
     private data class ColorFrame(val timestampMs: Long, val jpeg: ByteArray)
 
@@ -296,6 +297,14 @@ class CameraController(
     }
 
     private fun analyzeFrame(proxy: ImageProxy) {
+        val nowNs = System.nanoTime()
+        // В покое анализируем до 10 кадров/с вместо 30: запись и кольцевой буфер идут аппаратно,
+        // а при движении (motionLatched) или открытом превью обрабатываем каждый кадр без пропусков.
+        if (!motionLatched && !previewEnabled && nowNs - lastAnalyzedFrameNs < IDLE_ANALYSIS_INTERVAL_NS) {
+            proxy.close()
+            return
+        }
+        lastAnalyzedFrameNs = nowNs
         lastAnalysisAtMs = System.currentTimeMillis()
         try {
             val rawGray = extractLuma(proxy) ?: return
@@ -605,5 +614,6 @@ class CameraController(
     companion object {
         private const val COLOR_BUFFER_INTERVAL_MS = 600L
         private const val COLOR_BUFFER_MAX = 5
+        private const val IDLE_ANALYSIS_INTERVAL_NS = 100_000_000L
     }
 }
