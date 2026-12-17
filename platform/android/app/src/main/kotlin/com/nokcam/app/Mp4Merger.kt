@@ -16,7 +16,13 @@ import java.nio.ByteBuffer
 object Mp4Merger {
     private const val TAG = "nokcam"
 
-    fun concat(inputs: List<File>, output: File): Boolean {
+    /**
+     * [trimFirstSegmentUs] — если задано (>0), самый старый сегмент буфера обрезается до ~N мкс
+     * от последнего ключевого кадра перед обрезкой. Позволяет держать в покое длинные 15-сегменты
+     * (меньше перезапусков MediaCodec на MIUI), а в ролик события брать только ~8 с до тревоги.
+     */
+    @JvmOverloads
+    fun concat(inputs: List<File>, output: File, trimFirstSegmentUs: Long = 0L): Boolean {
         if (inputs.isEmpty()) return false
         if (inputs.size == 1) {
             return inputs[0].renameTo(output)
@@ -28,6 +34,7 @@ object Mp4Merger {
             var formatSet = false
             var offsetUs = 0L
             var writtenSamples = 0L
+            var firstSegmentTrimmed = false
             val buffer = ByteBuffer.allocateDirect(2 * 1024 * 1024)
             val info = MediaCodec.BufferInfo()
 
@@ -50,6 +57,12 @@ object Mp4Merger {
                     } ?: continue
                     extractor.selectTrack(srcTrack)
                     val format = extractor.getTrackFormat(srcTrack)
+                    val duration = try { format.getLong(MediaFormat.KEY_DURATION) } catch (_: Exception) { 0L }
+                    val trimmed = !firstSegmentTrimmed && trimFirstSegmentUs > 0L && duration > trimFirstSegmentUs + 1_000_000L
+                    if (trimmed) {
+                        extractor.seekTo(duration - trimFirstSegmentUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                        firstSegmentTrimmed = true
+                    }
                     if (!formatSet) {
                         trackIndex = muxer.addTrack(format)
                         muxer.start()
@@ -58,32 +71,42 @@ object Mp4Merger {
                     var firstSampleTime = -1L
                     var maxSegmentPts = offsetUs
                     var segmentSamples = 0L
+                    var seenKeyFrame = false
                     while (true) {
                         buffer.clear()
                         val size = extractor.readSampleData(buffer, 0)
                         if (size < 0) break
                         val rawTime = extractor.sampleTime
+                        val isSync = (extractor.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                        // Без первого IDR MediaMuxer всё равно выбросит кадры («Drop buffer by not a key frame»).
+                        if (!seenKeyFrame) {
+                            if (!isSync) {
+                                if (!extractor.advance()) break
+                                continue
+                            }
+                            seenKeyFrame = true
+                        }
                         if (firstSampleTime < 0L) firstSampleTime = rawTime
                         // MediaExtractor отдаёт сэмплы в DTS-порядке: при B-кадрах PTS внутри сегмента
                         // может быть немонотонным, поэтому нормализуем от начала сегмента, а не отсекаем B-кадры.
                         val pts = offsetUs + (rawTime - firstSampleTime)
-                        if (segmentSamples > 0 && pts < offsetUs - 33_333L) continue
+                        if (segmentSamples > 0 && pts < offsetUs - 33_333L) {
+                            if (!extractor.advance()) break
+                            continue
+                        }
                         info.offset = 0
                         info.size = size
                         info.presentationTimeUs = pts
-                        info.flags = if ((extractor.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                            android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME
-                        } else {
-                            0
-                        }
+                        info.flags = if (isSync) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                         muxer.writeSampleData(trackIndex, buffer, info)
                         if (pts > maxSegmentPts) maxSegmentPts = pts
                         segmentSamples++
                         if (!extractor.advance()) break
                     }
                     writtenSamples += segmentSamples
-                    val duration = try { format.getLong(MediaFormat.KEY_DURATION) } catch (_: Exception) { 0L }
-                    offsetUs = maxOf(offsetUs + duration, maxSegmentPts + 33_333L)
+                    // У обрезанного сегмента исходный duration больше записанного куска — считаем по факту сэмплов.
+                    val segmentDurationUs = if (trimmed) maxOf(0L, maxSegmentPts - offsetUs + 33_333L) else duration
+                    offsetUs = maxOf(offsetUs + segmentDurationUs, maxSegmentPts + 33_333L)
                 } finally {
                     extractor.release()
                 }
