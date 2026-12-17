@@ -1367,13 +1367,54 @@ object GuardEngine {
 
     @Volatile private var lastAutoVideoSentAtMs = 0L
 
+    /** Принятый от камеры ролик: сохраняем в реестр события хаба (для кнопки «Прислать ролик») и шлём в Telegram. */
+    internal fun ingestPeerVideo(ctx: Context, alertId: String, file: java.io.File) {
+        val saved = java.io.File(ctx.filesDir, "events/videos/peer_$alertId.mp4")
+        try {
+            saved.parentFile?.mkdirs()
+            if (!file.renameTo(saved)) file.copyTo(saved, overwrite = true)
+            file.delete()
+            NativeBridge.markVideo(alertId, saved.absolutePath)
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось сохранить ролик камеры $alertId: ${e.message}")
+            file.delete()
+            return
+        }
+        val token = SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() }
+        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+        if (token == null || ownerId == 0L) return
+        val place = org.json.JSONObject(NativeBridge.getHubSyncJson()).optString("place_name", "Камера")
+        ioExecutor.execute {
+            try {
+                val ok = NativeBridge.sendTelegramVideo(token, ownerId, "🎥 Ролик события · $place", saved.absolutePath)
+                if (!ok) Log.w("nokcam", "Не удалось отправить ролик камеры $alertId в Telegram")
+            } catch (t: Throwable) {
+                Log.e("nokcam", "Ошибка пересылки ролика камеры $alertId: ${t.message}")
+            }
+        }
+    }
+
     /** Отправляет склеенный ролик события в Telegram вслед за мгновенным снимком (не чаще 1 раза в 30 с). */
     private fun maybeSendEventVideoToTelegram(ctx: Context, alertId: String, file: java.io.File) {
         val now = System.currentTimeMillis()
         if (now - lastAutoVideoSentAtMs < 30_000L) return
-        val token = SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() } ?: return
+        if (!file.exists() || file.length() < 10_000L) return
+        val token = SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() }
         val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
-        if (ownerId == 0L || !file.exists() || file.length() < 10_000L) return
+        if ((token == null || ownerId == 0L) && LanCameraClient.isPaired(ctx)) {
+            // На камере нет активного получателя бота — пересылаем готовый ролик на головное устройство по LAN/P2P.
+            lastAutoVideoSentAtMs = now
+            ioExecutor.execute {
+                try {
+                    val sent = LanCameraClient.uploadEventVideo(ctx, file, alertId)
+                    Log.i("nokcam", "Пересылка ролика $alertId на головное устройство: $sent")
+                } catch (t: Throwable) {
+                    Log.e("nokcam", "Ошибка пересылки ролика $alertId на хаб: ${t.message}")
+                }
+            }
+            return
+        }
+        if (token == null || ownerId == 0L) return
         lastAutoVideoSentAtMs = now
         val place = org.json.JSONObject(NativeBridge.getHubSyncJson()).optString("place_name", "Камера")
         ioExecutor.execute {

@@ -204,6 +204,7 @@ object LanHubServer {
                 var contentLength = 0
                 var chunked = false
                 var token = ""
+                var alertIdHeader = ""
                 while (true) {
                     val line = readLineBytes(input) ?: break
                     if (line.isEmpty()) break
@@ -211,6 +212,39 @@ object LanHubServer {
                     if (lower.startsWith("content-length:")) contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
                     if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) chunked = true
                     if (lower.startsWith("x-nokcam-token:")) token = line.substringAfter(":").trim()
+                    if (lower.startsWith("x-nokcam-alert-id:")) alertIdHeader = line.substringAfter(":").trim()
+                }
+                if (method == "POST" && path == "/remote/event_video") {
+                    // Потоковый приём ролика с камеры без загрузки мегабайтов base64 в память (важно для 2 ГБ ОЗУ).
+                    if (!isAuthorized(ctx, token)) {
+                        respond(s.getOutputStream(), 403, JSONObject().put("ok", false))
+                        return@handle
+                    }
+                    val alertId = alertIdHeader.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(64)
+                    if (alertId.isEmpty() || contentLength < 1_024 || contentLength > 40_000_000) {
+                        respond(s.getOutputStream(), 400, JSONObject().put("ok", false).put("error", "bad video"))
+                        return@handle
+                    }
+                    val dest = java.io.File(ctx.cacheDir, "peer_video_$alertId.mp4")
+                    try {
+                        var remaining = contentLength
+                        dest.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (remaining > 0) {
+                                val n = input.read(buf, 0, minOf(buf.size, remaining))
+                                if (n < 0) throw java.io.EOFException("unexpected end of video body")
+                                out.write(buf, 0, n)
+                                remaining -= n
+                            }
+                        }
+                        respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                        GuardEngine.ingestPeerVideo(ctx, alertId, dest)
+                    } catch (e: Exception) {
+                        dest.delete()
+                        Log.w("nokcam", "Ошибка приёма ролика от камеры: ${e.message}")
+                        respond(s.getOutputStream(), 500, JSONObject().put("ok", false))
+                    }
+                    return@handle
                 }
                 val bodyBytes = if (chunked) {
                     readChunkedBytes(input)
