@@ -407,13 +407,47 @@ object LanHubServer {
                             }
                             "/remote/hub_claim" -> {
                                 val req = JSONObject(body)
+                                val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                                val localId = prefs.getString("device_id", "").orEmpty()
+                                val syncBefore = JSONObject(NativeBridge.getHubSyncJson())
+                                val incomingHubP2pId = try {
+                                    JSONObject(req.optString("hub_p2p", "")).optString("id", "")
+                                } catch (_: Exception) { "" }
+                                // Возобновление сессии: прежний хаб вернулся в 15-минутное окно после краткого
+                                // обрыва с тем же ключом iroh и той же системой — уступаем ему роль с новой эпохой.
+                                if (prefs.getString("local_role", "Hub") == "Hub" &&
+                                    LanCameraClient.isPaired(ctx) &&
+                                    incomingHubP2pId.isNotBlank() &&
+                                    incomingHubP2pId == prefs.getString("hub_endpoint_id", "") &&
+                                    req.optString("system_id", "").isNotEmpty() &&
+                                    req.optString("system_id", "") == syncBefore.optString("system_id", "")
+                                ) {
+                                    val adoptedEpoch = NativeBridge.resumePreviousHub(
+                                        req.optLong("epoch", 1L), System.currentTimeMillis(),
+                                    )
+                                    if (adoptedEpoch > 0L) {
+                                        prefs.edit()
+                                            .putLong("epoch", adoptedEpoch)
+                                            .putString("hub_p2p", req.optString("hub_p2p", ""))
+                                            .apply()
+                                        Log.i("nokcam", "Прежний хаб вернулся в окне сессии — уступаем роль с эпохой $adoptedEpoch")
+                                        respond(
+                                            s.getOutputStream(), 200,
+                                            JSONObject().put("ok", true).put("stepped_down", true)
+                                                .put("adopted_epoch", adoptedEpoch),
+                                        )
+                                        Thread {
+                                            Thread.sleep(400)
+                                            GuardEngine.onSteppedDownToCamera(ctx)
+                                        }.start()
+                                        return@handle
+                                    }
+                                }
                                 val fenced = fencedResponse(ctx, req)
                                 if (fenced != null) {
                                     respond(s.getOutputStream(), 409, fenced)
                                     return@handle
                                 }
-                                val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-                                val localId = prefs.getString("device_id", "").orEmpty()
                                 val steppedDown = NativeBridge.syncFromHub(
                                     localId,
                                     req.optString("device_id", ""),

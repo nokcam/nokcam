@@ -1093,6 +1093,50 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_syncFromHub(
     0
 }
 
+/// Временный хаб уступает роль вернувшемуся прежнему хабу в окне возобновления сессии.
+/// Возвращает новую эпоху или 0, если окно истекло.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_resumePreviousHub(
+    _env: JNIEnv,
+    _class: JClass,
+    remote_epoch: jlong,
+    now_ms: jlong,
+) -> jlong {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return 0;
+    };
+    let epoch = rt
+        .devices
+        .resume_previous_hub(remote_epoch.max(0) as u64, now_ms);
+    if epoch > 0 {
+        let _ = rt.persist();
+    }
+    epoch as jlong
+}
+
+/// Вернувшийся основной хаб принимает эпоху после уступки временным хабом, оставаясь координатором.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_adoptRemoteEpoch(
+    _env: JNIEnv,
+    _class: JClass,
+    epoch: jlong,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return 0;
+    };
+    if rt.devices.adopt_remote_epoch(epoch.max(0) as u64) {
+        let _ = rt.persist();
+        return 1;
+    }
+    0
+}
+
 fn replace_p2p_node(
     cell: &'static Mutex<Option<crate::p2p::P2pNode>>,
     node: crate::p2p::P2pNode,

@@ -726,6 +726,14 @@ object GuardEngine {
                 if (!resp.optBoolean("ok")) {
                     Log.w("nokcam", "Камера ${d.optString("id")} не приняла hub_claim: ${resp.optString("error", "нет ответа")}")
                 }
+                if (resp.optBoolean("ok") && resp.optBoolean("stepped_down") && resp.has("adopted_epoch")) {
+                    // Камера-временный хаб уступила нам роль по возобновлению сессии — принимаем её эпоху.
+                    val adopted = resp.optLong("adopted_epoch", 0L)
+                    if (NativeBridge.adoptRemoteEpoch(adopted)) {
+                        prefs.edit().putLong("epoch", adopted).apply()
+                        Log.i("nokcam", "Временный хаб вернул управление — принята эпоха $adopted")
+                    }
+                }
                 // Если преемник уже принял роль хаба с большей эпохой — возвращаем управление ему.
                 if (resp.optBoolean("ok") && !resp.optBoolean("stepped_down") && resp.optBoolean("is_hub")) {
                     val peerEpoch = resp.optLong("current_epoch", 0L)

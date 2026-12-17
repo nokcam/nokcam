@@ -107,6 +107,12 @@ object NativeBridge {
     external fun syncFromHub(localDeviceId: String, fromDeviceId: String, epoch: Long, orderJson: String, nowMs: Long): Boolean
 
     @JvmStatic
+    external fun resumePreviousHub(remoteEpoch: Long, nowMs: Long): Long
+
+    @JvmStatic
+    external fun adoptRemoteEpoch(epoch: Long): Boolean
+
+    @JvmStatic
     external fun initP2pContext(appContext: android.content.Context)
 
     @JvmStatic

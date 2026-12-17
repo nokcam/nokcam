@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 
 pub const PAIRING_TTL_MS: i64 = 5 * 60 * 1_000;
 pub const HUB_SILENCE_TIMEOUT_MS: i64 = 45_000;
+/// Окно возобновления сессии: если прежний хаб вернулся в течение 15 минут после последнего
+/// контакта, временный хаб уступает ему роль, а не заставляет проходить ручное пересопряжение.
+pub const SESSION_RESUME_WINDOW_MS: i64 = 15 * 60_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeviceRole {
@@ -87,6 +90,9 @@ pub struct DeviceRegistry {
     /// Желаемое состояние охраны по последней команде владельца (для детекта несанкционированного снятия камеры).
     #[serde(default)]
     pub guard_intent_armed: bool,
+    /// До какого момента действует возобновление прежней сессии, если этот узел принял роль временного хаба.
+    #[serde(default)]
+    pub resumable_hub_until_ms: i64,
 }
 
 /// Профиль возможностей устройства, которое сканирует QR (аудит п. 5 и 11).
@@ -197,6 +203,7 @@ impl Default for DeviceRegistry {
             pairing: None,
             hub_last_seen_ms: 0,
             guard_intent_armed: false,
+            resumable_hub_until_ms: 0,
         }
     }
 }
@@ -550,11 +557,41 @@ impl DeviceRegistry {
         let silent =
             self.hub_last_seen_ms > 0 && now_ms - self.hub_last_seen_ms > HUB_SILENCE_TIMEOUT_MS;
         if is_next_available && silent {
+            // Запоминаем момент последнего контакта с прежним хабом: в течение 15 минут он может вернуться.
+            self.resumable_hub_until_ms = self
+                .hub_last_seen_ms
+                .saturating_add(SESSION_RESUME_WINDOW_MS);
             self.current_epoch += 1;
             self.local_role = DeviceRole::Hub;
             return true;
         }
         false
+    }
+
+    /// Временный хаб уступает роль вернувшемуся прежнему координатору той же системы.
+    /// Возвращает новую эпоху (`max(текущая, входящая) + 1`) или 0, если окно возобновления истекло
+    /// либо узел не является временным хабом.
+    pub fn resume_previous_hub(&mut self, remote_epoch: u64, now_ms: i64) -> u64 {
+        if self.local_role != DeviceRole::Hub
+            || self.resumable_hub_until_ms == 0
+            || now_ms > self.resumable_hub_until_ms
+        {
+            return 0;
+        }
+        self.current_epoch = self.current_epoch.max(remote_epoch) + 1;
+        self.local_role = DeviceRole::Camera;
+        self.hub_last_seen_ms = now_ms;
+        self.resumable_hub_until_ms = 0;
+        self.current_epoch
+    }
+
+    /// Вернувшийся основной хаб принимает эпоху, выданную при уступке временным хабом, оставаясь главным.
+    pub fn adopt_remote_epoch(&mut self, epoch: u64) -> bool {
+        if self.local_role != DeviceRole::Hub || epoch <= self.current_epoch {
+            return false;
+        }
+        self.current_epoch = epoch;
+        true
     }
 }
 
@@ -939,5 +976,53 @@ mod tests {
         assert_eq!(cam1.current_epoch, 3);
         hub.note_hub_alive(3, 202_000);
         assert_eq!(hub.local_role, DeviceRole::Camera);
+    }
+
+    #[test]
+    fn returning_previous_hub_resumes_session_within_window() {
+        let mut cam = DeviceRegistry {
+            local_role: DeviceRole::Camera,
+            successor_order: vec!["cam-1".to_string()],
+            hub_last_seen_ms: 10_000,
+            current_epoch: 4,
+            ..DeviceRegistry::default()
+        };
+        assert!(cam.check_hub_failover("cam-1", 10_000 + HUB_SILENCE_TIMEOUT_MS + 1));
+        assert_eq!(cam.current_epoch, 5);
+        assert!(cam.resumable_hub_until_ms > 10_000);
+
+        // Прежний хаб вернулся через 3 минуты с эпохой 4: камера уступает с эпохой 6.
+        let now = 10_000 + 3 * 60_000;
+        let adopted = cam.resume_previous_hub(4, now);
+        assert_eq!(adopted, 6);
+        assert_eq!(cam.local_role, DeviceRole::Camera);
+        assert_eq!(cam.current_epoch, 6);
+        assert_eq!(cam.resumable_hub_until_ms, 0);
+
+        // Вернувшийся основной хаб принимает эпоху 6 и остаётся главным.
+        let mut hub = DeviceRegistry {
+            local_role: DeviceRole::Hub,
+            current_epoch: 4,
+            ..DeviceRegistry::default()
+        };
+        assert!(hub.adopt_remote_epoch(adopted));
+        assert_eq!(hub.current_epoch, 6);
+        assert_eq!(hub.local_role, DeviceRole::Hub);
+        assert!(!hub.adopt_remote_epoch(5));
+
+        // После истечения 15-минутного окна старый хаб уже не может забрать роль как «свою».
+        let mut late_cam = DeviceRegistry {
+            local_role: DeviceRole::Camera,
+            successor_order: vec!["cam-1".to_string()],
+            hub_last_seen_ms: 10_000,
+            current_epoch: 1,
+            ..DeviceRegistry::default()
+        };
+        assert!(late_cam.check_hub_failover("cam-1", 10_000 + HUB_SILENCE_TIMEOUT_MS + 1));
+        assert_eq!(
+            late_cam.resume_previous_hub(1, 10_000 + SESSION_RESUME_WINDOW_MS + 1),
+            0
+        );
+        assert_eq!(late_cam.local_role, DeviceRole::Hub);
     }
 }
