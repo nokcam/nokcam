@@ -250,6 +250,7 @@ object LanHubServer {
                                     .put("ok", true)
                                     .put("guard", state.optString("guard"))
                                     .put("epoch", sync.optLong("epoch", 1L))
+                                    .put("system_id", sync.optString("system_id", ""))
                                     .put("hub_endpoint_id", P2pTransport.status().optString("endpoint_id"))
                                     .put("p2p_addr", P2pTransport.peerAddrJson() ?: "")
                                     .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
@@ -266,6 +267,7 @@ object LanHubServer {
                                 .put("ok", true)
                                 .put("guard", state.optString("guard"))
                                 .put("epoch", sync.optLong("epoch", 1L))
+                                .put("system_id", sync.optString("system_id", ""))
                                 .put("hub_endpoint_id", P2pTransport.status().optString("endpoint_id"))
                                 .put("p2p_addr", P2pTransport.peerAddrJson() ?: "")
                                 .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
@@ -388,12 +390,23 @@ object LanHubServer {
                                 if (steppedDown) {
                                     Log.w("nokcam", "Получен вышестоящий хаб — уступаем роль координатора")
                                 } else if (LanCameraClient.isPaired(ctx)) {
-                                    // Хаб прислал актуальный P2P-адрес (например, появился релей после перехода на 4G).
+                                    val sync = JSONObject(NativeBridge.getHubSyncJson())
+                                    val claimSystem = req.optString("system_id", "")
+                                    if (claimSystem.isNotBlank() && claimSystem != sync.optString("system_id", "")) {
+                                        Log.w("nokcam", "Отклонён /remote/hub_claim от чужой системы $claimSystem")
+                                        respond(s.getOutputStream(), 409, JSONObject().put("ok", false).put("error", "system_mismatch"))
+                                        return@handle
+                                    }
+                                    // Хаб прислал актуальный P2P-адрес (например, новый ключ после переустановки или релей на 4G).
                                     val newHubP2p = req.optString("hub_p2p", "").takeIf { it.isNotBlank() && it != "null" }
                                     val oldHubP2p = prefs.getString("hub_p2p", "").orEmpty()
                                     if (newHubP2p != null && newHubP2p != oldHubP2p) {
-                                        prefs.edit().putString("hub_p2p", newHubP2p).apply()
-                                        Log.i("nokcam", "Получен обновлённый P2P-адрес хаба — переподключаем туннель")
+                                        val newHubId = try { JSONObject(newHubP2p).optString("id", "") } catch (_: Exception) { "" }
+                                        prefs.edit().putString("hub_p2p", newHubP2p)
+                                            .apply {
+                                                if (newHubId.isNotBlank()) putString("hub_endpoint_id", newHubId)
+                                            }.apply()
+                                        Log.i("nokcam", "Получен обновлённый P2P-адрес хаба той же системы — переподключаем туннель")
                                         Thread { P2pTransport.ensureClient(ctx, newHubP2p) }.start()
                                     }
                                 }
