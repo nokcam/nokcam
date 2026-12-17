@@ -31,6 +31,7 @@
 ## Ветвь 3. Умный локальный ИИ и датчики
 
 - **Фильтр «человек / питомец» (0.1–0.2).** Скачиваемая модель LiteRT/TFLite, запуск по событию движения на одном из кадров. Питомец или тень от ветки не поднимают громкую тревогу, но событие сохраняется в ленте.
+- **Локальная персонализация «свои объекты» (0.2+).** Пользователь помечает повторяющиеся события («это наш кот», «ребёнок», «регулярная посылка на крыльце»). Эталонные снимки хранятся только локально на устройстве (без отправки на серверы nokcam или сторонние облака), а система постепенно запоминает размер, цвет, форму и внешний вид объекта и снижает интенсивность реакции на него (тихое событие в ленте вместо громкой тревоги). С возможностью просмотра, исправления и сброса выученных эталонов.
 - **Отслеживание зон и курьерские сценарии.** Например, «человек задержался у входной двери дольше 10 с» или «посылка оставлена в зоне крыльца» (если базовый фильтр вошёл в 0.1, сложные сценарии идут следующим шагом).
 - **IP-камеры и датчики.** Поддержка ONVIF / RTSP-камер, Zigbee/Z-Wave-датчиков через внешний хаб и умных розеток (свет/сирена по событию).
 
@@ -61,7 +62,7 @@ This is the post-0.1 roadmap for nokcam. Core security features, local recording
 
 - **Branch 1 — NokCam Cloud (0.2):** optional account recovery, family/business profiles with synced permissions, and multi-site support. Video never passes through our servers. Tiered pricing by user/object count (Personal up to ~5 users, Business S/M/L, Enterprise), with a 2–3 day trial.
 - **Branch 2 — Self-hosted VPS:** one-click SSH setup of a hub + coturn + backup iroh relay, and a hub-cascade advisor.
-- **Branch 3 — Local AI & sensors:** person/pet filtering on motion events, zone loitering/package detection, ONVIF/RTSP IP cameras and smart sensors.
+- **Branch 3 — Local AI & sensors:** person/pet filtering on motion events, on-device personalization for familiar objects (pets, kids, regular packages) with local-only reference snapshots and no cloud upload, zone loitering/package detection, ONVIF/RTSP IP cameras and smart sensors.
 - **Branch 4 — Ecosystem:** iOS remote, Windows/macOS hub, open-source 3D-printed mounts, and turnkey business installation.
 
 After 0.1 ships, each branch gets a GitHub Discussions thread under **Ideas** — upvote the features you need most and share your use case.
