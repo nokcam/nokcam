@@ -1380,8 +1380,9 @@ object GuardEngine {
             try {
                 val ok = NativeBridge.sendTelegramVideo(token, ownerId, "🎥 Ролик события · $place", file.absolutePath)
                 if (!ok) Log.w("nokcam", "Не удалось отправить ролик события $alertId в Telegram")
-            } catch (e: Exception) {
-                Log.w("nokcam", "Ошибка отправки ролика события $alertId: ${e.message}")
+            } catch (t: Throwable) {
+                // Ошибка отправки ролика (включая UnsatisfiedLinkError на старом .so) не должна ронять охрану.
+                Log.e("nokcam", "Ошибка отправки ролика события $alertId: ${t.message}")
             }
         }
     }
