@@ -3568,7 +3568,7 @@ fn pending_oauth_cell() -> &'static Mutex<Option<PendingOAuth>> {
 
 fn live_sessions_cell() -> &'static Mutex<crate::live::LiveSessions> {
     static LIVE: OnceLock<Mutex<crate::live::LiveSessions>> = OnceLock::new();
-    LIVE.get_or_init(|| Mutex::new(crate::live::LiveSessions::new(60)))
+    LIVE.get_or_init(|| Mutex::new(crate::live::LiveSessions::new(300)))
 }
 
 #[unsafe(no_mangle)]
