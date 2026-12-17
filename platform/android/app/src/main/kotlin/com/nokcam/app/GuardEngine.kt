@@ -22,6 +22,8 @@ import java.util.concurrent.Executors
 object GuardEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    // Отдельный поток для long polling Telegram: ожидание getUpdates до 15 с не должно задерживать тревоги и P2P на ioExecutor.
+    private val tgExecutor = Executors.newSingleThreadExecutor()
     private var appContext: Context? = null
     private var cameraController: CameraController? = null
     private var audioController: AudioController? = null
@@ -1070,6 +1072,12 @@ object GuardEngine {
                         }
                     }
                 }
+            } catch (e: Exception) {
+                Log.w("nokcam", "Ошибка отправки очереди тревог в Telegram", e)
+            }
+        }
+        tgExecutor.execute {
+            try {
                 // Перепроверяем роль прямо перед запросом: узел мог уступить управление, пока задача ждала в очереди.
                 val stillHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                     .getString("local_role", "Hub") == "Hub"

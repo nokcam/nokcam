@@ -363,9 +363,10 @@ impl HttpTransport {
         Ok(())
     }
 
-    /// Получить пачку обновлений `getUpdates` (короткий опрос из фоновой службы).
+    /// Получить пачку обновлений `getUpdates` (long polling 15 с: Telegram отвечает сразу при событии,
+    /// а в простое не будит модем пустыми запросами; HTTP-таймаут клиента 40 с это покрывает).
     pub fn get_updates(&self, offset: i64) -> Result<Vec<Update>, TelegramError> {
-        let value = self.call("getUpdates", &json!({"offset": offset, "timeout": 0}))?;
+        let value = self.call("getUpdates", &json!({"offset": offset, "timeout": 15}))?;
         let arr = value
             .as_array()
             .ok_or_else(|| TelegramError::Protocol("updates not array".into()))?;
