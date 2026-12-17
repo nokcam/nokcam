@@ -101,8 +101,10 @@ object LanHubServer {
         return null
     }
 
+    fun isRunning(): Boolean = serverSocket?.isClosed == false
+
     fun start(context: Context) {
-        if (serverSocket != null) return
+        if (serverSocket?.isClosed == false) return
         val app = context.applicationContext
         try {
             localIp = findLocalIpv4()
@@ -1138,7 +1140,7 @@ object LanHubServer {
           <button id="switch" type="button">🔄 Камера</button>
           <div class="zoom"><button id="zin" type="button">🔍+</button><span id="zr">1.0×</span><button id="zout" type="button">🔍−</button></div>
           <button id="reload" type="button">↻ Переподключить</button>
-          <div class="hint">nokcam · временная ссылка живого просмотра · до 5 минут</div>
+          <div class="hint">nokcam · временная ссылка живого просмотра</div>
         </div></div>
         <script>
         (function(){

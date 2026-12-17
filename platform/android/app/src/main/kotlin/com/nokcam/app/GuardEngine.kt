@@ -1492,6 +1492,11 @@ object GuardEngine {
         val target = cmd.optString("target", "hub")
         val chatId = cmd.optLong("chat_id", 0L)
         if (chatId == 0L) return
+        // Страховка: туннель не должен открываться в мёртвый локальный порт.
+        if (!LanHubServer.isRunning()) {
+            Log.w("nokcam", "Локальный сервер хаба не слушал порт перед открытием туннеля — перезапускаем")
+            LanHubServer.start(ctx)
+        }
         val publicBase = LiveTunnel.start(LanHubServer.PORT)
         if (publicBase == null) {
             // Туннельный сервис недоступен — честно откатываемся на живой 15-секундный фрагмент.
@@ -1526,7 +1531,7 @@ object GuardEngine {
             val place = try { org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name") } catch (_: Exception) { "Камера" }
             NativeBridge.sendTelegramUrlButton(
                 token, chatId,
-                "🎥 Живой просмотр · $place (головное)\nСсылка действует 5 минут и работает в любом браузере. Поток идёт напрямую с вашего устройства.",
+                "🎥 Живой просмотр · $place (головное)\nСсылка работает в любом браузере. Поток идёт напрямую с вашего устройства.",
                 url, "🎥 Смотреть вживую",
             )
         } else {
@@ -1550,7 +1555,7 @@ object GuardEngine {
             val label = dev.optString("name", target)
             NativeBridge.sendTelegramUrlButton(
                 token, chatId,
-                "🎥 Живой просмотр · $label\nСсылка действует 5 минут и работает в любом браузере. Поток идёт с камеры через ваше головное устройство.",
+                "🎥 Живой просмотр · $label\nСсылка работает в любом браузере. Поток идёт с камеры через ваше головное устройство.",
                 url, "🎥 Смотреть вживую",
             )
         }
