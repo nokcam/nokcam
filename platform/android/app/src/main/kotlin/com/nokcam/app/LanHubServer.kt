@@ -634,8 +634,13 @@ object LanHubServer {
                         respondHtml(s.getOutputStream(), 200, html)
                     }
                     method == "GET" && path == "/preview/stream" -> {
+                        val isLocal = s.inetAddress.isLoopbackAddress
+                        if (isLocal) GuardEngine.setLocalMjpegActive(true)
                         GuardEngine.setHomePreviewActive(true)
-                        streamMjpeg(s, onFinish = { GuardEngine.setHomePreviewActive(false) }) {
+                        streamMjpeg(s, onFinish = {
+                            GuardEngine.setHomePreviewActive(false)
+                            if (isLocal) GuardEngine.setLocalMjpegActive(false)
+                        }) {
                             GuardEngine.isHomePreviewActive()
                         }
                     }
