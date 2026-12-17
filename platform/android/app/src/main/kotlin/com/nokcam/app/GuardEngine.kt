@@ -289,6 +289,9 @@ object GuardEngine {
                 Log.i("nokcam", "Новая тревога в ядре: $alertId")
             },
         )
+        cameraController?.onVideoReady = { alertId, file ->
+            maybeSendEventVideoToTelegram(app, alertId, file)
+        }
         started = true
         motionMonitor = MotionSensorMonitor(app) { alertId ->
             // Камеру тронули или ударили: подсвечиваем сцену, делаем снимок и запускаем запись.
@@ -984,14 +987,20 @@ object GuardEngine {
             )
             // Если ядро включило аварийную запись по таймауту без реакции — запускаем её в прослойке.
             val activeAlerts = state.optJSONArray("active_alerts")
+            var hasEmergencyAlert = false
             if (activeAlerts != null) {
                 for (i in 0 until activeAlerts.length()) {
                     val a = activeAlerts.optJSONObject(i) ?: continue
                     if (a.optBoolean("emergency_recording")) {
+                        hasEmergencyAlert = true
                         val id = a.optString("id")
                         if (id.isNotEmpty()) mainHandler.post { startEmergencyRecording(id) }
                     }
                 }
+            }
+            // Когда аварийные тревоги закрыты (из UI или Telegram), выходим из 60-секундного режима в кольцевой буфер.
+            if (!hasEmergencyAlert && cameraController?.isEmergencyRecording() == true) {
+                cameraController?.setEmergencyRecording(false)
             }
             if (guardMode != "off" && !cameraRunning && hasCameraPermission()) {
                 mainHandler.post { startCamera() }
@@ -1352,6 +1361,27 @@ object GuardEngine {
                 Log.w("nokcam", "Сбой фонового опроса Telegram", e)
             } finally {
                 tgPollInFlight.set(false)
+            }
+        }
+    }
+
+    @Volatile private var lastAutoVideoSentAtMs = 0L
+
+    /** Отправляет склеенный ролик события в Telegram вслед за мгновенным снимком (не чаще 1 раза в 30 с). */
+    private fun maybeSendEventVideoToTelegram(ctx: Context, alertId: String, file: java.io.File) {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoVideoSentAtMs < 30_000L) return
+        val token = SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() } ?: return
+        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+        if (ownerId == 0L || !file.exists() || file.length() < 10_000L) return
+        lastAutoVideoSentAtMs = now
+        val place = org.json.JSONObject(NativeBridge.getHubSyncJson()).optString("place_name", "Камера")
+        ioExecutor.execute {
+            try {
+                val ok = NativeBridge.sendTelegramVideo(token, ownerId, "🎥 Ролик события · $place", file.absolutePath)
+                if (!ok) Log.w("nokcam", "Не удалось отправить ролик события $alertId в Telegram")
+            } catch (e: Exception) {
+                Log.w("nokcam", "Ошибка отправки ролика события $alertId: ${e.message}")
             }
         }
     }

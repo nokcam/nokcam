@@ -68,6 +68,9 @@ object NativeBridge {
     external fun sendTelegramPhoto(token: String, chatId: Long, caption: String, path: String): Boolean
 
     @JvmStatic
+    external fun sendTelegramVideo(token: String, chatId: Long, caption: String, path: String): Boolean
+
+    @JvmStatic
     external fun downloadTelegramVoice(token: String, fileId: String, outDir: String): String?
 
     @JvmStatic
