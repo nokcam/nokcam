@@ -55,6 +55,7 @@ object GuardEngine {
     @Volatile private var localPreviewWanted = false
     @Volatile private var uiForeground = true
     @Volatile private var homePreviewActive = false
+    @Volatile private var localMjpegActive = false
     @Volatile private var smoothLoopRunning = false
     private val p2pCheckRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private val tgPollInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -84,16 +85,24 @@ object GuardEngine {
         updateSmoothLoop()
     }
 
+    /** Локальный MJPEG-стрим WebView приостанавливается при выключенном экране или сворачивании. */
+    fun setLocalMjpegActive(active: Boolean) {
+        localMjpegActive = active
+        updateSmoothLoop()
+    }
+
+    private fun isHomePreviewNeeded(): Boolean = homePreviewActive && (!localMjpegActive || uiForeground)
+
     private fun updateSmoothLoop() {
         // При аппаратном захвате WebRTC или H.264 кадры идут напрямую из CameraX, без чтения Bitmap в UI-потоке.
         val hardwareActive = WebRtcSession.isHardwareCaptureActive() || H264StreamSession.active
         val rtcNeedsCpuFallback = WebRtcSession.isOutgoingActive() && !hardwareActive
-        val shouldRun = (homePreviewActive || liveSessionActive || rtcNeedsCpuFallback) && hasCameraPermission()
+        val shouldRun = (isHomePreviewNeeded() || liveSessionActive || rtcNeedsCpuFallback) && hasCameraPermission()
         if (!shouldRun || smoothLoopRunning) return
         smoothLoopRunning = true
         previewExecutor.execute {
             try {
-                while (homePreviewActive || liveSessionActive ||
+                while (isHomePreviewNeeded() || liveSessionActive ||
                     (WebRtcSession.isOutgoingActive() && !WebRtcSession.isHardwareCaptureActive())
                 ) {
                     val start = System.currentTimeMillis()
