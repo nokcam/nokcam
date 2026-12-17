@@ -61,6 +61,9 @@ class VideoRecorder(
 
     fun isRecording(): Boolean = recording != null && !recordingIsRing
 
+    /** Идёт сохранение события: в этот момент нельзя дёргать сессию камеры перепривязкой Preview. */
+    fun hasActiveEvent(): Boolean = continuousEventActive || activeAlertId != null
+
     fun bind(
         provider: ProcessCameraProvider,
         lifecycleOwner: LifecycleOwner,
