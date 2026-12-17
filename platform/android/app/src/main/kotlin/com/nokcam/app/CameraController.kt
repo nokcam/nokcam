@@ -42,6 +42,11 @@ class CameraController(
     private var imageCapture: ImageCapture? = null
     private var videoCapture: androidx.camera.video.VideoCapture<androidx.camera.video.Recorder>? = null
     private var activeCamera: androidx.camera.core.Camera? = null
+    private var previewUseCase: Preview? = null
+    private var analysisUseCase: ImageAnalysis? = null
+    @Volatile private var previewStreamEnabled = true
+    @Volatile private var previewStreamBound = true
+    private var lastBoundSelector: CameraSelector? = null
     private var torchOffRunnable: Runnable? = null
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val videoRecorder = VideoRecorder(context, File(context.filesDir, "events/videos"))
@@ -161,9 +166,6 @@ class CameraController(
                 val provider = future.get()
                 cameraProvider = provider
 
-                val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
-                }
                 imageCapture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                     // 1280×960 достаточно для охранного снимка и отправляется в Telegram за доли секунды.
@@ -194,20 +196,64 @@ class CameraController(
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(analysisExecutor, ::analyzeFrame)
-
-                activeCamera = videoRecorder.bind(
-                    provider = provider,
-                    lifecycleOwner = lifecycleOwner,
-                    cameraSelector = selectorFor(provider),
-                    viewPort = previewView.viewPort,
-                    preview = preview,
-                    imageCapture = imageCapture!!,
-                    analysis = analysis,
-                )
+                analysisUseCase = analysis
+                activeCamera = bindPipeline(provider)
             } catch (e: Exception) {
                 Log.e("nokcam", "Не удалось запустить камеру", e)
             }
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun bindPipeline(provider: ProcessCameraProvider): androidx.camera.core.Camera {
+        val selector = selectorFor(provider)
+        lastBoundSelector = selector
+        val cam = videoRecorder.bind(
+            provider = provider,
+            lifecycleOwner = lifecycleOwner,
+            cameraSelector = selector,
+            viewPort = previewView.viewPort,
+            // Preview привязываем отдельно от основной группы: тогда его отвязка за погашенным
+            // экраном не перезапускает сессию детектора, снимков и видеозаписи.
+            preview = null,
+            imageCapture = imageCapture!!,
+            analysis = analysisUseCase!!,
+        )
+        previewStreamBound = false
+        applyPreviewBinding(provider, selector)
+        return cam
+    }
+
+    private fun applyPreviewBinding(provider: ProcessCameraProvider, selector: CameraSelector) {
+        if (previewStreamEnabled && !previewStreamBound) {
+            try {
+                val p = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                provider.bindToLifecycle(lifecycleOwner, selector, p)
+                previewUseCase = p
+                previewStreamBound = true
+            } catch (e: Exception) {
+                Log.w("nokcam", "Не удалось привязать видоискатель камеры", e)
+            }
+        } else if (!previewStreamEnabled && previewStreamBound) {
+            try {
+                previewUseCase?.let { provider.unbind(it) }
+                previewUseCase = null
+                previewStreamBound = false
+            } catch (e: Exception) {
+                Log.w("nokcam", "Не удалось отвязать видоискатель камеры", e)
+            }
+        }
+    }
+
+    /** Отвязывает видоискатель Preview за погашенным экраном/в фоне, оставляя детектор, снимки и запись. */
+    fun setPreviewStreamEnabled(enabled: Boolean) {
+        previewStreamEnabled = enabled
+        mainHandler.post {
+            val provider = cameraProvider ?: return@post
+            if (activeCamera == null) return@post
+            applyPreviewBinding(provider, lastBoundSelector ?: selectorFor(provider))
+        }
     }
 
     fun setEmergencyRecording(active: Boolean) {
@@ -232,6 +278,9 @@ class CameraController(
         activeCamera = null
         imageCapture = null
         videoCapture = null
+        previewUseCase = null
+        analysisUseCase = null
+        lastBoundSelector = null
     }
 
     private fun analyzeFrame(proxy: ImageProxy) {

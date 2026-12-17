@@ -66,7 +66,7 @@ class VideoRecorder(
         lifecycleOwner: LifecycleOwner,
         cameraSelector: CameraSelector,
         viewPort: ViewPort?,
-        preview: Preview,
+        preview: Preview?,
         imageCapture: ImageCapture,
         analysis: ImageAnalysis,
     ): Camera {
@@ -81,7 +81,7 @@ class VideoRecorder(
         val capture = VideoCapture.withOutput(recorder)
         videoCapture = capture
         val group = UseCaseGroup.Builder()
-            .addUseCase(preview)
+            .apply { preview?.let { addUseCase(it) } }
             .addUseCase(imageCapture)
             .addUseCase(analysis)
             .addUseCase(capture)
@@ -97,7 +97,7 @@ class VideoRecorder(
             videoCapture = null
             provider.unbindAll()
             val basicGroup = UseCaseGroup.Builder()
-                .addUseCase(preview)
+                .apply { preview?.let { addUseCase(it) } }
                 .addUseCase(imageCapture)
                 .addUseCase(analysis)
                 .apply { viewPort?.let { setViewPort(it) } }
