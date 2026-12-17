@@ -1462,7 +1462,8 @@
     if (openThemes) { state.tab = "settings"; NK.render(); }
   };
   setInterval(function () {
-    if (state.step !== "main" || state.subScreen === "zones" || state.overlay) return;
+    // В фоне и за погашенным экраном не дёргаем JS-мост: состояние обновится на первом тике после возврата.
+    if (document.hidden || state.step !== "main" || state.subScreen === "zones" || state.overlay) return;
     var prev = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) + ":" + state.core.connection_online : "";
     NK.refreshCore();
     var next = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) + ":" + state.core.connection_online : "";
