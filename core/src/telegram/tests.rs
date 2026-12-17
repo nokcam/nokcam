@@ -84,6 +84,27 @@ fn start_message(user_id: i64, chat_kind: &str, text: &str) -> Update {
     }
 }
 
+fn voice_message(user_id: i64, file_id: &str) -> Update {
+    Update {
+        update_id: user_id,
+        message: Some(super::types::IncomingMessage {
+            chat: Chat {
+                id: user_id,
+                kind: "private".to_string(),
+            },
+            from: User {
+                id: user_id,
+                first_name: Some("Владелец".to_string()),
+            },
+            text: String::new(),
+            voice: Some(super::types::Voice {
+                file_id: file_id.to_string(),
+            }),
+        }),
+        callback_query: None,
+    }
+}
+
 fn engine_with_family() -> (BotEngine<MockTransport>, Arc<Mutex<MockState>>) {
     let (transport, state) = MockTransport::new();
     let mut bot = BotEngine::new(transport, BotConfig::default(), 1);
@@ -231,7 +252,11 @@ fn bot_state_survives_restart_and_remote_commands_work() {
     let actions = restored.handle_updates(&[start_message(1, "private", "📸 Снимок")], 11_000);
     assert!(matches!(
         &actions[0],
-        BotAction::TakeSnapshot { chat_id: 1, .. }
+        BotAction::RequestTarget {
+            chat_id: 1,
+            action: super::TargetAction::Snapshot,
+            ..
+        }
     ));
     // Роль «просмотр» не может ставить на охрану.
     let denied = restored.handle_updates(&[start_message(2, "private", "/arm")], 11_500);
@@ -281,6 +306,82 @@ fn guard_panel_callbacks_control_all_and_single_device() {
         actions
             .iter()
             .any(|a| matches!(a, BotAction::SetGuard { arm: false, .. }))
+    );
+}
+
+#[test]
+fn target_picker_routes_snapshot_siren_and_voice_to_selected_device() {
+    let (mut bot, _) = engine_with_family();
+
+    // Кнопка «Снимок» открывает выбор устройства; роль «просмотр» тоже может снять кадр.
+    let actions = bot.handle_updates(&[start_message(2, "private", "📸 Снимок")], 10_000);
+    assert!(matches!(
+        &actions[0],
+        BotAction::RequestTarget {
+            action: super::TargetAction::Snapshot,
+            ..
+        }
+    ));
+    let actions = bot.handle_updates(&[callback("cb-snap", 2, "t:snapshot:cam-42")], 10_500);
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        BotAction::TargetCommand {
+            target,
+            action: super::TargetAction::Snapshot,
+            ..
+        } if target == "cam-42"
+    )));
+
+    // Сирена доступна только полному доступу.
+    let denied = bot.handle_updates(&[callback("cb-sir-denied", 2, "t:siren:cam-42")], 11_000);
+    assert!(denied.is_empty());
+
+    let actions = bot.handle_updates(&[start_message(1, "private", "🚨 Сирена")], 11_500);
+    assert!(matches!(
+        &actions[0],
+        BotAction::RequestTarget {
+            action: super::TargetAction::Siren,
+            ..
+        }
+    ));
+    let actions = bot.handle_updates(&[callback("cb-stop", 1, "t:stop_siren:cam-42")], 12_000);
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        BotAction::TargetCommand {
+            target,
+            action: super::TargetAction::Siren,
+            start: false,
+            ..
+        } if target == "cam-42"
+    )));
+
+    // Голосовое сообщение ждёт выбора камеры и расходуется однократно.
+    let actions = bot.handle_updates(&[voice_message(1, "tg-voice-1")], 13_000);
+    assert!(matches!(
+        &actions[0],
+        BotAction::RequestTarget {
+            action: super::TargetAction::Voice,
+            ..
+        }
+    ));
+    let actions = bot.handle_updates(&[callback("cb-voice", 1, "t:voice:cam-42")], 13_500);
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        BotAction::TargetCommand {
+            target,
+            action: super::TargetAction::Voice,
+            file_id: Some(fid),
+            ..
+        } if target == "cam-42" && fid == "tg-voice-1"
+    )));
+    let replay = bot.handle_updates(&[callback("cb-voice-2", 1, "t:voice:cam-42")], 14_000);
+    assert!(
+        !replay
+            .iter()
+            .any(|a| matches!(a, BotAction::TargetCommand { .. }))
+    );
+    assert!(
+        matches!(&replay[0], BotAction::AnswerCallback { text, .. } if text.contains("устарело"))
     );
 }
 

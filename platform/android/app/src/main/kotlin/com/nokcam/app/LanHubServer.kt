@@ -387,6 +387,14 @@ object LanHubServer {
                         NativeBridge.ingestPeerEvent(deviceId, kind, thumbPath)
                         if (kind == "lens_cover") {
                             GuardEngine.notifyPeerTechIssue(ctx, deviceId, kind, thumbPath)
+                        } else if (kind == "snapshot" && thumbPath.isNotEmpty()) {
+                            // Адресный снимок по запросу из Telegram: сохраняем копию и пересылаем владельцу.
+                            val saved = File(ctx.filesDir, "events/snapshots/peer_${deviceId}_${System.currentTimeMillis()}.jpg")
+                            runCatching {
+                                saved.parentFile?.mkdirs()
+                                File(thumbPath).copyTo(saved, overwrite = true)
+                                GuardEngine.notifyPeerSnapshot(ctx, deviceId, saved.absolutePath)
+                            }.onFailure { Log.w("nokcam", "Не удалось сохранить снимок камеры $deviceId: ${it.message}") }
                         }
                         forwardEventToConsoles(ctx, json, token)
                         val sync = JSONObject(NativeBridge.getHubSyncJson())
@@ -605,9 +613,10 @@ object LanHubServer {
                                 respond(s.getOutputStream(), 200, res)
                             }
                             "/remote/snapshot" -> {
-                                val file = File(ctx.filesDir, "events/snapshots/remote_${System.currentTimeMillis()}.jpg")
                                 GuardEngine.startCamera()
                                 GuardEngine.takeManualSnapshot { saved ->
+                                    // Даём MediaStamper 350 мс нанести штамп даты/места до кодирования в base64.
+                                    Thread.sleep(350)
                                     LanCameraClient.sendEvent(ctx, "snapshot", saved)
                                 }
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
@@ -632,13 +641,30 @@ object LanHubServer {
                                 val res = JSONObject(WebRtcSession.handleOffer(ctx, JSONObject(body).optString("sdp")))
                                 respond(s.getOutputStream(), 200, res)
                             }
+                            "/remote/siren" -> {
+                                val req = JSONObject(body)
+                                val fenced = fencedResponse(ctx, req)
+                                if (fenced != null) {
+                                    respond(s.getOutputStream(), 409, fenced)
+                                    return@handle
+                                }
+                                if (req.optBoolean("start", true)) {
+                                    GuardEngine.startCamera()
+                                    GuardEngine.playSiren(30_000L, testQuiet = false)
+                                } else {
+                                    GuardEngine.stopSiren()
+                                }
+                                Log.i("nokcam", "Удалённое управление сиреной: start=${req.optBoolean("start", true)}")
+                                respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
+                            }
                             "/remote/voice" -> {
                                 val b64 = JSONObject(body).optString("audio_b64", "")
                                 val bytes = try { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) } catch (_: Exception) { ByteArray(0) }
                                 if (bytes.isEmpty() || bytes.size > 1_048_576) {
                                     respond(s.getOutputStream(), 400, JSONObject().put("ok", false).put("error", "Некорректный размер голосового"))
                                 } else {
-                                    val file = File(ctx.cacheDir, "remote_voice_${System.currentTimeMillis()}.m4a")
+                                    // Голосовые из Telegram приходят в OGG/Opus — сохраняем с честным расширением.
+                                    val file = File(ctx.cacheDir, "remote_voice_${System.currentTimeMillis()}.ogg")
                                     file.writeBytes(bytes)
                                     GuardEngine.playRemoteVoice(file)
                                     Log.i("nokcam", "Воспроизведено удалённое голосовое (${bytes.size} байт)")

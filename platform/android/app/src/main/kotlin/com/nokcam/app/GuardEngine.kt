@@ -1410,12 +1410,14 @@ object GuardEngine {
                             }
                             val snapshotChat = action.optLong("snapshot", 0L)
                             if (snapshotChat != 0L) {
+                                val isLive = action.optBoolean("live", false)
                                 mainHandler.post {
                                     takeManualSnapshot { file ->
                                         ioExecutor.execute {
                                             val place = try { org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name") } catch (_: Exception) { "Камера" }
                                             Thread.sleep(300)
-                                            NativeBridge.sendTelegramPhoto(token, snapshotChat, "📸 Снимок · $place", file.absolutePath)
+                                            val caption = if (isLive) "🎥 Вживую · $place\nПолный живой эфир — в приложении nokcam" else "📸 Снимок · $place"
+                                            NativeBridge.sendTelegramPhoto(token, snapshotChat, caption, file.absolutePath)
                                         }
                                     }
                                 }
@@ -1429,6 +1431,10 @@ object GuardEngine {
                                     Log.w("nokcam", "Не удалось скачать голосовое сообщение из Telegram")
                                 }
                             }
+                            val remoteCmd = action.optJSONObject("remote_cmd")
+                            if (remoteCmd != null) {
+                                handleTelegramRemoteCommand(ctx, token, remoteCmd)
+                            }
                         }
                     }
                 }
@@ -1441,6 +1447,89 @@ object GuardEngine {
     }
 
     @Volatile private var lastAutoVideoSentAtMs = 0L
+
+    /** Адресная команда из Telegram на выбранную камеру через LAN или P2P-туннель (Б15). */
+    private fun handleTelegramRemoteCommand(ctx: Context, token: String, cmd: org.json.JSONObject) {
+        val deviceId = cmd.optString("device_id")
+        val kind = cmd.optString("action")
+        val chatId = cmd.optLong("chat_id", 0L)
+        val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+        var targetDev: org.json.JSONObject? = null
+        var label = deviceId
+        if (devices != null) {
+            for (i in 0 until devices.length()) {
+                val d = devices.optJSONObject(i) ?: continue
+                if (d.optString("id") == deviceId) {
+                    targetDev = d
+                    val name = d.optString("name", deviceId)
+                    val zone = d.optString("zone", "")
+                    label = if (zone.isBlank() || zone == "Основная") name else "$name · $zone"
+                    break
+                }
+            }
+        }
+        if (targetDev == null) {
+            if (chatId != 0L) NativeBridge.sendTelegramMessage(token, chatId, "Камера $label не найдена в реестре.", false)
+            return
+        }
+        val res = when (kind) {
+            "snapshot", "live" -> LanCameraClient.callCamera(ctx, targetDev, "/remote/snapshot", org.json.JSONObject(), LanHubServer.sharedSecret)
+            "siren" -> LanCameraClient.callCamera(
+                ctx, targetDev, "/remote/siren",
+                org.json.JSONObject().put("start", cmd.optBoolean("start", true)),
+                LanHubServer.sharedSecret,
+            )
+            "voice" -> {
+                val fileId = cmd.optString("file_id", "")
+                val path = if (fileId.isNotBlank()) NativeBridge.downloadTelegramVoice(token, fileId, ctx.cacheDir.absolutePath) else null
+                if (path == null) {
+                    org.json.JSONObject().put("ok", false).put("error", "Не удалось скачать голосовое")
+                } else {
+                    val file = java.io.File(path)
+                    val bytes = file.readBytes()
+                    file.delete()
+                    if (bytes.isEmpty() || bytes.size > 900_000) {
+                        org.json.JSONObject().put("ok", false).put("error", "Голосовое слишком большое для пересылки")
+                    } else {
+                        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                        LanCameraClient.callCamera(ctx, targetDev, "/remote/voice", org.json.JSONObject().put("audio_b64", b64), LanHubServer.sharedSecret)
+                    }
+                }
+            }
+            else -> org.json.JSONObject().put("ok", false).put("error", "unknown_action")
+        }
+        if (!res.optBoolean("ok") && chatId != 0L) {
+            val reason = res.optString("error", "нет ответа")
+            NativeBridge.sendTelegramMessage(token, chatId, "⚠️ Камера $label не выполнила команду: $reason", false)
+        }
+    }
+
+    /** Снимок с камеры по запросу из Telegram: пересылаем владельцу без создания события тревоги. */
+    internal fun notifyPeerSnapshot(ctx: Context, deviceId: String, savedPath: String) {
+        val token = SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() } ?: return
+        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+        if (ownerId == 0L) return
+        val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+        var label = deviceId
+        if (devices != null) {
+            for (i in 0 until devices.length()) {
+                val d = devices.optJSONObject(i) ?: continue
+                if (d.optString("id") == deviceId) {
+                    val name = d.optString("name", deviceId)
+                    val zone = d.optString("zone", "")
+                    label = if (zone.isBlank() || zone == "Основная") name else "$name · $zone"
+                    break
+                }
+            }
+        }
+        ioExecutor.execute {
+            try {
+                NativeBridge.sendTelegramPhoto(token, ownerId, "📸 Снимок · $label", savedPath)
+            } catch (t: Throwable) {
+                Log.w("nokcam", "Не удалось отправить снимок камеры $deviceId в Telegram: ${t.message}")
+            }
+        }
+    }
 
     /** Принятое от камеры техническое предупреждение (закрытый объектив, помеха обзора): шлём в Telegram от имени хаба. */
     internal fun notifyPeerTechIssue(ctx: Context, deviceId: String, kind: String, thumbPath: String) {

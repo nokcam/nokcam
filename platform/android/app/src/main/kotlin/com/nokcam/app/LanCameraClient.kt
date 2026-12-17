@@ -262,7 +262,7 @@ object LanCameraClient {
 
     private fun sendEventNow(ctx: Context, seq: Long, kind: String, thumbFile: File?): Boolean {
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-        val hubIp = prefs.getString("hub_ip", null) ?: return false
+        val hubIp = prefs.getString("hub_ip", null)
         val deviceId = prefs.getString("device_id", "") ?: return false
         val secret = hubSecret(ctx) ?: return false
         val b64 = thumbFile?.takeIf { it.isFile }?.let {
@@ -273,9 +273,12 @@ object LanCameraClient {
             .put("event_seq", seq)
             .put("kind", kind)
             .put("thumb_b64", b64)
-        var res = postJson(
-            "http://$hubIp:${LanHubServer.PORT}/event", body, secret, timeoutMs = 1_800,
-        )
+        // При работе через 4G/чужую сеть hub_ip может быть пустым или устаревшим — сразу идём в P2P-туннель.
+        var res = if (!hubIp.isNullOrBlank() && GuardEngine.isOnWifi(ctx)) {
+            postJson("http://$hubIp:${LanHubServer.PORT}/event", body, secret, timeoutMs = 1_800)
+        } else {
+            JSONObject().put("ok", false)
+        }
         if (!res.optBoolean("ok")) {
             val port = P2pTransport.restoreIfNeeded(ctx)
             if (port > 0) {
