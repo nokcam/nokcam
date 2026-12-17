@@ -192,7 +192,8 @@
               '<label class="field-label">' + (lang === "ru" ? "Зона / группа" : "Zone / group") + '</label><input type="text" id="pairZone" placeholder="' + (lang === "ru" ? "Крыльцо, Гараж..." : "Porch, Garage...") + '" value="' + esc(state.pairZone || (lang === "ru" ? "Основная" : "Main")) + '">' +
               '<label class="field-label">' + (lang === "ru" ? "6-значный код" : "6-digit code") + '</label><input type="text" id="pairCode" maxlength="6" inputmode="numeric" placeholder="123456">' +
               '<button class="btn secondary" onclick="NokcamUI.submitManualPair()">' + (lang === "ru" ? "Подключить" : "Connect") + "</button>"
-            : "")
+            : "") +
+          '<button class="btn ghost" style="min-height:30px;font-size:12px;margin-top:4px" onclick="NokcamUI.closeSheet();NokcamUI.openHubRestoreSheet()">' + (lang === "ru" ? "Головное устройство заменено?" : "Main device replaced?") + '</button>'
         : qrBlock) +
       '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + "</button>");
   }

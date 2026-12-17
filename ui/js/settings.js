@@ -218,12 +218,15 @@
           ((core.devices || []).filter(function (d) { return d.role !== "Console"; }).length > 0 && state.role !== "Camera"
             ? '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Передать управление" : "Transfer control") + '<span class="sub">' + (lang === "ru" ? "Назначить другую камеру головной по PIN" : "Make another camera the hub with PIN") + '</span></span><button class="btn sm secondary" onclick="NokcamUI.openHubTransfer()">' + (lang === "ru" ? "Выбрать" : "Choose") + '</button></div>'
             : "") +
-          (bridge && bridge.exportHubRecoveryCode && state.role === "Camera"
-            ? '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Хаб переустановлен?" : "Hub reinstalled?") + '<span class="sub">' + (lang === "ru" ? "Код для восстановления связи без пересопряжения камер" : "Code to restore the hub without re-pairing cameras") + '</span></span><button class="btn sm secondary" onclick="NokcamUI.showHubRecoveryCode()">' + (lang === "ru" ? "Показать код" : "Show code") + '</button></div>'
-            : "") +
-          (bridge && bridge.restoreHubFromCode
-            ? '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Восстановить хаб по коду" : "Restore hub from code") + '<span class="sub">' + (lang === "ru" ? "Если это новый хаб после сброса старого" : "For a replacement hub after resetting the old one") + '</span></span><button class="btn sm secondary" onclick="NokcamUI.openHubRestoreSheet()">' + (lang === "ru" ? "Ввести код" : "Enter code") + '</button></div>'
-            : "")) +
+          (function () {
+            // Показываем перенос только когда связь с головным устройством реально потеряна (>5 мин).
+            if (!bridge || !bridge.getPairedHubInfo || !bridge.exportHubRecoveryCode || state.role !== "Camera") return "";
+            try {
+              var hi = JSON.parse(bridge.getPairedHubInfo() || "{}");
+              if (!hi.paired || !hi.lastSeenMs || (Date.now() - hi.lastSeenMs) < 5 * 60 * 1000) return "";
+            } catch (e) { return ""; }
+            return '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Головное устройство не отвечает" : "Main device is offline") + '<span class="sub">' + (lang === "ru" ? "Если вы его заменили или сбросили, перенесите систему на новое" : "If you replaced or reset it, move the system to the new one") + '</span></span><button class="btn sm secondary" onclick="NokcamUI.showHubRecoveryCode()">' + (lang === "ru" ? "Перенести" : "Move") + '</button></div>';
+          })()) +
         accItem("app", lang === "ru" ? "Приложение и тема" : "App & theme",
           '<div class="row"><span class="label">' + (lang === "ru" ? "Язык" : "Language") + '</span><div class="chips" style="margin:0"><button class="chip ' + (lang === "ru" ? "active" : "") + '" onclick="NokcamUI.setLang(\'ru\')">RU</button><button class="chip ' + (lang === "en" ? "active" : "") + '" onclick="NokcamUI.setLang(\'en\')">EN</button></div></div>' +
           '<div class="row"><span class="label">' + (lang === "ru" ? "Тема оформления" : "Theme") + '</span><div class="chips" style="margin:0">' +
@@ -669,10 +672,10 @@
       if (!bridge || !bridge.exportHubRecoveryCode) return;
       var res = JSON.parse(bridge.exportHubRecoveryCode());
       if (!res.ok) { NK.toast(res.error || (lang === "ru" ? "Код недоступен" : "Code unavailable")); return; }
-      NK.openSheet('<h2>' + (lang === "ru" ? "Код восстановления хаба" : "Hub recovery code") + '</h2>' +
+      NK.openSheet('<h2>' + (lang === "ru" ? "Перенос системы на новое устройство" : "Move system to a new device") + '</h2>' +
         '<p class="muted">' + (lang === "ru"
-          ? "Откройте на новом хабе «Настройки → Камеры системы → Восстановить хаб по коду» и вставьте эту строку. Записи и настройки камеры сохранятся."
-          : "On the new hub open Settings → System cameras → Restore hub from code and paste this string. Camera recordings and settings stay intact.") + '</p>' +
+          ? "На новом устройстве откройте «Подключиться к системе» → «Головное устройство заменено?» и введите этот код. Записи и настройки камеры сохранятся."
+          : "On the new device open “Join system” → “Main device replaced?” and enter this code. Camera recordings and settings stay intact.") + '</p>' +
         '<textarea id="hubRecoveryCodeText" class="input" rows="4" readonly style="font-size:11px;word-break:break-all">' + esc(res.code) + '</textarea>' +
         '<button class="btn" style="margin-top:8px" onclick="NokcamUI.copyHubRecoveryCode()">' + (lang === "ru" ? "Скопировать код" : "Copy code") + '</button>' +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + '</button>');
@@ -685,12 +688,12 @@
     },
     openHubRestoreSheet: function () {
       var lang = state.lang;
-      NK.openSheet('<h2>' + (lang === "ru" ? "Восстановить хаб" : "Restore hub") + '</h2>' +
+      NK.openSheet('<h2>' + (lang === "ru" ? "Перенос системы на это устройство" : "Move system to this device") + '</h2>' +
         '<p class="muted">' + (lang === "ru"
-          ? "Вставьте код восстановления с экрана камеры. Это устройство станет новым головным той же системы и само разошлёт камерам свой адрес."
-          : "Paste the recovery code from the camera screen. This device will become the new hub and announce itself to the cameras.") + '</p>' +
+          ? "Введите код, который показывает камера. Это устройство станет головным, и камеры подключатся к нему сами."
+          : "Enter the code shown on the camera. This device will become the main one, and cameras will connect to it automatically.") + '</p>' +
         '<textarea id="hubRestoreInput" class="input" rows="4" style="font-size:11px;word-break:break-all" placeholder="NOKREC1.…"></textarea>' +
-        '<button class="btn" style="margin-top:8px" onclick="NokcamUI.submitHubRestore()">' + (lang === "ru" ? "Восстановить" : "Restore") + '</button>' +
+        '<button class="btn" style="margin-top:8px" onclick="NokcamUI.submitHubRestore()">' + (lang === "ru" ? "Перенести систему" : "Move system") + '</button>' +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Отмена" : "Cancel") + '</button>');
     },
     submitHubRestore: function () {
@@ -704,10 +707,10 @@
       if (res.ok) {
         NK.closeSheet();
         state.role = "Hub";
-        NK.toast((lang === "ru" ? "Хаб восстановлен, камер в системе: " : "Hub restored, cameras: ") + (res.cameras || 0));
+        NK.toast((lang === "ru" ? "Система перенесена, камер: " : "System moved, cameras: ") + (res.cameras || 0));
         NK.render();
       } else {
-        NK.toast(res.error || (lang === "ru" ? "Не удалось восстановить хаб" : "Restore failed"));
+        NK.toast(res.error || (lang === "ru" ? "Не удалось перенести систему — проверьте код" : "Could not move the system — check the code"));
       }
     },
     openHubTransfer: function () {
