@@ -129,9 +129,14 @@ object LanCameraClient {
         return res
     }
 
-    fun isPaired(ctx: Context): Boolean =
-        ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-            .getString("hub_ip", null) != null
+    fun isPaired(ctx: Context): Boolean {
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString("hub_ip", null) != null) return true
+        // При сопряжении по P2P без общего Wi-Fi или после авто-failover hub_ip может быть пустым.
+        if (prefs.getString("local_role", "Hub") != "Camera") return false
+        return !SecretStore(ctx).getSecret("hub_shared_secret").isNullOrBlank() ||
+            !prefs.getString("hub_endpoint_id", "").isNullOrBlank()
+    }
 
     /** Для роли Console: получить состояние и список камер с головного устройства по LAN или P2P. */
     fun fetchHubState(ctx: Context): JSONObject {
