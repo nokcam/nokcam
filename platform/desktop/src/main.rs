@@ -475,7 +475,17 @@ async fn hub_sync(
         if rt.devices.shared_secret.is_empty() || token != rt.devices.shared_secret {
             return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
         }
-        rt.devices.import_peer_directory(req.peers);
+        for peer in req.peers {
+            if rt.devices.import_peer_directory(vec![peer.clone()]) > 0 {
+                if peer.guard_known {
+                    rt.devices
+                        .update_peer_guard(&peer.id, peer.guard_armed, now);
+                }
+                if let Some(telemetry) = peer.telemetry {
+                    rt.devices.update_peer_telemetry(&peer.id, telemetry);
+                }
+            }
+        }
         if let Some(armed) = req.guard_armed {
             let changed = match (armed, rt.guard) {
                 (true, GuardMode::Off) => rt.arm_now_with_reason(now, "hub_sync").is_ok(),
