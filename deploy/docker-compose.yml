@@ -12,12 +12,32 @@ services:
       NOKCAM_TG_TOKEN: ${NOKCAM_TG_TOKEN:-}
       NOKCAM_TG_OWNER_ID: ${NOKCAM_TG_OWNER_ID:-}
       NOKCAM_HUB_IMPORT_B64: ${NOKCAM_HUB_IMPORT_B64:-}
+      NOKCAM_RELAY_URL: ${NOKCAM_RELAY_URL:-}
+      NOKCAM_RELAY_TOKEN: ${NOKCAM_RELAY_TOKEN:-}
+      NOKCAM_TURN_USER: ${NOKCAM_TURN_USER:-nokcam}
+      NOKCAM_TURN_SECRET: ${NOKCAM_TURN_SECRET:-}
+      NOKCAM_TURN_EXTERNAL_IP: ${NOKCAM_TURN_EXTERNAL_IP:-}
     ports:
       - "8080:8080/tcp"
       - "47833:47833/udp"
       - "47833:47833/tcp"
     volumes:
       - nokcam-data:/var/lib/nokcam
+
+  iroh-relay:
+    image: ${NOKCAM_IROH_RELAY_IMAGE:-n0computer/iroh-relay:v1.7.0}
+    container_name: nokcam-iroh-relay
+    restart: unless-stopped
+    profiles: ["relay"]
+    mem_limit: 128m
+    cpus: 0.25
+    environment:
+      IROH_RELAY_ACCESS_TOKEN: ${NOKCAM_RELAY_TOKEN:?Set NOKCAM_RELAY_TOKEN}
+    volumes:
+      - ./iroh-relay/config.toml:/etc/iroh-relay/config.toml:ro
+    command: ["--dev", "-c", "/etc/iroh-relay/config.toml"]
+    ports:
+      - "${NOKCAM_RELAY_PORT:-3340}:3340/tcp"
 
   coturn:
     image: coturn/coturn:alpine

@@ -125,6 +125,7 @@ object LanCameraClient {
                         .putString("object_timezone", cfg.optString("timezone", ""))
                         .putString("ice_servers_json", cfg.optJSONArray("ice_servers")?.toString() ?: "")
                     WebRtcSession.setIceServersJson(cfg.optJSONArray("ice_servers")?.toString())
+                    P2pTransport.applyRelayConfig(ctx, cfg)
                 }
                 ticket.optString("profile_secret").takeIf { it.isNotBlank() }?.let {
                     ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()

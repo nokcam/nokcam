@@ -166,6 +166,12 @@ pub struct SystemConfig {
     /// STUN/TURN-серверы для WebRTC; пустой список — только прямые кандидаты в локальной сети.
     #[serde(default)]
     pub ice_servers: Vec<IceServerConfig>,
+    /// Адрес собственного релея iroh (`http(s)://...`), если настроен на VPS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<String>,
+    /// Общий токен доступа к собственному релею iroh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_token: Option<String>,
 }
 
 /// Описание ICE-сервера для WebRTC (STUN или TURN).
@@ -201,6 +207,8 @@ impl SystemConfig {
             clip_secs: if low_mem { 10 } else { 15 },
             timezone: profile.timezone.clone(),
             ice_servers: Vec::new(),
+            relay_url: None,
+            relay_token: None,
         }
     }
 }

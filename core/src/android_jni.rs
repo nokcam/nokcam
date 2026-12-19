@@ -276,6 +276,46 @@ fn p2p_client_target() -> &'static std::sync::RwLock<String> {
     TARGET.get_or_init(|| std::sync::RwLock::new(String::new()))
 }
 
+fn p2p_relay_options() -> &'static std::sync::RwLock<crate::p2p::P2pRelayOptions> {
+    static RELAY: OnceLock<std::sync::RwLock<crate::p2p::P2pRelayOptions>> = OnceLock::new();
+    RELAY.get_or_init(|| std::sync::RwLock::new(crate::p2p::P2pRelayOptions::default()))
+}
+
+fn current_relay_options() -> crate::p2p::P2pRelayOptions {
+    p2p_relay_options()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_configureP2pRelay(
+    mut env: JNIEnv,
+    _class: JClass,
+    relay_url: JString,
+    relay_token: JString,
+) -> jboolean {
+    let mut clean = |s: &JString| -> Option<String> {
+        env.get_string(s)
+            .ok()
+            .map(String::from)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let opts = crate::p2p::P2pRelayOptions {
+        relay_url: clean(&relay_url),
+        relay_token: clean(&relay_token),
+    };
+    let Ok(mut guard) = p2p_relay_options().write() else {
+        return 0;
+    };
+    if *guard == opts {
+        return 1;
+    }
+    *guard = opts;
+    2
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkUpdateJson(
     mut env: JNIEnv,
@@ -1754,7 +1794,13 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pHub(
         rt.devices.pairing_active(now_ms())
             || rt.devices.devices.iter().any(|d| d.public_key == peer_id)
     });
-    match crate::p2p::P2pNode::start(&root, None, local_port.max(0) as u16, allow) {
+    match crate::p2p::P2pNode::start_with_relays(
+        &root,
+        None,
+        local_port.max(0) as u16,
+        allow,
+        current_relay_options(),
+    ) {
         Ok(node) => {
             let addr = node.endpoint_addr_json();
             let id = node.endpoint_id();
@@ -1834,8 +1880,15 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pClient(
         }
     }
     let key_res = crate::p2p::load_or_create_client_key(&root);
-    let started = key_res
-        .and_then(|key| crate::p2p::P2pNode::start_with_key(key, Some(&addr_str), 47833, allow));
+    let started = key_res.and_then(|key| {
+        crate::p2p::P2pNode::start_with_key_and_relays(
+            key,
+            Some(&addr_str),
+            47833,
+            allow,
+            current_relay_options(),
+        )
+    });
     match started {
         Ok(node) => {
             let id = node.endpoint_id();
@@ -1965,7 +2018,13 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startPeerTunnel(
         // не создал второй узел с тем же ключом.
         let key_res = crate::p2p::load_or_create_peer_key(&root);
         let started = key_res.and_then(|key| {
-            crate::p2p::P2pNode::start_with_key(key, Some(&addr), 0, std::sync::Arc::new(|_| true))
+            crate::p2p::P2pNode::start_with_key_and_relays(
+                key,
+                Some(&addr),
+                0,
+                std::sync::Arc::new(|_| true),
+                current_relay_options(),
+            )
         });
         match started {
             Ok(node) => {

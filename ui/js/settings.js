@@ -552,6 +552,7 @@
               '<button class="btn sm danger" onclick="NokcamUI.vpsConfirm(\'uninstall\')">' + (ru ? "Удалить nokcam с VPS" : "Uninstall nokcam") + '</button>' +
             '</div>' +
             '<div id="vpsManageMsg" class="muted" style="margin-top:8px;white-space:pre-wrap"></div>' +
+            '<div class="row" style="margin-top:6px"><span class="label">' + (ru ? "Собственный релей P2P (фолбэк на n0)" : "Own P2P relay (fallback to n0)") + '</span>' + toggleHtml(state.vpsRelayOn !== false, 'NokcamUI.toggleVpsRelay()') + '</div>' +
             '<button class="btn secondary" onclick="NokcamUI.openVpsBufferSheet()">' + (ru ? "Буфер медиа на VPS" : "VPS media buffer") + '</button>' +
             '<button class="btn ghost" onclick="NokcamUI.reclaimBot()">' + (ru ? "Вернуть опрос бота на этот телефон" : "Poll bot on this phone again") + '</button>'
           : '<p class="muted">' + (ru ? "Три шага: введите данные → проверим SSH и Docker → установим стек в ~/nokcam с автоматическим откатом при сбое. Данные хранятся в защищённом хранилище Android." : "Three steps: enter credentials → test SSH & Docker → deploy into ~/nokcam with automatic rollback. Credentials stay in Android Keystore.") + '</p>') +
@@ -682,6 +683,11 @@
           '<button class="btn" onclick="NokcamUI.openVpsSheet()">' + (ru ? "Назад к VPS" : "Back to VPS") + '</button>'
         );
       }, 50);
+    },
+    toggleVpsRelay: function () {
+      var ru = state.lang === "ru";
+      state.vpsRelayOn = !(state.vpsRelayOn !== false);
+      NokcamUI.vpsManage(state.vpsRelayOn ? "relay_on" : "relay_off");
     },
     toggleDeviceGuard: function (id, armed) {
       if (!bridge || !bridge.setDeviceGuard) return;

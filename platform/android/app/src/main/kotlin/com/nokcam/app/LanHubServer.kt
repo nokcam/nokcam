@@ -394,6 +394,17 @@ object LanHubServer {
                                 notePairSuccess(remoteAddr)
                                 val ticket = result.optJSONObject("ticket")
                                 setSecret(ticket?.optString("shared_secret") ?: "")
+                                val lanPrefs = ctx.getSharedPreferences(P2pTransport.PREFS, android.content.Context.MODE_PRIVATE)
+                                val relayUrl = lanPrefs.getString("relay_url", "").orEmpty()
+                                if (relayUrl.isNotBlank()) {
+                                    val cfg = ticket?.optJSONObject("config")
+                                    if (cfg != null) {
+                                        cfg.put("relay_url", relayUrl)
+                                        cfg.put("relay_token", lanPrefs.getString("relay_token", ""))
+                                        val ice = lanPrefs.getString("ice_servers_json", "").orEmpty()
+                                        if (ice.isNotBlank()) cfg.put("ice_servers", org.json.JSONArray(ice))
+                                    }
+                                }
                                 // Передаём адрес P2P-узла хаба, чтобы камера получила его даже без QR (ручной код или NSD).
                                 P2pTransport.peerAddrJson()?.let { result.put("hub_p2p", it) }
                                 result.put("hub_endpoint_id", P2pTransport.status().optString("endpoint_id"))

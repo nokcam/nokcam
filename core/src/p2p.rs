@@ -6,7 +6,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-#[cfg(test)]
 use iroh::RelayMode;
 use iroh::{Endpoint, EndpointAddr, SecretKey, Watcher as _, endpoint::presets};
 use serde::Serialize;
@@ -116,6 +115,37 @@ pub struct P2pStatus {
     pub relay_connected: bool,
     pub relay_error: Option<String>,
     pub relay_switches: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home_relay: Option<String>,
+}
+
+/// Параметры собственного релея iroh (`iroh-relay` на VPS владельца).
+/// При сбое собственного релея сторож переключает узел на публичные релеи n0.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct P2pRelayOptions {
+    pub relay_url: Option<String>,
+    pub relay_token: Option<String>,
+}
+
+impl P2pRelayOptions {
+    pub fn custom_config(&self) -> Option<iroh::RelayConfig> {
+        let raw = self.relay_url.as_deref()?.trim().trim_end_matches('/');
+        let url = raw.parse::<iroh::RelayUrl>().ok()?;
+        let mut cfg = iroh::RelayConfig::new(url, None);
+        if let Some(token) = self
+            .relay_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            cfg = cfg.with_auth_token(token);
+        }
+        Some(cfg)
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.custom_config().is_some()
+    }
 }
 
 type PeerDialerMap =
@@ -129,6 +159,7 @@ pub struct P2pNode {
     last_error: Arc<std::sync::Mutex<Option<String>>>,
     latest_addr: Arc<std::sync::Mutex<EndpointAddr>>,
     relay_switches: Arc<std::sync::atomic::AtomicU32>,
+    relay_opts: P2pRelayOptions,
     peer_dialers: PeerDialerMap,
 }
 
@@ -232,8 +263,25 @@ impl P2pNode {
         local_tcp_port: u16,
         allow: PeerAllowlist,
     ) -> Result<Self, String> {
+        Self::start_with_relays(
+            root_dir,
+            hub_addr_json,
+            local_tcp_port,
+            allow,
+            P2pRelayOptions::default(),
+        )
+    }
+
+    /// Запуск с собственным релеем VPS в качестве приоритетного (с фолбэком на n0).
+    pub fn start_with_relays(
+        root_dir: &Path,
+        hub_addr_json: Option<&str>,
+        local_tcp_port: u16,
+        allow: PeerAllowlist,
+        relay_opts: P2pRelayOptions,
+    ) -> Result<Self, String> {
         let key = load_or_create_key(root_dir)?;
-        Self::start_with_key(key, hub_addr_json, local_tcp_port, allow)
+        Self::start_with_key_and_relays(key, hub_addr_json, local_tcp_port, allow, relay_opts)
     }
 
     /// Запуск с явным ключом узла (например, временный ключ клиента при локальном тесте на одном устройстве).
@@ -243,13 +291,39 @@ impl P2pNode {
         local_tcp_port: u16,
         allow: PeerAllowlist,
     ) -> Result<Self, String> {
-        Self::build(
-            Path::new("."),
+        Self::start_with_key_and_relays(
             key,
-            Endpoint::builder(presets::N0),
             hub_addr_json,
             local_tcp_port,
             allow,
+            P2pRelayOptions::default(),
+        )
+    }
+
+    pub fn start_with_key_and_relays(
+        key: SecretKey,
+        hub_addr_json: Option<&str>,
+        local_tcp_port: u16,
+        allow: PeerAllowlist,
+        relay_opts: P2pRelayOptions,
+    ) -> Result<Self, String> {
+        let builder = if let Some(custom) = relay_opts.custom_config() {
+            // Публичные релеи n0 с включённым QAD иначе выигрывают у HTTP-релея на VPS
+            // при замере net_report. Пока свой релей задан, он единственный домашний;
+            // при его сбое сторож ротирует узел на регионы n0 из relay_candidates().
+            Endpoint::builder(presets::N0)
+                .relay_mode(RelayMode::Custom([custom].into_iter().collect()))
+        } else {
+            Endpoint::builder(presets::N0)
+        };
+        Self::build(
+            Path::new("."),
+            key,
+            builder,
+            hub_addr_json,
+            local_tcp_port,
+            allow,
+            relay_opts,
         )
     }
 
@@ -266,7 +340,15 @@ impl P2pNode {
             .relay_mode(RelayMode::Disabled)
             .bind_addr("127.0.0.1:0")
             .map_err(|e| format!("Ошибка локального bind P2P: {e}"))?;
-        Self::build(root_dir, key, builder, hub_addr_json, local_tcp_port, allow)
+        Self::build(
+            root_dir,
+            key,
+            builder,
+            hub_addr_json,
+            local_tcp_port,
+            allow,
+            P2pRelayOptions::default(),
+        )
     }
 
     fn build(
@@ -276,6 +358,7 @@ impl P2pNode {
         hub_addr_json: Option<&str>,
         local_tcp_port: u16,
         allow: PeerAllowlist,
+        relay_opts: P2pRelayOptions,
     ) -> Result<Self, String> {
         init_iroh_tracing();
         let runtime = Runtime::new().map_err(|e| format!("Ошибка tokio runtime: {e}"))?;
@@ -315,8 +398,14 @@ impl P2pNode {
                     hub_addr,
                     err_slot.clone(),
                     Arc::clone(&relay_switches),
+                    relay_opts.clone(),
                 ));
-                spawn_relay_watchdog(&ep, &runtime, Arc::clone(&relay_switches));
+                spawn_relay_watchdog(
+                    &ep,
+                    &runtime,
+                    Arc::clone(&relay_switches),
+                    relay_opts.clone(),
+                );
                 // Камера также принимает входящий туннель от своего «мозга» (живой просмотр и команды).
                 if local_tcp_port > 0 {
                     tokio::spawn(run_hub_loop(ep.clone(), local_tcp_port, allow, err_slot));
@@ -338,7 +427,12 @@ impl P2pNode {
             runtime.spawn(async move {
                 run_hub_loop(hub_ep, local_tcp_port, allow, err_slot).await;
             });
-            spawn_relay_watchdog(&ep, &runtime, Arc::clone(&relay_switches));
+            spawn_relay_watchdog(
+                &ep,
+                &runtime,
+                Arc::clone(&relay_switches),
+                relay_opts.clone(),
+            );
             (P2pMode::Hub, ep, 0)
         };
 
@@ -352,6 +446,7 @@ impl P2pNode {
             last_error,
             latest_addr,
             relay_switches,
+            relay_opts,
             peer_dialers: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
@@ -392,6 +487,24 @@ impl P2pNode {
 
     pub fn status(&self) -> P2pStatus {
         let relays = self.endpoint.home_relay_status().get();
+        let custom_url = self
+            .relay_opts
+            .custom_config()
+            .map(|c| c.url.to_string().trim_end_matches('/').to_string());
+        let home_relay = custom_url
+            .as_ref()
+            .filter(|u| {
+                relays.iter().any(|r| {
+                    r.is_connected() && r.url().as_str().trim_end_matches('/') == u.as_str()
+                })
+            })
+            .cloned()
+            .or_else(|| {
+                relays
+                    .iter()
+                    .find(|r| r.is_connected())
+                    .map(|r| r.url().to_string())
+            });
         P2pStatus {
             running: true,
             mode: match self.mode {
@@ -408,6 +521,7 @@ impl P2pNode {
             relay_switches: self
                 .relay_switches
                 .load(std::sync::atomic::Ordering::Relaxed),
+            home_relay,
         }
     }
 
@@ -440,6 +554,7 @@ impl P2pNode {
                 peer_addr,
                 Arc::clone(&self.last_error),
                 Arc::clone(&self.relay_switches),
+                self.relay_opts.clone(),
             ));
             map.insert(
                 peer_id.to_string(),
@@ -474,8 +589,11 @@ impl P2pNode {
 
     /// Принудительно переключить домашний релей на следующий регион n0 без пересоздания узла.
     pub fn rotate_home_relay(&self) -> Option<String> {
-        self.runtime
-            .block_on(rotate_home_relay(&self.endpoint, &self.relay_switches))
+        self.runtime.block_on(rotate_home_relay(
+            &self.endpoint,
+            &self.relay_switches,
+            &self.relay_opts,
+        ))
     }
 
     /// Корректно закрыть QUIC-узел перед остановкой охраны или переключением роли.
@@ -571,6 +689,16 @@ async fn run_hub_loop(
     }
 }
 
+/// Кандидаты на ротацию домашнего релея: сначала собственный релей VPS, затем регионы n0.
+fn relay_candidates(opts: &P2pRelayOptions) -> Vec<iroh::RelayConfig> {
+    let mut list: Vec<iroh::RelayConfig> = Vec::with_capacity(5);
+    if let Some(custom) = opts.custom_config() {
+        list.push(custom);
+    }
+    list.extend(prod_relays());
+    list
+}
+
 /// Список продакшн-релеев n0 для горячего переключения при деградации текущего региона.
 fn prod_relays() -> Vec<iroh::RelayConfig> {
     vec![
@@ -586,10 +714,11 @@ fn prod_relays() -> Vec<iroh::RelayConfig> {
 async fn rotate_home_relay(
     endpoint: &Endpoint,
     switches: &Arc<std::sync::atomic::AtomicU32>,
+    opts: &P2pRelayOptions,
 ) -> Option<String> {
     let current = endpoint.home_relay_status().get();
     let current_url = current.first().map(|r| r.url().clone())?;
-    let candidates = prod_relays();
+    let candidates = relay_candidates(opts);
     let idx = candidates
         .iter()
         .position(|c| c.url == current_url)
@@ -624,6 +753,7 @@ fn spawn_relay_watchdog(
     endpoint: &Endpoint,
     runtime: &Runtime,
     switches: Arc<std::sync::atomic::AtomicU32>,
+    relay_opts: P2pRelayOptions,
 ) {
     let ep = endpoint.clone();
     let closed = endpoint.closed();
@@ -653,7 +783,9 @@ fn spawn_relay_watchdog(
                     }
                     // Молчаливая потеря релея без last_error: два тика подряд (~60 с) после работы онлайн.
                     if (explicit_error || silent_ticks >= 2)
-                        && rotate_home_relay(&ep, &switches).await.is_some()
+                        && rotate_home_relay(&ep, &switches, &relay_opts)
+                            .await
+                            .is_some()
                     {
                         p2p_log("Сторож восстановил потерянное соединение с релеем");
                         silent_ticks = 0;
@@ -670,12 +802,14 @@ async fn run_client_loop(
     hub_addr: EndpointAddr,
     last_error: Arc<std::sync::Mutex<Option<String>>>,
     relay_switches: Arc<std::sync::atomic::AtomicU32>,
+    relay_opts: P2pRelayOptions,
 ) {
     while let Ok((tcp, _)) = listener.accept().await {
         let ep = endpoint.clone();
         let addr = hub_addr.clone();
         let err_slot = Arc::clone(&last_error);
         let switches = Arc::clone(&relay_switches);
+        let opts = relay_opts.clone();
         tokio::spawn(async move {
             // До трёх попыток на один локальный HTTP-запрос: кратковременный перезапуск хаба
             // или смена маршрута Wi-Fi ↔ 4G не должны сразу обрывать соединение зрителя.
@@ -693,7 +827,7 @@ async fn run_client_loop(
                         if attempt == 0 && local_relay_unhealthy(&ep) {
                             // Ротируем свой релей только когда сломан именно наш канал к нему,
                             // а не когда удалённая камера офлайн или её адрес устарел.
-                            if rotate_home_relay(&ep, &switches).await.is_some() {
+                            if rotate_home_relay(&ep, &switches, &opts).await.is_some() {
                                 let _ = tokio::time::timeout(
                                     std::time::Duration::from_millis(2_500),
                                     ep.online(),

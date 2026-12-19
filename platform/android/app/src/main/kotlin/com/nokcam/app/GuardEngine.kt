@@ -778,6 +778,15 @@ object GuardEngine {
                 Log.w("nokcam", "VPS hub sync returned HTTP $code")
                 noteVpsFailure(ctx, now)
             } else {
+                val respText = runCatching {
+                    conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }.getOrDefault("")
+                if (respText.isNotBlank()) {
+                    val respJson = runCatching { org.json.JSONObject(respText) }.getOrNull()
+                    if (respJson != null && P2pTransport.applyRelayConfig(ctx, respJson)) {
+                        restartP2pForRelayChange(ctx)
+                    }
+                }
                 NativeBridge.setConnectionState(true, readUnsentAlerts(ctx).size)
                 if (failedOver && now >= prefs.getLong("cooldown_until_ms", 0L)) {
                     delegateBackToVps(ctx, host, secret, snapshot)
@@ -790,6 +799,19 @@ object GuardEngine {
             noteVpsFailure(ctx, now)
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    /** Перезапускает P2P-узел после получения нового адреса/токена собственного релея с VPS. */
+    private fun restartP2pForRelayChange(ctx: Context) {
+        if (LanCameraClient.isPaired(ctx)) {
+            val hubAddr = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                .getString("hub_p2p", "").orEmpty()
+            if (hubAddr.isNotBlank()) P2pTransport.resetClient(ctx, hubAddr)
+        } else {
+            P2pTransport.stop()
+            P2pTransport.ensureHub(ctx)
+            announceHubPresence(ctx)
         }
     }
 

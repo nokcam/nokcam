@@ -131,6 +131,9 @@ object NativeBridge {
     external fun adoptSystemTicket(role: String, systemId: String, sharedSecret: String, epoch: Long, successorJson: String, nowMs: Long): Boolean
 
     @JvmStatic
+    external fun configureP2pRelay(relayUrl: String, relayToken: String): Int
+
+    @JvmStatic
     external fun importHubDevices(peersJson: String): Int
 
     @JvmStatic

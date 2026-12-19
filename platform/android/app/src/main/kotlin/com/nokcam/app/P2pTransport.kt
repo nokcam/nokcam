@@ -21,6 +21,31 @@ object P2pTransport {
     fun init(ctx: Context) {
         appContext = ctx.applicationContext
         NativeBridge.initP2pContext(ctx.applicationContext)
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val url = prefs.getString("relay_url", "").orEmpty()
+        if (url.isNotBlank()) {
+            NativeBridge.configureP2pRelay(url, prefs.getString("relay_token", "").orEmpty())
+        }
+        WebRtcSession.setIceServersJson(prefs.getString("ice_servers_json", null))
+    }
+
+    /** Сохранить параметры собственного релея и TURN из ответа VPS или SystemConfig. Возвращает true при смене релея. */
+    fun applyRelayConfig(ctx: Context, json: JSONObject): Boolean {
+        val url = json.optString("relay_url", "").trim()
+        val token = json.optString("relay_token", "").trim()
+        val ice = json.optJSONArray("ice_servers")?.toString()
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        if (url.isNotBlank()) editor.putString("relay_url", url) else editor.remove("relay_url")
+        if (token.isNotBlank()) editor.putString("relay_token", token) else editor.remove("relay_token")
+        if (ice != null) {
+            editor.putString("ice_servers_json", ice)
+            WebRtcSession.setIceServersJson(ice)
+        }
+        editor.apply()
+        val changed = NativeBridge.configureP2pRelay(url, token) == 2
+        if (changed) Log.i(TAG, "Собственный P2P-релей обновлён: ${url.ifBlank { "выключен" }}")
+        return changed
     }
 
     fun status(): JSONObject = try {

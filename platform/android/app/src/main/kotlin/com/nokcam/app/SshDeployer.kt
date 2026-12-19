@@ -215,6 +215,7 @@ object SshDeployer {
         return try {
             session = openSession(host, port, user, privateKeyPem, passphrase, password, pinnedHostKey)
             val turnSecret = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+            val relayToken = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
             val externalIp = host.trim()
             // A freshly added non-root user may not have the docker group in this SSH session yet.
             docker = if (exec(session, "docker compose version").first == 0) "docker" else "sudo -n docker"
@@ -230,6 +231,7 @@ object SshDeployer {
             }
 
             val envContent = "NOKCAM_TURN_USER=nokcam\nNOKCAM_TURN_SECRET=$turnSecret\nNOKCAM_TURN_EXTERNAL_IP=$externalIp\n" +
+                "NOKCAM_RELAY_URL=http://$externalIp:3340\nNOKCAM_RELAY_TOKEN=$relayToken\n" +
                 "NOKCAM_TG_TOKEN=$tgToken\nNOKCAM_TG_OWNER_ID=$tgOwnerId\nNOKCAM_HUB_IMPORT_B64=$hubSnapshotB64\n"
             val b64Env = android.util.Base64.encodeToString(envContent.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
             val (envCode, envOut) = exec(
@@ -244,14 +246,14 @@ object SshDeployer {
             composeStarted = true
             // Prefer the prebuilt CI image (seconds instead of a 20-minute Rust compile on a small VPS).
             val prebuilt = "cd ~/nokcam/deploy && NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest " +
-                "$docker compose pull nokcam && NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest $docker compose up -d"
+                "$docker compose --profile relay pull nokcam iroh-relay && NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest $docker compose --profile relay up -d --no-build"
             val pulled = exec(session, prebuilt, timeoutMs = 180_000)
             val (upCode, upOut) = if (pulled.first == 0) {
                 Log.i(TAG, "Использован готовый образ nokcam-server из GHCR")
                 pulled
             } else {
                 Log.w(TAG, "Готовый образ недоступен — собираем на VPS: ${pulled.second.takeLast(200)}")
-                exec(session, "cd ~/nokcam/deploy && $docker compose up -d --build", timeoutMs = 1_800_000)
+                exec(session, "cd ~/nokcam/deploy && $docker compose --profile relay up -d --build", timeoutMs = 1_800_000)
             }
             if (upCode != 0) {
                 exec(session, "cd ~/nokcam/deploy && $docker compose down", timeoutMs = 60_000)
@@ -317,13 +319,19 @@ object SshDeployer {
                 }
                 "update" -> {
                     if (hubSnapshotB64.isNotEmpty()) {
-                        // Читаем текущий секрет TURN с сервера заранее: подстановка $(grep ...) в base64 не раскрывается.
+                        // Читаем текущие секреты с сервера заранее: подстановка $(grep ...) в base64 не раскрывается.
                         val existingSecret = exec(
                             session,
                             "grep '^NOKCAM_TURN_SECRET=' ~/nokcam/deploy/.env 2>/dev/null | head -n 1 | cut -d= -f2- | tr -cd 'a-f0-9'",
                             timeoutMs = 15_000,
                         ).second.trim().let { if (it.length >= 16) it else ByteArray(24).also { b -> SecureRandom().nextBytes(b) }.joinToString("") { x -> "%02x".format(x) } }
+                        val relaySecret = exec(
+                            session,
+                            "grep '^NOKCAM_RELAY_TOKEN=' ~/nokcam/deploy/.env 2>/dev/null | head -n 1 | cut -d= -f2- | tr -cd 'a-f0-9'",
+                            timeoutMs = 15_000,
+                        ).second.trim().let { if (it.length >= 16) it else ByteArray(24).also { b -> SecureRandom().nextBytes(b) }.joinToString("") { x -> "%02x".format(x) } }
                         val envContent = "NOKCAM_TURN_USER=nokcam\nNOKCAM_TURN_SECRET=$existingSecret\n" +
+                            "NOKCAM_RELAY_URL=http://$host:3340\nNOKCAM_RELAY_TOKEN=$relaySecret\n" +
                             "NOKCAM_TURN_EXTERNAL_IP=$host\nNOKCAM_TG_TOKEN=$tgToken\nNOKCAM_TG_OWNER_ID=$tgOwnerId\nNOKCAM_HUB_IMPORT_B64=$hubSnapshotB64\n"
                         val b64Env = android.util.Base64.encodeToString(envContent.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
                         exec(session, "cd ~/nokcam/deploy && echo '$b64Env' | base64 -d > .env && chmod 600 .env", timeoutMs = 20_000)
@@ -331,11 +339,27 @@ object SshDeployer {
                     val (code, out) = exec(
                         session,
                         "cd ~/nokcam && git pull --ff-only && cd deploy && " +
-                            "NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest $docker compose pull nokcam && " +
-                            "NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest $docker compose up -d && sleep 4 && curl -fsS http://127.0.0.1:8080/api/status",
+                            "NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest $docker compose --profile relay pull nokcam iroh-relay && " +
+                            "NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest $docker compose --profile relay up -d --no-build && sleep 4 && curl -fsS http://127.0.0.1:8080/api/status",
                         timeoutMs = 240_000,
                     )
                     return JSONObject().put("ok", code == 0).put("output", out).put("error", if (code == 0) "" else out.takeLast(400)).toString()
+                }
+                "relay_on" -> {
+                    val (code, out) = exec(
+                        session,
+                        "cd ~/nokcam/deploy && $docker compose --profile relay up -d --no-build iroh-relay && sleep 2 && $docker ps --filter name=nokcam-iroh-relay --format '{{.Status}}'",
+                        timeoutMs = 90_000,
+                    )
+                    return JSONObject().put("ok", code == 0).put("output", out).put("error", if (code == 0) "" else out.takeLast(300)).toString()
+                }
+                "relay_off" -> {
+                    val (code, out) = exec(
+                        session,
+                        "cd ~/nokcam/deploy && $docker compose stop iroh-relay",
+                        timeoutMs = 45_000,
+                    )
+                    return JSONObject().put("ok", code == 0).put("output", out).put("error", if (code == 0) "" else out.takeLast(300)).toString()
                 }
                 "uninstall" -> {
                     // Stops and removes only nokcam containers/network; VPN and other services are untouched.

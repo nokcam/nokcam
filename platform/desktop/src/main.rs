@@ -17,9 +17,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use nokcam_core::devices::{DeviceRole, PairingRequest, PeerDevice};
+use nokcam_core::devices::{DeviceRole, IceServerConfig, PairingRequest, PeerDevice};
 use nokcam_core::mediabuffer::{MediaBufferStore, MediaKind};
-use nokcam_core::p2p::P2pNode;
+use nokcam_core::p2p::{P2pNode, P2pRelayOptions};
 use nokcam_core::runtime::{CoreRuntime, GuardMode};
 use nokcam_core::telegram::hub::{HostMetrics, HubBot, HubSnapshot, import_hub_snapshot};
 use nokcam_core::telegram::{HttpTransport, Transport as _};
@@ -58,9 +58,40 @@ struct StatusResponse {
     p2p_running: bool,
     p2p_relay_connected: bool,
     p2p_relay_error: Option<String>,
+    p2p_home_relay: Option<String>,
     turn_running: bool,
     bot_running: bool,
     bot_paused: bool,
+}
+
+fn vps_relay_options() -> P2pRelayOptions {
+    let clean = |key: &str| {
+        std::env::var(key)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    P2pRelayOptions {
+        relay_url: clean("NOKCAM_RELAY_URL"),
+        relay_token: clean("NOKCAM_RELAY_TOKEN"),
+    }
+}
+
+fn vps_ice_servers() -> Vec<IceServerConfig> {
+    let Ok(ip) = std::env::var("NOKCAM_TURN_EXTERNAL_IP") else {
+        return Vec::new();
+    };
+    let ip = ip.trim();
+    let secret = std::env::var("NOKCAM_TURN_SECRET").unwrap_or_default();
+    if ip.is_empty() || secret.trim().is_empty() {
+        return Vec::new();
+    }
+    let user = std::env::var("NOKCAM_TURN_USER").unwrap_or_else(|_| "nokcam".into());
+    vec![IceServerConfig {
+        urls: vec![format!("stun:{ip}:3478"), format!("turn:{ip}:3478")],
+        username: user,
+        credential: secret,
+    }]
 }
 
 #[derive(Deserialize)]
@@ -266,7 +297,8 @@ async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> 
             .as_ref()
             .map(|s| s.relay_connected)
             .unwrap_or(false),
-        p2p_relay_error: p2p_status.and_then(|s| s.relay_error),
+        p2p_relay_error: p2p_status.as_ref().and_then(|s| s.relay_error.clone()),
+        p2p_home_relay: p2p_status.and_then(|s| s.home_relay),
         turn_running: TURN_RUNNING.load(std::sync::atomic::Ordering::Relaxed),
         bot_running: BOT_STARTED.load(std::sync::atomic::Ordering::Relaxed),
         bot_paused: BOT_PAUSED.load(std::sync::atomic::Ordering::Relaxed),
@@ -341,19 +373,26 @@ async fn pair(
     let zone = req.zone.unwrap_or_else(|| "Основная".to_string());
     let result = {
         let mut rt = state.rt.lock().expect("ядро не отравлено");
-        rt.devices.accept_pairing(
-            PairingRequest {
-                code: &req.code,
-                device_name: &req.name,
-                public_key: &req.public_key,
-                address: Some(ip.clone()),
-                p2p_addr: req.p2p_addr,
-                profile: req.profile.and_then(|p| serde_json::from_str(&p).ok()),
-                role: req.role.unwrap_or_default(),
-                zone,
-            },
-            now,
-        )
+        rt.devices
+            .accept_pairing(
+                PairingRequest {
+                    code: &req.code,
+                    device_name: &req.name,
+                    public_key: &req.public_key,
+                    address: Some(ip.clone()),
+                    p2p_addr: req.p2p_addr,
+                    profile: req.profile.and_then(|p| serde_json::from_str(&p).ok()),
+                    role: req.role.unwrap_or_default(),
+                    zone,
+                },
+                now,
+            )
+            .map(|(peer, mut ticket)| {
+                if let Some(cfg) = ticket.config.as_mut() {
+                    cfg.ice_servers = vps_ice_servers();
+                }
+                (peer, ticket)
+            })
     };
     match result {
         Ok((peer, ticket)) => {
@@ -799,7 +838,14 @@ async fn hub_sync(
         }
         let _ = rt.persist();
     }
-    Json(serde_json::json!({"ok": true})).into_response()
+    let relay = vps_relay_options();
+    Json(serde_json::json!({
+        "ok": true,
+        "relay_url": relay.relay_url,
+        "relay_token": relay.relay_token,
+        "ice_servers": vps_ice_servers(),
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1020,7 +1066,7 @@ async fn main() {
                 || rt.devices.devices.iter().any(|d| d.public_key == peer_id)
         });
         // Incoming QUIC streams from Android cameras must reach the local HTTP API on `port`.
-        match P2pNode::start(&p2p_dir, None, port, allow) {
+        match P2pNode::start_with_relays(&p2p_dir, None, port, allow, vps_relay_options()) {
             Ok(node) => {
                 if let Ok(addr) = node.endpoint_addr_json() {
                     let _ = P2P_ADDR_JSON.set(addr);

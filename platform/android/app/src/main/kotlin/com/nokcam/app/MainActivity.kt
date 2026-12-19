@@ -1790,6 +1790,27 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun setP2pRelay(relayUrl: String, relayToken: String): String {
+            val payload = org.json.JSONObject()
+                .put("relay_url", relayUrl.trim())
+                .put("relay_token", relayToken.trim())
+            val changed = P2pTransport.applyRelayConfig(applicationContext, payload)
+            if (changed) {
+                Thread {
+                    val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                    if (LanCameraClient.isPaired(applicationContext)) {
+                        val hubAddr = prefs.getString("hub_p2p", "").orEmpty()
+                        if (hubAddr.isNotBlank()) P2pTransport.resetClient(applicationContext, hubAddr)
+                    } else {
+                        P2pTransport.stop()
+                        P2pTransport.ensureHub(applicationContext)
+                    }
+                }.start()
+            }
+            return org.json.JSONObject().put("ok", true).put("changed", changed).toString()
+        }
+
+        @JavascriptInterface
         fun sendBluetoothRelay(mac: String, kind: String): Boolean {
             val file = File(filesDir, "events/snapshots/bt_test_${System.currentTimeMillis()}.jpg")
             file.parentFile?.mkdirs()

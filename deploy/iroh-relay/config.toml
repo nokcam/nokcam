@@ -1,0 +1,9 @@
+# iroh-relay configuration for nokcam VPS.
+# The actual shared token is supplied via the IROH_RELAY_ACCESS_TOKEN environment variable.
+http_bind_addr = "0.0.0.0:3340"
+enable_metrics = false
+access.shared_token = ["overridden-by-IROH_RELAY_ACCESS_TOKEN"]
+
+[limits]
+accept_conn_limit = 20.0
+accept_conn_burst = 40
