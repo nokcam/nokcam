@@ -119,6 +119,66 @@ pub struct BackupTarget {
     /// 32-байтный ключ в hex; в статус UI не выводится.
     #[serde(default)]
     pub encryption_key: Option<String>,
+    /// Идентификатор пула хранилищ (например, несколько аккаунтов одного Google-аккаунта).
+    #[serde(default)]
+    pub pool_id: Option<String>,
+    /// При заполнении или сбое одного хранилища переливать его задачи на здоровое из того же пула.
+    #[serde(default)]
+    pub spillover: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HealthStatus {
+    Unknown,
+    Healthy,
+    Degraded,
+    Full,
+    AuthError,
+}
+
+impl HealthStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Unknown => "не проверено",
+            Self::Healthy => "работает",
+            Self::Degraded => "нестабильно",
+            Self::Full => "переполнено",
+            Self::AuthError => "ошибка входа",
+        }
+    }
+}
+
+/// Состояние здоровья внешнего хранилища по результатам проверок и загрузок.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetHealth {
+    pub status: HealthStatus,
+    pub consecutive_failures: u32,
+    pub last_checked_ms: i64,
+    #[serde(default)]
+    pub free_bytes: Option<u64>,
+    #[serde(default)]
+    pub quota_bytes: Option<u64>,
+}
+
+impl Default for TargetHealth {
+    fn default() -> Self {
+        Self {
+            status: HealthStatus::Unknown,
+            consecutive_failures: 0,
+            last_checked_ms: 0,
+            free_bytes: None,
+            quota_bytes: None,
+        }
+    }
+}
+
+/// Уведомление о смене состояния хранилища в пуле (для сторожа на Android/VPS).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PoolHealthAlert {
+    pub target_id: String,
+    pub target_name: String,
+    pub status: HealthStatus,
+    pub message: String,
 }
 
 fn default_true() -> bool {
@@ -160,6 +220,8 @@ pub struct BackupState {
     pub last_success_ms: HashMap<String, i64>,
     #[serde(default)]
     pub last_error: HashMap<String, String>,
+    #[serde(default)]
+    pub health: HashMap<String, TargetHealth>,
 }
 
 /// Безопасное для интерфейса представление цели — без паролей и ключей.
@@ -176,6 +238,10 @@ pub struct BackupTargetStatus {
     pub copies_bytes: u64,
     pub last_success_ms: Option<i64>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub pool_id: Option<String>,
+    #[serde(default)]
+    pub health: TargetHealth,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +257,14 @@ impl BackupError {
         Self {
             code: "BD-01",
             message: format!("Хранилище отклонило вход: {}", msg.into()),
+            retryable: false,
+        }
+    }
+
+    fn full(msg: impl Into<String>) -> Self {
+        Self {
+            code: "BD-04",
+            message: format!("Закончилось место в хранилище: {}", msg.into()),
             retryable: false,
         }
     }
@@ -264,6 +338,8 @@ impl BackupStore {
                     copies_bytes: copies.iter().map(|c| c.size_bytes).sum(),
                     last_success_ms: state.last_success_ms.get(&t.id).copied(),
                     last_error: state.last_error.get(&t.id).cloned(),
+                    pool_id: t.pool_id.clone(),
+                    health: state.health.get(&t.id).cloned().unwrap_or_default(),
                 }
             })
             .collect()
@@ -300,6 +376,7 @@ fn http_agent() -> ureq::Agent {
 
 fn map_http_err(e: ureq::Error) -> BackupError {
     match e {
+        ureq::Error::StatusCode(507) => BackupError::full("HTTP 507 Insufficient Storage"),
         ureq::Error::StatusCode(401 | 403) => BackupError::auth("проверьте логин и пароль"),
         ureq::Error::StatusCode(404 | 409) => {
             BackupError::config("папка или ресурс не найдены (HTTP 404/409)")
@@ -854,9 +931,33 @@ pub fn enqueue_copies(
     };
     let remote_name = clean_rel_path(&[category_dir, file_name]);
     let mut added = 0;
+    // Для целей в пуле с spillover выбираем одно наиболее здоровое хранилище;
+    // для обычных целей сохраняем прежнее поведение — копия в каждую активную цель.
+    let mut pooled_seen = Vec::new();
     for target in state.targets.iter().filter(|t| t.enabled) {
         if (is_video && !target.copy_videos) || (!is_video && !target.copy_snapshots) {
             continue;
+        }
+        let chosen = if let Some(pool) = target.pool_id.as_deref().filter(|p| !p.trim().is_empty())
+        {
+            if !target.spillover {
+                None
+            } else if pooled_seen.iter().any(|p| p == pool) {
+                Some(false)
+            } else {
+                select_pool_target(state, pool, None, is_video).map(|best| best.id == target.id)
+            }
+        } else {
+            Some(true)
+        };
+        let Some(wanted) = chosen else { continue };
+        if !wanted {
+            continue;
+        }
+        if let Some(pool) = target.pool_id.as_deref().filter(|p| !p.trim().is_empty()) {
+            if target.spillover {
+                pooled_seen.push(pool.to_string());
+            }
         }
         let duplicate = state
             .queue
@@ -881,6 +982,136 @@ pub fn enqueue_copies(
         added += 1;
     }
     added
+}
+
+/// Выбрать наиболее здоровое активное хранилище пула (не в состоянии Full/AuthError, с минимумом ошибок).
+pub fn select_pool_target(
+    state: &BackupState,
+    pool_id: &str,
+    exclude_id: Option<&str>,
+    is_video: bool,
+) -> Option<BackupTarget> {
+    state
+        .targets
+        .iter()
+        .filter(|t| {
+            t.enabled
+                && t.pool_id.as_deref() == Some(pool_id)
+                && Some(t.id.as_str()) != exclude_id
+                && (if is_video {
+                    t.copy_videos
+                } else {
+                    t.copy_snapshots
+                })
+        })
+        .min_by_key(|t| {
+            let h = state.health.get(&t.id);
+            let rank = match h.map(|x| x.status) {
+                None | Some(HealthStatus::Unknown) | Some(HealthStatus::Healthy) => 0u8,
+                Some(HealthStatus::Degraded) => 1,
+                Some(HealthStatus::Full) | Some(HealthStatus::AuthError) => 2,
+            };
+            let failures = h.map(|x| x.consecutive_failures).unwrap_or(0);
+            let queued: u64 = state
+                .queue
+                .iter()
+                .filter(|q| q.target_id == t.id)
+                .map(|q| q.size_bytes)
+                .sum();
+            (rank, failures, queued)
+        })
+        .cloned()
+        .filter(|t| {
+            // Если в пуле есть хотя бы одно здоровое/непроверенное хранилище, не выбираем переполненное.
+            !matches!(
+                state.health.get(&t.id).map(|h| h.status),
+                Some(HealthStatus::Full | HealthStatus::AuthError)
+            )
+        })
+}
+
+/// Учесть результат операции с хранилищем в его состоянии здоровья.
+pub fn record_health(
+    state: &mut BackupState,
+    target_id: &str,
+    err: Option<&BackupError>,
+    now_ms: i64,
+) {
+    let h = state.health.entry(target_id.to_string()).or_default();
+    h.last_checked_ms = now_ms;
+    match err {
+        None => {
+            h.status = HealthStatus::Healthy;
+            h.consecutive_failures = 0;
+        }
+        Some(e) if e.code == "BD-01" => {
+            h.status = HealthStatus::AuthError;
+            h.consecutive_failures += 1;
+        }
+        Some(e) if e.code == "BD-04" => {
+            h.status = HealthStatus::Full;
+            h.consecutive_failures += 1;
+        }
+        Some(_) => {
+            h.consecutive_failures += 1;
+            if h.consecutive_failures >= 3 {
+                h.status = HealthStatus::Degraded;
+            }
+        }
+    }
+}
+
+/// Проверить здоровье активных хранилищ (не чаще `min_interval_ms` для каждой цели)
+/// и вернуть уведомления только о тех, у кого состояние ухудшилось или восстановилось.
+pub fn check_pool_health(
+    state: &mut BackupState,
+    now_ms: i64,
+    min_interval_ms: i64,
+) -> Vec<PoolHealthAlert> {
+    let mut alerts = Vec::new();
+    let targets: Vec<BackupTarget> = state
+        .targets
+        .iter()
+        .filter(|t| t.enabled)
+        .cloned()
+        .collect();
+    for target in targets {
+        let prev = state.health.get(&target.id).cloned().unwrap_or_default();
+        if prev.last_checked_ms > 0 && now_ms - prev.last_checked_ms < min_interval_ms {
+            continue;
+        }
+        let res = test_target(&target, now_ms);
+        record_health(state, &target.id, res.as_ref().err(), now_ms);
+        let cur = state.health.get(&target.id).unwrap();
+        if res.is_ok()
+            && prev.status != HealthStatus::Healthy
+            && prev.status != HealthStatus::Unknown
+        {
+            alerts.push(PoolHealthAlert {
+                target_id: target.id.clone(),
+                target_name: target.name.clone(),
+                status: HealthStatus::Healthy,
+                message: format!("Хранилище «{}» снова доступно", target.name),
+            });
+        } else if let Err(e) = &res {
+            if prev.status != cur.status
+                || prev.consecutive_failures < 3 && cur.consecutive_failures >= 3
+            {
+                alerts.push(PoolHealthAlert {
+                    target_id: target.id.clone(),
+                    target_name: target.name.clone(),
+                    status: cur.status,
+                    message: format!(
+                        "Хранилище «{}»: {} ({})",
+                        target.name,
+                        cur.status.label(),
+                        e.message
+                    ),
+                });
+            }
+        }
+    }
+    alerts
 }
 
 fn remote_name_for_task(task: &BackupTask, target: &BackupTarget) -> String {
@@ -1042,6 +1273,7 @@ pub fn process_queue(
                 state.queue.retain(|q| q.id != task.id);
                 state.last_success_ms.insert(target.id.clone(), now_ms);
                 state.last_error.remove(&target.id);
+                record_health(state, &target.id, None, now_ms);
                 state.copies.push(UploadedCopy {
                     target_id: target.id.clone(),
                     remote_name: final_remote_name,
@@ -1055,6 +1287,23 @@ pub fn process_queue(
                 state
                     .last_error
                     .insert(target.id.clone(), format!("{}: {}", err.code, err.message));
+                record_health(state, &target.id, Some(&err), now_ms);
+                // Перелив на другое здоровое хранилище того же пула при переполнении или сбое.
+                if let Some(pool) = target.pool_id.as_deref().filter(|p| !p.trim().is_empty()) {
+                    if target.spillover && matches!(err.code, "BD-01" | "BD-02" | "BD-03" | "BD-04")
+                    {
+                        if let Some(fallback) =
+                            select_pool_target(state, pool, Some(&target.id), task.is_video)
+                        {
+                            if let Some(q) = state.queue.iter_mut().find(|q| q.id == task.id) {
+                                q.target_id = fallback.id.clone();
+                                q.next_retry_ms = now_ms;
+                                q.attempts = 0;
+                            }
+                            continue;
+                        }
+                    }
+                }
                 if let Some(q) = state.queue.iter_mut().find(|q| q.id == task.id) {
                     q.attempts += 1;
                     q.next_retry_ms = if err.retryable {
@@ -1241,6 +1490,8 @@ mod tests {
             enabled: true,
             encrypt: false,
             encryption_key: None,
+            pool_id: None,
+            spillover: false,
         }
     }
 
@@ -1465,6 +1716,8 @@ mod tests {
             enabled: true,
             encrypt: false,
             encryption_key: None,
+            pool_id: None,
+            spillover: false,
         };
         let probe_res = test_target(&target, 1_000);
         assert!(
@@ -1486,5 +1739,112 @@ mod tests {
             state.last_error,
             calls.lock().unwrap()
         );
+    }
+
+    #[test]
+    fn pool_enqueue_selects_best_and_spills_over_on_full() {
+        let tmp = TempDir::new().unwrap();
+        let clip = tmp.path().join("pool_clip.mp4");
+        fs::write(&clip, b"pool-video").unwrap();
+        let mut state = BackupState::default();
+
+        let mut full = webdav_target("http://127.0.0.1:1/full", "x");
+        full.id = "g1".into();
+        full.name = "Google #1".into();
+        full.pool_id = Some("google".into());
+        full.spillover = true;
+        let mut spare = webdav_target("http://127.0.0.1:1/spare", "x");
+        spare.id = "g2".into();
+        spare.name = "Google #2".into();
+        spare.pool_id = Some("google".into());
+        spare.spillover = true;
+        state.targets.push(full);
+        state.targets.push(spare);
+        state.health.insert(
+            "g1".into(),
+            TargetHealth {
+                status: HealthStatus::Full,
+                consecutive_failures: 1,
+                last_checked_ms: 100,
+                free_bytes: Some(0),
+                quota_bytes: Some(100),
+            },
+        );
+        state.health.insert(
+            "g2".into(),
+            TargetHealth {
+                status: HealthStatus::Healthy,
+                consecutive_failures: 0,
+                last_checked_ms: 100,
+                free_bytes: Some(50),
+                quota_bytes: Some(100),
+            },
+        );
+
+        // Новая задача в пуле сразу ставится на здоровое g2, а не на переполненное g1.
+        assert_eq!(
+            enqueue_copies(&mut state, &clip, "videos", true, false, 2_000),
+            1
+        );
+        assert_eq!(state.queue[0].target_id, "g2");
+
+        // Если g2 отказал по сети/переполнению — переливаем на свободное g1? Нет, g1 в Full,
+        // поэтому проверяем обратный сценарий: g1 был здоров при постановке, затем вернул 507,
+        // и задача переливается на здоровое g2.
+        state.health.get_mut("g1").unwrap().status = HealthStatus::Healthy;
+        state.health.get_mut("g2").unwrap().status = HealthStatus::Full;
+        state.queue[0].target_id = "g1".into();
+        let store = BackupStore::new(tmp.path());
+        let rep = process_queue(&store, &mut state, true, 1, 3_000);
+        assert_eq!(rep.uploaded, 0);
+        assert_eq!(state.health.get("g1").unwrap().consecutive_failures, 2);
+        // Повторяем отказ до 3 раз, чтобы убедиться в накоплении счётчика, либо проверяем перелив при 507.
+        state.health.get_mut("g1").unwrap().status = HealthStatus::Healthy;
+        state.health.get_mut("g2").unwrap().status = HealthStatus::Healthy;
+        record_health(&mut state, "g1", Some(&BackupError::full("507")), 4_000);
+        assert_eq!(state.health.get("g1").unwrap().status, HealthStatus::Full);
+        let fallback = select_pool_target(&state, "google", Some("g1"), true).unwrap();
+        assert_eq!(fallback.id, "g2");
+
+        // Проверяем сам перелив в process_queue через mock WebDAV с ответом 507.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hit_clone = hit.clone();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    use std::io::{Read, Write};
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("PUT") {
+                        hit_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let _ = s.write_all(b"HTTP/1.1 507 Insufficient Storage\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        break;
+                    }
+                    let _ = s.write_all(
+                        b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        });
+        state.targets[0].config = BackupTargetConfig::WebDav(WebDavConfig {
+            url: format!("http://{addr}"),
+            username: "u".into(),
+            password: "p".into(),
+            root_path: String::new(),
+        });
+        state.health.get_mut("g2").unwrap().status = HealthStatus::Healthy;
+        state.queue[0].target_id = "g1".into();
+        let rep2 = process_queue(&store, &mut state, true, 1, 10_000);
+        assert_eq!(
+            rep2.failed, 1,
+            "rep2={rep2:?} queue={:?} err={:?}",
+            state.queue, state.last_error
+        );
+        assert_eq!(state.health.get("g1").unwrap().status, HealthStatus::Full);
+        assert_eq!(state.queue[0].target_id, "g2");
+        assert_eq!(state.queue[0].next_retry_ms, 10_000);
     }
 }

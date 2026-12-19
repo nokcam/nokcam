@@ -4179,6 +4179,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_completeOAuthFlow(
         } else {
             None
         },
+        pool_id: None,
+        spillover: false,
     };
     if let Err(err) = crate::backup::test_target(&target, now) {
         return to_jstring(
@@ -4240,6 +4242,50 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_listBackupTargets(
         env,
         serde_json::json!({"targets": statuses, "pending_bytes": pending}).to_string(),
     )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setBackupPool(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_id: JString,
+    pool_id: JString,
+    spillover: jboolean,
+) -> jboolean {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return 0;
+    };
+    let Ok(tid) = env.get_string(&target_id).map(String::from) else {
+        return 0;
+    };
+    let Ok(pid) = env.get_string(&pool_id).map(String::from) else {
+        return 0;
+    };
+    let store = crate::backup::BackupStore::new(&root);
+    let mut state = store.load();
+    let Some(t) = state.targets.iter_mut().find(|t| t.id == tid) else {
+        return 0;
+    };
+    t.pool_id = if pid.trim().is_empty() {
+        None
+    } else {
+        Some(pid.trim().to_string())
+    };
+    t.spillover = spillover != 0;
+    if store.save(&state).is_ok() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkBackupHealth(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return to_jstring(env, r#"{"alerts":[]}"#.to_string());
+    };
+    let mut state = crate::backup::BackupStore::new(&root).load();
+    let alerts = crate::backup::check_pool_health(&mut state, now_ms(), 15 * 60_000);
+    to_jstring(env, serde_json::json!({"alerts": alerts}).to_string())
 }
 
 #[unsafe(no_mangle)]

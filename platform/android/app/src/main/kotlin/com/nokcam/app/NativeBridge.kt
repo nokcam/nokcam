@@ -280,6 +280,12 @@ object NativeBridge {
     external fun listBackupTargets(): String
 
     @JvmStatic
+    external fun setBackupPool(targetId: String, poolId: String, spillover: Boolean): Boolean
+
+    @JvmStatic
+    external fun checkBackupHealth(): String
+
+    @JvmStatic
     external fun processBackupQueue(onWifi: Boolean, maxTasks: Int): String
 
     @JvmStatic

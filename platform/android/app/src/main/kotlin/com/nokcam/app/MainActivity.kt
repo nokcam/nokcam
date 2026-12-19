@@ -2243,6 +2243,13 @@ class MainActivity : FragmentActivity() {
             GuardEngine.joinProfileToken(applicationContext, token, pool).toString()
 
         @JavascriptInterface
+        fun setBackupPool(targetId: String, poolId: String, spillover: Boolean): Boolean =
+            NativeBridge.setBackupPool(targetId, poolId, spillover)
+
+        @JavascriptInterface
+        fun checkBackupHealth(): String = NativeBridge.checkBackupHealth()
+
+        @JavascriptInterface
         fun getPeerThumb(deviceId: String): String {
             return try {
                 val file = java.io.File(cacheDir, "peer_${deviceId.hashCode()}.jpg")

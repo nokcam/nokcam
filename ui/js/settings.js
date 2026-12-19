@@ -145,17 +145,25 @@
       var targets = data.targets || [];
       var rows = targets.map(function (t) {
         var kindName = t.kind === "WebDav" ? "WebDAV" : t.kind === "Smb" ? "SMB" : t.kind === "OAuth2" ? "OAuth" : t.kind === "TelegramChannel" ? "Telegram-канал" : "S3";
+        var h = t.health || {};
+        var healthTxt = h.status === "Healthy" ? (lang === "ru" ? "🟢 работает" : "🟢 healthy")
+          : h.status === "Full" ? (lang === "ru" ? "🔴 переполнено" : "🔴 full")
+          : h.status === "AuthError" ? (lang === "ru" ? "🔴 ошибка входа" : "🔴 auth error")
+          : h.status === "Degraded" ? (lang === "ru" ? "🟡 нестабильно" : "🟡 degraded") : "";
         var sub = t.last_error
           ? '<span class="warn-text">' + esc(t.last_error) + "</span>"
           : (t.queue_count > 0
             ? (lang === "ru" ? "Очередь: " : "Queue: ") + t.queue_count + " (" + Math.round(t.queue_bytes / 1048576) + " " + (lang === "ru" ? "МБ" : "MB") + ")"
             : (lang === "ru" ? "Копий: " : "Copies: ") + t.copies_count + (t.last_success_ms ? " · " + fmtTime(t.last_success_ms) : ""));
-        return '<div class="row"><span class="label">' + esc(t.name) + '<span class="sub">' + kindName + (t.encrypted ? ' · ' + ic("lock", true) : "") + " · " + sub + '</span></span>' +
+        var poolTxt = t.pool_id ? " · " + (lang === "ru" ? "пул «" : "pool «") + esc(t.pool_id) + "»" : "";
+        return '<div class="row"><span class="label">' + esc(t.name) + '<span class="sub">' + kindName + (t.encrypted ? ' · ' + ic("lock", true) : "") + poolTxt + (healthTxt ? " · " + healthTxt : "") + " · " + sub + '</span></span>' +
+          '<button class="btn sm ghost" style="min-height:30px" onclick="NokcamUI.editBackupPool(\'' + esc(t.id) + '\',\'' + esc(t.pool_id || "") + '\')">' + (lang === "ru" ? "Пул" : "Pool") + '</button>' +
           (t.encrypted ? '<button class="btn sm secondary" onclick="NokcamUI.showRecoveryPhrase(\'' + esc(t.id) + '\')">' + (lang === "ru" ? "24 слова" : "24 words") + '</button>' : "") +
           '<button class="btn sm ghost" onclick="NokcamUI.removeBackupTarget(\'' + esc(t.id) + '\')">' + (lang === "ru" ? "Убрать" : "Remove") + "</button></div>";
       }).join("");
-      return rows + '<button class="btn secondary" style="margin-top:8px" onclick="NokcamUI.openBackupSheet()">' +
-        ic("plus", true) + (lang === "ru" ? "Куда ещё сохранять копии" : "Add copy destination") + "</button>";
+      return rows + '<div class="chips"><button class="btn secondary" style="margin-top:8px" onclick="NokcamUI.openBackupSheet()">' +
+        ic("plus", true) + (lang === "ru" ? "Куда ещё сохранять копии" : "Add copy destination") + '</button>' +
+        (targets.length > 1 ? '<button class="btn ghost" style="margin-top:8px" onclick="NokcamUI.checkCloudHealth()">' + (lang === "ru" ? "Проверить здоровье" : "Check health") + '</button>' : "") + '</div>';
     } catch (e) { return ""; }
   }
 
@@ -1414,6 +1422,41 @@
         if (out) out.textContent = (res.code ? res.code + ": " : "") + (res.error || "Error");
         NK.toast((res.code ? res.code + " · " : "") + (res.error || "Error"));
       }
+    },
+    editBackupPool: function (id, currentPool) {
+      var ru = state.lang === "ru";
+      NK.openSheet(
+        '<h2>' + (ru ? "Пул хранилищ" : "Storage pool") + '</h2>' +
+        '<p class="muted" style="font-size:13px">' + (ru ? "Укажите одинаковое имя пула для нескольких аккаунтов (например, два Google-диска). При заполнении одного новые копии автоматически уйдут в следующее здоровое хранилище пула." : "Use the same pool name for multiple accounts (e.g. two Google Drives). When one fills up, new copies spill over to the next healthy pool member.") + '</p>' +
+        '<input type="text" id="poolNameInput" value="' + esc(currentPool) + '" maxlength="40" placeholder="' + (ru ? "Например: google-family" : "e.g. google-family") + '">' +
+        '<div class="row"><span class="label">' + (ru ? "Переливать при переполнении" : "Spill over when full") + '</span>' + toggleHtml(true, 'NokcamUI.togglePoolSpill()') + '</div>' +
+        '<button class="btn" onclick="NokcamUI.saveBackupPool(\'' + esc(id) + '\')">' + t("save") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>'
+      );
+      state.poolSpill = true;
+    },
+    togglePoolSpill: function () { state.poolSpill = !state.poolSpill; },
+    saveBackupPool: function (id) {
+      var el = document.getElementById("poolNameInput");
+      var pool = el ? el.value.trim() : "";
+      if (bridge.setBackupPool(id, pool, !!state.poolSpill)) {
+        NK.closeSheet();
+        NK.toast(state.lang === "ru" ? "Пул сохранён" : "Pool saved");
+        NK.render();
+      }
+    },
+    checkCloudHealth: function () {
+      if (!bridge.checkBackupHealth) return;
+      var res = JSON.parse(bridge.checkBackupHealth());
+      var alerts = res.alerts || [];
+      if (alerts.length) {
+        NK.openSheet('<h2>' + (state.lang === "ru" ? "Состояние облаков" : "Cloud health") + '</h2>' +
+          alerts.map(function (a) { return '<p>' + esc(a.message) + '</p>'; }).join("") +
+          '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("close") + '</button>');
+      } else {
+        NK.toast(state.lang === "ru" ? "Все хранилища проверены — изменений нет" : "All storages checked — no changes");
+      }
+      NK.render();
     },
     removeBackupTarget: function (id) {
       var ru = state.lang === "ru";
