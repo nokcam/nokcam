@@ -41,6 +41,7 @@ struct AppState {
     bot_credentials: Mutex<Option<(String, i64)>>,
     site_offline: Mutex<bool>,
     health_alerted: Mutex<HashSet<String>>,
+    previously_offline: Mutex<HashSet<String>>,
 }
 
 #[derive(Serialize)]
@@ -723,8 +724,19 @@ async fn main() {
         None
     };
 
+    let rt = Arc::new(Mutex::new(load_runtime(&data_dir)));
+    let initial_offline: HashSet<String> = {
+        let guard = rt.lock().expect("ядро не отравлено");
+        guard
+            .devices
+            .devices
+            .iter()
+            .filter(|d| !d.online && d.role != DeviceRole::Console)
+            .map(|d| d.id.clone())
+            .collect()
+    };
     let state = Arc::new(AppState {
-        rt: Arc::new(Mutex::new(load_runtime(&data_dir))),
+        rt,
         data_dir: data_dir.clone(),
         http_port: port,
         started_at: Instant::now(),
@@ -734,6 +746,7 @@ async fn main() {
         bot_credentials: Mutex::new(None),
         site_offline: Mutex::new(false),
         health_alerted: Mutex::new(HashSet::new()),
+        previously_offline: Mutex::new(initial_offline),
     });
 
     // Import the Android head-node snapshot written by SshDeployer into .env over SSH (B7).
@@ -837,6 +850,24 @@ async fn main() {
                     .iter()
                     .filter(|d| d.role != DeviceRole::Console)
                     .collect();
+                let currently_offline: HashSet<String> = peers
+                    .iter()
+                    .filter(|d| !d.online)
+                    .map(|d| d.id.clone())
+                    .collect();
+                if let Ok(mut prev) = watchdog_state.previously_offline.lock() {
+                    for id in currently_offline.difference(&prev) {
+                        if let Some(d) = peers.iter().find(|d| &d.id == id) {
+                            notices.push(format!("⚠️ Камера «{}» потеряла связь.", d.name));
+                        }
+                    }
+                    for id in prev.difference(&currently_offline) {
+                        if let Some(d) = peers.iter().find(|d| &d.id == id) {
+                            notices.push(format!("✅ Камера «{}» снова на связи.", d.name));
+                        }
+                    }
+                    *prev = currently_offline;
+                }
                 let all_offline = !peers.is_empty() && peers.iter().all(|d| !d.online);
                 let last_seen = peers.iter().map(|d| d.last_seen_ms).max().unwrap_or(0);
                 if let Ok(mut offline) = watchdog_state.site_offline.lock() {
