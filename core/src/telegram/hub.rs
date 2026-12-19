@@ -697,15 +697,44 @@ mod tests {
         let seen_srv = seen.clone();
         std::thread::spawn(move || {
             if let Ok((mut sock, _)) = listener.accept() {
+                let mut data = Vec::new();
                 let mut buf = [0u8; 2048];
-                let n = sock.read(&mut buf).unwrap_or(0);
+                let expected = loop {
+                    let n = sock.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break 0;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&data);
+                    if let Some(idx) = text.find("\r\n\r\n") {
+                        let len = text[..idx]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        break idx + 4 + len;
+                    }
+                };
+                while data.len() < expected {
+                    let n = sock.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                }
                 seen_srv
                     .lock()
                     .unwrap()
-                    .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                    .push(String::from_utf8_lossy(&data).into_owned());
                 let _ = sock.write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
                 );
+                let _ = sock.flush();
+                let _ = sock.shutdown(std::net::Shutdown::Write);
+                std::thread::sleep(Duration::from_millis(50));
             }
         });
         let peer = PeerDevice {
