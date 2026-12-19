@@ -448,6 +448,17 @@ object GuardEngine {
         ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("decoy_disarmed", value).apply()
     }
 
+    private var aiEventCounter = 0
+
+    /** Локальный ИИ-фильтр «человек / питомец» (Б8): выключен по умолчанию, работает только по событиям. */
+    fun isAiFilterEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("ai_filter_enabled", false)
+
+    fun setAiFilterEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("ai_filter_enabled", enabled).apply()
+        if (!enabled) AiEventClassifier.reset()
+    }
+
     /** Поставить или снять охрану на всех камерах системы и на локальном узле. */
     fun setGuardEverywhere(ctx: Context, armed: Boolean, localDelaySecs: Int): org.json.JSONObject {
         cancelPendingLocalArm()
@@ -1290,7 +1301,26 @@ object GuardEngine {
                         val zone = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                             .getString("local_zone", "").orEmpty()
                         val zonePrefix = if (zone.isNotBlank() && zone != "Основная") "$zone · " else ""
-                        val caption = "🚨 Движение · $zonePrefix$place"
+                        var caption = "🚨 Движение · $zonePrefix$place"
+                        // Б8: 1 кадр из 3 событий через локальный ИИ; при ошибке/таймауте — обычная громкая тревога.
+                        if (isAiFilterEnabled(ctx)) {
+                            aiEventCounter++
+                            if (aiEventCounter % 3 == 1) {
+                                val frameFile = listOf(pending.path, pending.thumb).firstOrNull { it.isNotBlank() && java.io.File(it).isFile }
+                                if (frameFile != null) {
+                                    val ai = AiEventClassifier.classifyJpeg(ctx, java.io.File(frameFile).readBytes())
+                                    Log.i("nokcam", "ИИ-фильтр: ${ai.label} (${(ai.confidence * 100).toInt()} %, ${ai.latencyMs} мс)")
+                                    when (ai.kind) {
+                                        AiEventClassifier.Kind.PERSON -> caption = "🚨 Человек · $zonePrefix$place"
+                                        AiEventClassifier.Kind.PET -> {
+                                            val ruName = if (ai.label == "cat") "кошка" else "собака"
+                                            caption = "🐾 Питомец ($ruName, ${(ai.confidence * 100).toInt()} %) · $zonePrefix$place"
+                                        }
+                                        else -> Unit // uncertain/other/unknown — оставляем обычную тревогу
+                                    }
+                                }
+                            }
+                        }
                         val sent = NativeBridge.sendTelegramAlert(token, ownerId, pending.id, caption, pending.thumb, pending.path)
                         if (sent) {
                             Log.i("nokcam", "Тревога ${pending.id} отправлена в Telegram")

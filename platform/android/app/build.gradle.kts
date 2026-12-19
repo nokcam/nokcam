@@ -114,6 +114,7 @@ dependencies {
     implementation("net.openid:appauth:0.11.1")
     implementation("com.github.mwiede:jsch:0.2.20")
     implementation("io.github.webrtc-sdk:android:150.7871.10")
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
