@@ -212,6 +212,9 @@
         accItem("sec", lang === "ru" ? "Безопасность и PIN" : "Security & PIN",
           '<button class="btn secondary" onclick="NokcamUI.changePin()">' + (lang === "ru" ? "Задать / изменить PIN" : "Set / change PIN") + "</button>" +
           namedPinsHtml(lang) +
+          (bridge && bridge.getLocalRole && bridge.getLocalRole() === "Camera" && bridge.isAllowLocalDisarm
+            ? '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Разрешать локальное снятие" : "Allow local disarm") + '<span class="sub">' + (lang === "ru" ? "Если выключено, при снятии на месте экран покажет «снята», но камера продолжит охранять и сообщит хабу" : "If off, local disarm shows as off on screen, but the camera keeps guarding and alerts the hub") + '</span></span>' + toggleHtml(bridge.isAllowLocalDisarm(), "NokcamUI.toggleLocalDisarmAllowed()") + '</div>'
+            : "") +
           '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Полный сброс системы" : "Factory reset") + '<span class="sub">' + (lang === "ru" ? "Удаляет ключ бота, настройки и связи с камерами" : "Wipes bot token, settings and pairings") + '</span></span><button class="btn sm danger" onclick="NokcamUI.factoryReset()">' + (lang === "ru" ? "Сбросить" : "Reset") + '</button></div>') +
         accItem("cams", lang === "ru" ? "Камеры системы" : "System cameras", '<p class="muted">' + (lang === "ru" ? "Подключено дополнительных камер: " : "Extra cameras connected: ") + ((core.devices || []).length) + '</p><button class="btn secondary" onclick="NokcamUI.openPairSheet()">' + (lang === "ru" ? "Добавить камеру по QR или коду" : "Add camera via QR or code") + '</button>' +
           (bridge && bridge.testVpsSsh ? '<button class="btn secondary" style="margin-top:8px" onclick="NokcamUI.openVpsSheet()">' + ic("wifi", true) + (lang === "ru" ? "Головной на свой VPS (SSH)" : "Hub on your VPS (SSH)") + '</button>' : "") +
@@ -430,6 +433,11 @@
       var g = state.core && state.core.guard;
       if (g === "armed" || g === "arming") NokcamUI.requestDisarm();
       else NokcamUI.startPreFlight();
+    },
+    toggleLocalDisarmAllowed: function () {
+      if (!bridge || !bridge.isAllowLocalDisarm || !bridge.setAllowLocalDisarm) return;
+      bridge.setAllowLocalDisarm(!bridge.isAllowLocalDisarm());
+      NK.render();
     },
     toggleTechSilent: function () {
       if (bridge && bridge.setTechSilent && bridge.isTechSilent) {

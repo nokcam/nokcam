@@ -432,6 +432,22 @@ object GuardEngine {
         sendTg(ctx, token, ownerId, "⚠️ Камера «$deviceName» снята с охраны без команды владельца. Проверьте устройство.", tech = false)
     }
 
+    /** Разрешено ли на этой камере локальное снятие охраны (по умолчанию выключено). */
+    fun isLocalDisarmAllowed(ctx: Context): Boolean =
+        ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("allow_local_disarm", false)
+
+    fun setLocalDisarmAllowed(ctx: Context, allowed: Boolean) {
+        ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("allow_local_disarm", allowed).apply()
+    }
+
+    /** Режим обманки: на экране камеры «снята», а ядро продолжает охранять после команды хаба. */
+    fun isDecoyDisarmed(ctx: Context): Boolean =
+        ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("decoy_disarmed", false)
+
+    fun setDecoyDisarmed(ctx: Context, value: Boolean) {
+        ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("decoy_disarmed", value).apply()
+    }
+
     /** Поставить или снять охрану на всех камерах системы и на локальном узле. */
     fun setGuardEverywhere(ctx: Context, armed: Boolean, localDelaySecs: Int): org.json.JSONObject {
         cancelPendingLocalArm()

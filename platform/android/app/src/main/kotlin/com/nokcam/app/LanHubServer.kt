@@ -305,6 +305,10 @@ object LanHubServer {
                                 }
                                 if (req.has("guard_armed")) {
                                     val camArmed = req.optBoolean("guard_armed")
+                                    // Владелец разрешил локальное снятие на этой камере: отмечаем как ручное, без тревоги и авто-возврата.
+                                    if (!camArmed && req.optBoolean("local_disarm_allowed", false)) {
+                                        NativeBridge.setPeerManualGuard(devId, true)
+                                    }
                                     val res = NativeBridge.notePeerGuard(devId, camArmed, System.currentTimeMillis())
                                     if (res == 2) {
                                         val devName = try {
@@ -591,6 +595,7 @@ object LanHubServer {
                                     NativeBridge.armNowWithReason("remote_guard")
                                     GuardEngine.startCamera()
                                 } else {
+                                    GuardEngine.setDecoyDisarmed(ctx, false)
                                     GuardEngine.cancelPendingLocalArm()
                                     NativeBridge.disarmWithReason("remote_guard")
                                 }

@@ -391,6 +391,10 @@ class MainActivity : FragmentActivity() {
         if (resultJson.contains("\"disarmed\"")) {
             prefs.edit().putBoolean("guard_armed", false).apply()
             GuardFlags.setArmed(applicationContext, false)
+            val isPairedCamera = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                .getString("local_role", "Hub") == "Camera"
+            // Если локальное снятие на камере запрещено, оставляем в UI вид «снята», пока хаб вернёт охрану.
+            GuardEngine.setDecoyDisarmed(applicationContext, isPairedCamera && !GuardEngine.isLocalDisarmAllowed(applicationContext))
             GuardEngine.disarmAll(applicationContext)
         }
         webView.evaluateJavascript(
@@ -409,6 +413,7 @@ class MainActivity : FragmentActivity() {
         }
         if (pin.length == 4 && secretStore.verifyPin(pin)) {
             activeNamedPin = null
+            GuardEngine.setDecoyDisarmed(applicationContext, false)
             webView.evaluateJavascript("window.onUnlockResult && window.onUnlockResult({\"result\":\"unlocked\"})", null)
             return
         }
@@ -440,6 +445,7 @@ class MainActivity : FragmentActivity() {
 
         @Volatile private var lastRawHomeState: String? = null
         @Volatile private var lastPinSet: Boolean? = null
+        @Volatile private var lastDecoyState: Boolean = false
         @Volatile private var lastEnrichedHomeState: String = ""
 
         @JavascriptInterface
@@ -470,18 +476,24 @@ class MainActivity : FragmentActivity() {
             }
             val raw = NativeBridge.homeStateJson()
             val pinSet = getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("pin_set", false)
+            val decoy = GuardEngine.isDecoyDisarmed(applicationContext)
             // В покое JSON ядра не меняется: не парсим и не сериализуем его повторно на потоке JavaBridge.
-            if (raw == lastRawHomeState && pinSet == lastPinSet && lastEnrichedHomeState.isNotEmpty()) {
+            if (raw == lastRawHomeState && pinSet == lastPinSet && decoy == lastDecoyState && lastEnrichedHomeState.isNotEmpty()) {
                 return lastEnrichedHomeState
             }
             return try {
                 val enriched = org.json.JSONObject(raw)
                     .put("pin_set", pinSet)
-                    .toString()
+                // Режим обманки влияет только на отображение в UI: ядро продолжает охранять.
+                if (decoy && enriched.optString("guard") != "off") {
+                    enriched.put("guard", "off")
+                }
+                val enrichedStr = enriched.toString()
                 lastRawHomeState = raw
                 lastPinSet = pinSet
-                lastEnrichedHomeState = enriched
-                enriched
+                lastDecoyState = decoy
+                lastEnrichedHomeState = enrichedStr
+                enrichedStr
             } catch (e: org.json.JSONException) {
                 Log.w("nokcam", "Не удалось добавить pin_set в состояние: ${e.message}")
                 raw
@@ -744,10 +756,20 @@ class MainActivity : FragmentActivity() {
 
         @JavascriptInterface
         fun requestArm(delaySecs: Int): Boolean {
+            GuardEngine.setDecoyDisarmed(applicationContext, false)
             prefs.edit().putBoolean("guard_armed", true).apply()
             GuardFlags.setArmed(applicationContext, true)
             GuardService.start(this@MainActivity)
             return NativeBridge.requestArm(delaySecs)
+        }
+
+        @JavascriptInterface
+        fun isAllowLocalDisarm(): Boolean = GuardEngine.isLocalDisarmAllowed(applicationContext)
+
+        @JavascriptInterface
+        fun setAllowLocalDisarm(allowed: Boolean) {
+            GuardEngine.setLocalDisarmAllowed(applicationContext, allowed)
+            if (allowed) GuardEngine.setDecoyDisarmed(applicationContext, false)
         }
 
         @JavascriptInterface

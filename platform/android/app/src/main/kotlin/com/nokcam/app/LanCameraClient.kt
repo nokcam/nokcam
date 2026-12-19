@@ -348,6 +348,7 @@ object LanCameraClient {
                     .put("device_id", deviceId)
                     .put("p2p_addr", camP2p)
                     .put("guard_armed", localArmed)
+                    .put("local_disarm_allowed", GuardEngine.isLocalDisarmAllowed(app))
                     .apply { telemetry?.let { put("telemetry", it) } }
                 return postJson("$base/ping", body, secret, timeoutMs = timeoutMs).takeIf { it.optBoolean("ok") }
             }
