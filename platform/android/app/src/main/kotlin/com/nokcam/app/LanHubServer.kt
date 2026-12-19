@@ -814,7 +814,7 @@ object LanHubServer {
                             ctx,
                             req.optString("ip", ""),
                             req.optString("code", ""),
-                            req.optString("name", android.os.Build.MODEL),
+                            req.optString("name", DeviceCapabilities.friendlyModelName()),
                             req.optString("p2p", "").takeIf { it.isNotBlank() && it != "null" },
                             req.optString("role", "Camera"),
                             req.optString("zone", "Основная"),

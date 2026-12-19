@@ -126,7 +126,7 @@ class MainActivity : FragmentActivity() {
                 val json = org.json.JSONObject(contents)
                 val p2p = json.optString("p2p", "").takeIf { it.isNotBlank() }
                 LanCameraClient.pair(
-                    this, json.optString("ip"), json.optString("code"), android.os.Build.MODEL, p2p,
+                    this, json.optString("ip"), json.optString("code"), DeviceCapabilities.friendlyModelName(), p2p,
                 )
             } catch (e: Exception) {
                 Log.e("nokcam", "Некорректный QR-код сопряжения", e)
@@ -1729,7 +1729,7 @@ class MainActivity : FragmentActivity() {
                     this@MainActivity,
                     ip.trim(),
                     code.trim(),
-                    android.os.Build.MODEL,
+                    DeviceCapabilities.friendlyModelName(),
                     p2pAddr.trim().takeIf { it.isNotEmpty() },
                     role,
                     zone,

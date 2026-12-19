@@ -1230,7 +1230,7 @@ object GuardEngine {
                     .put("insufficient", pwr.insufficient)
                     .toString(),
             )
-            NativeBridge.setLocalModel(android.os.Build.MODEL, DeviceCapabilities.freeStorageMb())
+            NativeBridge.setLocalModel(DeviceCapabilities.friendlyModelName(), DeviceCapabilities.freeStorageMb())
             // Если ядро включило аварийную запись по таймауту без реакции — запускаем её в прослойке.
             val activeAlerts = state.optJSONArray("active_alerts")
             var hasEmergencyAlert = false

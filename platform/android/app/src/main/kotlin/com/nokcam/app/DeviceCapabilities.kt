@@ -18,6 +18,20 @@ object DeviceCapabilities {
         return (stat.availableBlocksLong * stat.blockSizeLong) / (1024 * 1024)
     }
 
+    /** Human-readable factory name for the default device label; the owner can rename it anytime. */
+    fun friendlyModelName(): String {
+        val known = mapOf(
+            "23049PCD8G" to "POCO F3",
+            "M2012K11AG" to "POCO F3",
+            "Z301MFL" to "ASUS ZenPad",
+            "A6003" to "OnePlus 6",
+        )
+        known[Build.MODEL]?.let { return it }
+        val brand = Build.MANUFACTURER.trim().replaceFirstChar { it.uppercase() }
+        val model = Build.MODEL.trim()
+        return if (brand.isEmpty() || model.startsWith(brand, ignoreCase = true)) model else "$brand $model"
+    }
+
     fun collect(ctx: Context): JSONObject {
         val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val memInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
