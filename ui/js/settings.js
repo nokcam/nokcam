@@ -37,6 +37,20 @@
     } catch (e) { return ""; }
   }
 
+  function aiFilterCardHtml(lang) {
+    var ru = lang === "ru";
+    var enabled = bridge.isAiFilterEnabled();
+    var modelTitle = "";
+    try {
+      var list = JSON.parse(bridge.getAiModelCatalog() || "[]");
+      for (var i = 0; i < list.length; i++) if (list[i].selected) modelTitle = list[i].title;
+    } catch (e) {}
+    return '<div class="card"><h2>' + (ru ? "Умный фильтр тревог (ИИ)" : "Smart alert filter (AI)") + '</h2>' +
+      '<div class="row"><span class="label">' + (ru ? "Распознавать человека и питомцев" : "Recognize people and pets") + '<span class="sub">' + (ru ? "Локально, только по событию движения; при сомнении — обычная громкая тревога" : "On-device, only on motion events; falls back to a loud alert when unsure") + '</span></span>' +
+      toggleHtml(enabled, "NokcamUI.toggleAiFilter()") + '</div>' +
+      '<button class="btn secondary" onclick="NokcamUI.openAiModelSheet()">' + (ru ? "Модель: " : "Model: ") + esc(modelTitle || "EfficientDet-Lite0") + '</button></div>';
+  }
+
   function autonomyCardHtml(lang) {
     if (!bridge || !bridge.getDeviceAdvice) return "";
     var ru = lang === "ru";
@@ -188,6 +202,7 @@
         [10, 15, 30].map(function (s) { var cur = st.event_clip_secs || 15; return '<button class="chip ' + (cur === s ? "active" : "") + '" onclick="NokcamUI.setEventClip(' + s + ')">' + s + " " + (lang === "ru" ? "с" : "s") + "</button>"; }).join("") + "</div></div>" +
       '<button class="btn secondary" onclick="NokcamUI.testSiren()">' + (lang === "ru" ? "Проверить тихо (3 с)" : "Quiet test (3 s)") + '</button></div>' +
 
+      (bridge && bridge.isAiFilterEnabled ? aiFilterCardHtml(lang) : "") +
       autonomyCardHtml(lang) +
 
       '<div class="card"><h2>' + (lang === "ru" ? "Хранение" : "Storage") + '</h2>' +
@@ -438,6 +453,39 @@
       if (!bridge || !bridge.isAllowLocalDisarm || !bridge.setAllowLocalDisarm) return;
       bridge.setAllowLocalDisarm(!bridge.isAllowLocalDisarm());
       NK.render();
+    },
+    toggleAiFilter: function () {
+      if (!bridge || !bridge.isAiFilterEnabled) return;
+      bridge.setAiFilterEnabled(!bridge.isAiFilterEnabled());
+      NK.render();
+    },
+    openAiModelSheet: function () {
+      var ru = state.lang === "ru";
+      var list = [];
+      try { list = JSON.parse(bridge.getAiModelCatalog() || "[]"); } catch (e) {}
+      var rows = list.map(function (m) {
+        var dis = !m.enabled;
+        var action = m.downloading
+          ? '<span class="muted">' + (ru ? "Загрузка…" : "Downloading…") + '</span>'
+          : dis
+            ? '<span class="muted">🔒</span>'
+            : m.selected
+              ? '<span class="ok-text">✓</span>'
+              : m.downloaded
+                ? '<button class="btn sm secondary" onclick="NokcamUI.selectAiModel(\'' + m.id + '\')">' + (ru ? "Выбрать" : "Select") + '</button>'
+                : '<button class="btn sm secondary" onclick="NokcamUI.downloadAiModel(\'' + m.id + '\')">' + (ru ? "Скачать" : "Download") + ' (' + m.size_mb + ' МБ)</button>';
+        return '<div class="row" style="' + (dis ? "opacity:0.45" : "") + '"><span class="label">' + esc(m.title) +
+          '<span class="sub">' + esc(dis ? m.reason : (ru ? m.summary_ru : m.summary_en)) + '</span></span>' + action + '</div>';
+      }).join("");
+      NK.openSheet('<h2>' + (ru ? "Модель ИИ-фильтра" : "AI filter model") + '</h2>' +
+        '<p class="muted">' + (ru ? "Модели распознают человека, кошку и собаку локально по событию движения. На слабых устройствах тяжёлые модели недоступны." : "Models detect person, cat and dog locally on motion events. Heavy models are disabled on weak devices.") + '</p>' +
+        rows + '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (ru ? "Закрыть" : "Close") + '</button>');
+    },
+    selectAiModel: function (id) {
+      if (bridge && bridge.selectAiModel(id)) { NK.closeSheet(); NK.toast(state.lang === "ru" ? "Модель выбрана" : "Model selected"); NK.render(); }
+    },
+    downloadAiModel: function (id) {
+      if (bridge && bridge.downloadAiModel) { bridge.downloadAiModel(id); NK.openAiModelSheet(); }
     },
     toggleTechSilent: function () {
       if (bridge && bridge.setTechSilent && bridge.isTechSilent) {
@@ -1523,8 +1571,15 @@
       }
     } catch (e) {}
   }
-  NokcamUI.ackWhatsNew = function (code, openThemes) {
-    if (bridge && bridge.markWhatsNewSeen) bridge.markWhatsNewSeen(code);
+  window.onAiModelDownloaded = function (res) {
+    var ru = state.lang === "ru";
+    if (res && res.ok) NK.toast(ru ? "Модель загружена и проверена" : "Model downloaded and verified");
+    else NK.toast((res && res.error) || (ru ? "Ошибка загрузки модели" : "Model download failed"));
+    if (state.overlay) NokcamUI.openAiModelSheet();
+    NK.render();
+  };
+
+  NokcamUI.ackWhatsNew = function (code, openThemes) {    if (bridge && bridge.markWhatsNewSeen) bridge.markWhatsNewSeen(code);
     NK.closeSheet();
     if (openThemes) { state.tab = "settings"; NK.render(); }
   };

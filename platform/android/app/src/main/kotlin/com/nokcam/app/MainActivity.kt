@@ -773,6 +773,34 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun isAiFilterEnabled(): Boolean = GuardEngine.isAiFilterEnabled(applicationContext)
+
+        @JavascriptInterface
+        fun setAiFilterEnabled(enabled: Boolean) {
+            GuardEngine.setAiFilterEnabled(applicationContext, enabled)
+        }
+
+        @JavascriptInterface
+        fun getAiModelCatalog(): String = AiModelManager.listForUi(applicationContext)
+
+        @JavascriptInterface
+        fun selectAiModel(id: String): Boolean = AiModelManager.selectModel(applicationContext, id)
+
+        @JavascriptInterface
+        fun downloadAiModel(id: String): String {
+            if (AiModelManager.downloadInProgress != null) {
+                return "{\"ok\":false,\"error\":\"Загрузка уже идёт\"}"
+            }
+            Thread {
+                val res = AiModelManager.download(applicationContext, id)
+                runOnUiThread {
+                    webView.evaluateJavascript("window.onAiModelDownloaded && window.onAiModelDownloaded($res)", null)
+                }
+            }.start()
+            return "{\"ok\":true,\"started\":true}"
+        }
+
+        @JavascriptInterface
         fun armNow(): Boolean = NativeBridge.armNow()
 
         @JavascriptInterface
