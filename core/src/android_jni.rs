@@ -925,6 +925,10 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_notePeerGuard(
         return 0;
     };
     if rt.devices.update_peer_guard(&id, armed != 0, now_ms) {
+        if armed != 0 && matches!(rt.guard, GuardMode::Armed { .. }) {
+            // Владелец поставил камеру на охрану (например, из Telegram), пока хаб уже был в охране.
+            rt.devices.guard_intent_armed = true;
+        }
         let manually_disarmed = rt
             .devices
             .devices

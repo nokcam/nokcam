@@ -254,6 +254,8 @@ impl CoreRuntime {
         if let GuardMode::Arming { until_ms } = self.guard {
             if now_ms >= until_ms {
                 self.guard = GuardMode::Armed { since_ms: until_ms };
+                self.devices.guard_intent_armed = true;
+                self.devices.reset_manual_guard_overrides();
                 let _ = self.journal.append(&JournalEntry {
                     event_id: format!("sys-arm-{now_ms}"),
                     timestamp_ms: now_ms,
@@ -261,7 +263,7 @@ impl CoreRuntime {
                     kind: "system".to_string(),
                     snapshot: None,
                     video: None,
-                    reason: None,
+                    reason: Some("arm_delay_elapsed".to_string()),
                 });
                 events.push(RuntimeEvent::GuardArmed);
             }
@@ -294,6 +296,8 @@ impl CoreRuntime {
     }
 
     pub fn request_arm(&mut self, now_ms: i64, exit_delay_secs: u32) -> io::Result<()> {
+        // Намерение владельца поставить на охрану фиксируем сразу, ещё до конца таймера.
+        self.devices.guard_intent_armed = true;
         self.guard = GuardMode::Arming {
             until_ms: now_ms + i64::from(exit_delay_secs) * 1_000,
         };
@@ -323,6 +327,7 @@ impl CoreRuntime {
     pub fn cancel_arm(&mut self) -> io::Result<Option<RuntimeEvent>> {
         if matches!(self.guard, GuardMode::Arming { .. }) {
             self.guard = GuardMode::Off;
+            self.devices.guard_intent_armed = false;
             self.persist()?;
             return Ok(Some(RuntimeEvent::ArmCancelled));
         }
@@ -915,6 +920,39 @@ mod tests {
             entries
                 .iter()
                 .any(|e| e.reason.as_deref() == Some("owner_pin"))
+        );
+    }
+
+    #[test]
+    fn delayed_arm_sets_guard_intent_and_cancel_clears_it() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+
+        rt.request_arm(1_000, 60).unwrap();
+        assert!(rt.devices.guard_intent_armed);
+        rt.cancel_arm().unwrap();
+        assert!(!rt.devices.guard_intent_armed);
+
+        rt.request_arm(2_000, 60).unwrap();
+        let reopened = CoreRuntime::open(tmp.path()).unwrap();
+        assert!(reopened.devices.guard_intent_armed);
+
+        rt.tick(62_000);
+        assert!(matches!(rt.guard, GuardMode::Armed { .. }));
+        assert!(rt.devices.guard_intent_armed);
+
+        rt.note_unauthorized_disarm("cam-1", 63_000);
+        let journal = crate::journal::EventJournal::new(tmp.path(), 2_000).unwrap();
+        let entries = journal.recent(5).unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.reason.as_deref() == Some("arm_delay_elapsed"))
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.reason.as_deref() == Some("unauthorized_disarm:cam-1"))
         );
     }
 
