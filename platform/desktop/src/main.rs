@@ -46,6 +46,8 @@ struct StatusResponse {
     device_count: usize,
     pairing_active: bool,
     p2p_running: bool,
+    p2p_relay_connected: bool,
+    p2p_relay_error: Option<String>,
     turn_running: bool,
     bot_running: bool,
 }
@@ -215,6 +217,11 @@ fn spawn_bot(state: &Arc<AppState>, token: String, owner_chat_id: i64, place: St
 async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> {
     let rt = state.rt.lock().expect("ядро не отравлено");
     let reg = &rt.devices;
+    let p2p_status = state
+        .p2p
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().map(|node| node.status()));
     Json(StatusResponse {
         ok: true,
         system_id: reg.system_id.clone(),
@@ -222,6 +229,11 @@ async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> 
         device_count: reg.devices.len(),
         pairing_active: reg.pairing_active(now_ms()),
         p2p_running: P2P_ADDR_JSON.get().is_some(),
+        p2p_relay_connected: p2p_status
+            .as_ref()
+            .map(|s| s.relay_connected)
+            .unwrap_or(false),
+        p2p_relay_error: p2p_status.and_then(|s| s.relay_error),
         turn_running: TURN_RUNNING.load(std::sync::atomic::Ordering::Relaxed),
         bot_running: BOT_STARTED.load(std::sync::atomic::Ordering::Relaxed),
     })
