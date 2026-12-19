@@ -214,8 +214,7 @@ object SshDeployer {
         var docker = "docker"
         return try {
             session = openSession(host, port, user, privateKeyPem, passphrase, password, pinnedHostKey)
-            val turnSecret = ByteArray(24).also { SecureRandom().nextBytes(it) }
-                .joinToString("") { "%02x".format(it) }
+            val turnSecret = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
             val externalIp = host.trim()
             // A freshly added non-root user may not have the docker group in this SSH session yet.
             docker = if (exec(session, "docker compose version").first == 0) "docker" else "sudo -n docker"
@@ -318,7 +317,13 @@ object SshDeployer {
                 }
                 "update" -> {
                     if (hubSnapshotB64.isNotEmpty()) {
-                        val envContent = "NOKCAM_TURN_USER=nokcam\nNOKCAM_TURN_SECRET=$(grep NOKCAM_TURN_SECRET ~/nokcam/deploy/.env | cut -d= -f2)\n" +
+                        // Читаем текущий секрет TURN с сервера заранее: подстановка $(grep ...) в base64 не раскрывается.
+                        val existingSecret = exec(
+                            session,
+                            "grep '^NOKCAM_TURN_SECRET=' ~/nokcam/deploy/.env 2>/dev/null | head -n 1 | cut -d= -f2- | tr -cd 'a-f0-9'",
+                            timeoutMs = 15_000,
+                        ).second.trim().let { if (it.length >= 16) it else ByteArray(24).also { b -> SecureRandom().nextBytes(b) }.joinToString("") { x -> "%02x".format(x) } }
+                        val envContent = "NOKCAM_TURN_USER=nokcam\nNOKCAM_TURN_SECRET=$existingSecret\n" +
                             "NOKCAM_TURN_EXTERNAL_IP=$host\nNOKCAM_TG_TOKEN=$tgToken\nNOKCAM_TG_OWNER_ID=$tgOwnerId\nNOKCAM_HUB_IMPORT_B64=$hubSnapshotB64\n"
                         val b64Env = android.util.Base64.encodeToString(envContent.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
                         exec(session, "cd ~/nokcam/deploy && echo '$b64Env' | base64 -d > .env && chmod 600 .env", timeoutMs = 20_000)
