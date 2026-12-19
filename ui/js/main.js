@@ -119,6 +119,7 @@
             '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamVoice(\'' + esc(dev.id) + '\')">' + ic("mic", true) + (lang === "ru" ? "Голосовое" : "Voice") + '</button>' +
             '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.checkCamLink(\'' + esc(dev.id) + '\')">' + ic("wifi", true) + (lang === "ru" ? "Связь" : "Link") + '</button>' +
             '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.remoteCamSwitch(\'' + esc(dev.id) + '\')">' + ic("switch-camera", true) + (lang === "ru" ? "Объектив" : "Lens") + '</button>' +
+            '<button class="btn sm secondary" onclick="event.stopPropagation();NokcamUI.shareRemoteCamViaVps(\'' + esc(dev.id) + '\')">' + ic("share", true) + (lang === "ru" ? "Через VPS" : "Via VPS") + '</button>' +
             '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.renameRemoteCam(\'' + esc(dev.id) + '\')">' + ic("edit", true) + (lang === "ru" ? "Переименовать" : "Rename") + '</button>' +
             '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.remoteCamRemove(\'' + esc(dev.id) + '\')">' + ic("trash", true) + (lang === "ru" ? "Удалить" : "Remove") + '</button></div>'
           : "";

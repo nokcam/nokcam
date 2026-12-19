@@ -684,6 +684,31 @@
         );
       }, 50);
     },
+    shareRemoteCamViaVps: function (id) {
+      var ru = state.lang === "ru";
+      if (!bridge || !bridge.shareRemoteCamViaVps) return;
+      var res = JSON.parse(bridge.shareRemoteCamViaVps(id, 600));
+      if (!res.ok) { NK.toast(res.error || "VPS offline"); return; }
+      var url = res.full_url || res.url;
+      var mins = Math.round((res.expires_in_secs || 600) / 60);
+      NK.openSheet(
+        '<h2>' + (ru ? "Гостевая ссылка на камеру" : "Guest camera link") + '</h2>' +
+        '<p class="muted">' + (ru ? "Действует " + mins + " мин. Открывает только живой эфир этой камеры без доступа к настройкам и архиву." : "Valid for " + mins + " min. Grants live view of this camera only, without settings or archive access.") + '</p>' +
+        '<input type="text" id="guestLinkInput" readonly value="' + esc(url) + '" style="width:100%;padding:10px;border-radius:8px;background:var(--surface-container);color:var(--on-surface)" onclick="this.select()">' +
+        '<button class="btn" style="margin-top:10px" onclick="NokcamUI.copyGuestLink()">' + ic("share", true) + (ru ? "Скопировать ссылку" : "Copy link") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("close") + '</button>'
+      );
+    },
+    copyGuestLink: function () {
+      var el = document.getElementById("guestLinkInput");
+      if (!el) return;
+      var done = function () { NK.toast(state.lang === "ru" ? "Ссылка скопирована" : "Link copied"); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(el.value).then(done, function () { el.select(); document.execCommand("copy"); done(); });
+      } else {
+        el.select(); document.execCommand("copy"); done();
+      }
+    },
     toggleVpsRelay: function () {
       var ru = state.lang === "ru";
       state.vpsRelayOn = !(state.vpsRelayOn !== false);

@@ -7,6 +7,7 @@ pub mod backup;
 pub mod connectivity;
 pub mod devices;
 pub mod diagnostics;
+pub mod guest;
 pub mod journal;
 pub mod live;
 pub mod mediabuffer;

@@ -726,6 +726,24 @@ class MainActivity : FragmentActivity() {
             return NativeBridge.addBackupTarget(target.toString(), false)
         }
 
+        @JavascriptInterface
+        fun shareRemoteCamViaVps(deviceId: String, ttlSecs: Int): String {
+            val body = org.json.JSONObject()
+                .put("device_id", deviceId)
+                .put("ttl_secs", ttlSecs.coerceIn(60, 1800))
+            val raw = vpsApi("POST", "/api/guest/live", body)
+            return try {
+                val obj = org.json.JSONObject(raw)
+                val host = secretStore.getSecret("vps_host").orEmpty()
+                if (obj.optBoolean("ok") && host.isNotBlank()) {
+                    obj.put("full_url", "http://$host:8080" + obj.optString("url"))
+                }
+                obj.toString()
+            } catch (e: Exception) {
+                raw
+            }
+        }
+
         private fun vpsApi(method: String, path: String, body: org.json.JSONObject?): String {
             val host = secretStore.getSecret("vps_host").orEmpty()
             val token = secretStore.getSecret("hub_shared_secret").orEmpty()

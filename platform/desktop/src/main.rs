@@ -6,18 +6,19 @@ mod turn_server;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use nokcam_core::devices::{DeviceRole, IceServerConfig, PairingRequest, PeerDevice};
+use nokcam_core::guest::{DEFAULT_GUEST_TTL_SECS, GuestLiveStore, GuestSession};
 use nokcam_core::mediabuffer::{MediaBufferStore, MediaKind};
 use nokcam_core::p2p::{P2pNode, P2pRelayOptions};
 use nokcam_core::runtime::{CoreRuntime, GuardMode};
@@ -27,6 +28,8 @@ use nokcam_core::webhook::{
     WebhookKind, WebhookStore, WebhookTarget, enqueue_alert, process_webhooks, test_webhook,
 };
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_stream::wrappers::ReceiverStream;
 use tower_http::services::ServeDir;
 
 static P2P_ADDR_JSON: OnceLock<String> = OnceLock::new();
@@ -46,6 +49,7 @@ struct AppState {
     site_offline: Mutex<bool>,
     health_alerted: Mutex<HashSet<String>>,
     previously_offline: Mutex<HashSet<String>>,
+    guest_live: Mutex<GuestLiveStore>,
 }
 
 #[derive(Serialize)]
@@ -142,7 +146,7 @@ fn persist_rt(state: &AppState) {
     }
 }
 
-fn load_runtime(data_dir: &Path) -> CoreRuntime {
+fn load_runtime(data_dir: &FsPath) -> CoreRuntime {
     let root = data_dir.join("events");
     match CoreRuntime::open(&root) {
         Ok(mut rt) => {
@@ -158,7 +162,7 @@ fn load_runtime(data_dir: &Path) -> CoreRuntime {
     }
 }
 
-fn free_disk_mb(path: &Path) -> u64 {
+fn free_disk_mb(path: &FsPath) -> u64 {
     std::process::Command::new("df")
         .arg("-k")
         .arg(path)
@@ -175,7 +179,7 @@ fn free_disk_mb(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn host_metrics(data_dir: &Path, started_at: Instant) -> HostMetrics {
+fn host_metrics(data_dir: &FsPath, started_at: Instant) -> HostMetrics {
     let uptime_secs = std::fs::read_to_string("/proc/uptime")
         .ok()
         .and_then(|s| s.split_whitespace().next().map(str::to_string))
@@ -750,7 +754,7 @@ async fn ingest_buffer_media(
     if let Err(e) = std::fs::create_dir_all(&inbox) {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
-    let safe_ext = Path::new(&fname)
+    let safe_ext = FsPath::new(&fname)
         .extension()
         .and_then(|s| s.to_str())
         .map(|s| {
@@ -935,6 +939,428 @@ async fn recent_events(State(state): State<Arc<AppState>>) -> Response {
     Json(serde_json::json!({"ok": true, "events": items})).into_response()
 }
 
+#[derive(Deserialize)]
+struct GuestLiveRequest {
+    device_id: String,
+    #[serde(default = "default_guest_ttl")]
+    ttl_secs: u32,
+}
+
+fn default_guest_ttl() -> u32 {
+    DEFAULT_GUEST_TTL_SECS
+}
+
+#[derive(Deserialize)]
+struct GuestRevokeRequest {
+    token: String,
+}
+
+/// Выполняет короткий HTTP-запрос к локальному P2P-туннелю камеры и читает ответ целиком.
+async fn camera_tunnel_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: &str,
+) -> Result<(u16, Vec<u8>), String> {
+    let stream = tokio::time::timeout(
+        Duration::from_secs(6),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map_err(|_| "Таймаут подключения к P2P-туннелю камеры".to_string())?
+    .map_err(|e| format!("Нет связи с туннелем камеры: {e}"))?;
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Nokcam-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = stream;
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|e| format!("Ошибка отправки в туннель: {e}"))?;
+    let mut raw = Vec::with_capacity(16 * 1024);
+    let mut buf = [0u8; 8192];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let n = tokio::time::timeout_at(deadline, stream.read(&mut buf))
+            .await
+            .map_err(|_| "Таймаут ответа камеры".to_string())?
+            .map_err(|e| format!("Ошибка чтения ответа камеры: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if raw.len() > 8 * 1024 * 1024 {
+            return Err("Ответ камеры превышает 8 МБ".to_string());
+        }
+        if let Some(header_end) = find_subslice(&raw, b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&raw[..header_end]);
+            if let Some(len) = content_length_of(&headers)
+                && raw.len() >= header_end + 4 + len
+            {
+                break;
+            }
+        }
+    }
+    let header_end = find_subslice(&raw, b"\r\n\r\n").ok_or("Некорректный HTTP-ответ камеры")?;
+    let headers = String::from_utf8_lossy(&raw[..header_end]);
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .unwrap_or(502);
+    Ok((status, raw[header_end + 4..].to_vec()))
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn content_length_of(headers: &str) -> Option<usize> {
+    headers.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if k.eq_ignore_ascii_case("content-length") {
+            v.trim().parse().ok()
+        } else {
+            None
+        }
+    })
+}
+
+async fn resolve_camera_tunnel(
+    state: &AppState,
+    device_id: &str,
+) -> Result<(u16, String, String), String> {
+    let (name, p2p_addr, shared_secret) = {
+        let rt = state.rt.lock().map_err(|_| "Ядро заблокировано")?;
+        let dev = rt
+            .devices
+            .devices
+            .iter()
+            .find(|d| d.id == device_id && d.role != DeviceRole::Console)
+            .ok_or_else(|| "Камера не найдена".to_string())?;
+        let addr = dev
+            .p2p_addr
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "У камеры нет P2P-адреса (дождитесь синхронизации)".to_string())?;
+        (dev.name.clone(), addr, rt.devices.shared_secret.clone())
+    };
+    let node = state
+        .p2p
+        .lock()
+        .map_err(|_| "P2P заблокирован")?
+        .as_ref()
+        .cloned()
+        .ok_or_else(|| "P2P-узел VPS ещё не запущен".to_string())?;
+    // dial_peer внутри использует block_on собственного runtime, поэтому вызываем из blocking-пула.
+    let device_id = device_id.to_string();
+    let port = tokio::task::spawn_blocking(move || node.dial_peer(&device_id, &p2p_addr))
+        .await
+        .map_err(|e| format!("Ошибка задачи P2P-туннеля: {e}"))??;
+    Ok((port, name, shared_secret))
+}
+
+async fn create_guest_live(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GuestLiveRequest>,
+) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let (port, name, secret) = match resolve_camera_tunnel(&state, req.device_id.trim()).await {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_GATEWAY, &e),
+    };
+    let (status, body) =
+        match camera_tunnel_request(port, "POST", "/remote/live", &secret, "{}").await {
+            Ok(v) => v,
+            Err(e) => return err_json(StatusCode::BAD_GATEWAY, &e),
+        };
+    if status != 200 {
+        return err_json(StatusCode::BAD_GATEWAY, "Камера не открыла сеанс просмотра");
+    }
+    let parsed: serde_json::Value = match serde_json::from_slice::<serde_json::Value>(&body) {
+        Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => v,
+        _ => return err_json(StatusCode::BAD_GATEWAY, "Камера отклонила запрос эфира"),
+    };
+    let Some(upstream_token) = parsed
+        .get("token")
+        .and_then(|t| t.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return err_json(StatusCode::BAD_GATEWAY, "Камера не вернула токен эфира");
+    };
+    let now = now_ms();
+    let ttl = req.ttl_secs;
+    let (guest_token, session) = match state.guest_live.lock() {
+        Ok(mut store) => store.create(&req.device_id, port, upstream_token, ttl, now),
+        Err(_) => {
+            return err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Хранилище сеансов заблокировано",
+            );
+        }
+    };
+    let expires_in = ((session.expires_at_ms - now) / 1000) as u32;
+    Json(serde_json::json!({
+        "ok": true,
+        "token": guest_token,
+        "url": format!("/guest/{guest_token}"),
+        "device_name": name,
+        "expires_in_secs": expires_in,
+        "expires_at_ms": session.expires_at_ms,
+    }))
+    .into_response()
+}
+
+async fn revoke_guest_live(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<GuestRevokeRequest>,
+) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let revoked = state
+        .guest_live
+        .lock()
+        .map(|mut s| s.revoke(&req.token))
+        .unwrap_or(false);
+    Json(serde_json::json!({"ok": revoked})).into_response()
+}
+
+fn lookup_guest(state: &AppState, token: &str) -> Option<GuestSession> {
+    state.guest_live.lock().ok()?.get(token, now_ms())
+}
+
+fn guest_expired_html() -> Html<&'static str> {
+    Html(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>nokcam</title></head><body style=\"background:#0b1220;color:#e2e8f0;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><p>Срок действия ссылки просмотра истёк.</p></body></html>",
+    )
+}
+
+async fn guest_live_page(
+    State(state): State<Arc<AppState>>,
+    Path(token): Path<String>,
+) -> Response {
+    let Some(session) = lookup_guest(&state, &token) else {
+        return (StatusCode::FORBIDDEN, guest_expired_html()).into_response();
+    };
+    let title = {
+        let rt = state.rt.lock().expect("ядро не отравлено");
+        rt.devices
+            .devices
+            .iter()
+            .find(|d| d.id == session.device_id)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| "Камера".to_string())
+    };
+    let ttl_left = ((session.expires_at_ms - now_ms()).max(0) / 1000) as u32;
+    Html(guest_watch_html(&token, &title, ttl_left)).into_response()
+}
+
+fn guest_watch_html(token: &str, title: &str, ttl_secs: u32) -> String {
+    let safe_title: String = title
+        .chars()
+        .filter(|c| !matches!(c, '<' | '>' | '&' | '"' | '\''))
+        .collect();
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>nokcam · {safe_title}</title>
+<style>
+*{{box-sizing:border-box}}html,body{{margin:0;height:100%;background:#0b1220;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;overflow:hidden}}
+.wrap{{display:flex;height:100%}}.stage{{flex:1;position:relative;display:flex;align-items:center;justify-content:center;background:#000;min-width:0}}
+img{{width:100%;height:100%;object-fit:contain;display:block}}
+.badge{{position:absolute;top:12px;left:14px;background:rgba(15,23,42,.82);padding:6px 12px;border-radius:999px;font-size:13px;display:flex;align-items:center;gap:8px}}
+.dot{{width:8px;height:8px;border-radius:50%;background:#4ade80;box-shadow:0 0 8px #4ade80}}
+.panel{{width:190px;background:#111a2e;border-left:1px solid #1e293b;padding:16px 12px;display:flex;flex-direction:column;gap:10px}}
+.panel h2{{margin:0 0 4px;font-size:13px;font-weight:600;color:#94a3b8;text-transform:uppercase;letter-spacing:.06em}}
+button,.snap{{background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:11px 10px;font-size:14px;cursor:pointer;text-align:center;text-decoration:none}}
+button:hover,.snap:hover{{background:#334155}}button.on{{background:#0f766e;border-color:#14b8a6}}
+.zoom{{display:flex;align-items:center;justify-content:space-between;gap:6px}}.zoom button{{padding:9px 12px;flex:0 0 auto}}
+.hint{{margin-top:auto;font-size:12px;color:#64748b;line-height:1.5}}#err{{color:#fca5a5;font-size:13px;display:none}}
+@media(max-width:700px){{.wrap{{flex-direction:column}}.panel{{width:100%;border-left:0;border-top:1px solid #1e293b;padding:10px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}}.panel h2{{display:none}}button,.snap{{padding:10px 6px;font-size:13px}}.hint{{grid-column:span 3;margin:0}}}}
+</style></head>
+<body><div class="wrap">
+<div class="stage"><div class="badge"><span class="dot"></span>{safe_title}</div><img id="v" src="/guest/{token}/stream" alt="live"></div>
+<div class="panel">
+  <h2>nokcam live</h2>
+  <a class="snap" href="/guest/{token}/snapshot" target="_blank">📸 Снимок</a>
+  <button id="torch" type="button">🔦 Фонарик</button>
+  <div class="zoom"><button id="zin" type="button">🔍+</button><span id="zr">1.0×</span><button id="zout" type="button">🔍−</button></div>
+  <button id="reload" type="button">↻ Переподключить</button>
+  <div id="err"></div>
+  <div class="hint">Временный доступ гостя<br>Осталось: <span id="ttl">{ttl_secs}</span> с</div>
+</div></div>
+<script>
+(function(){{
+  var zoom=1.0,torch=false,left={ttl_secs},base='/guest/{token}';
+  var timer=setInterval(function(){{left--;document.getElementById('ttl').textContent=Math.max(0,left);if(left<=0){{clearInterval(timer);document.getElementById('v').removeAttribute('src');document.getElementById('err').style.display='block';document.getElementById('err').textContent='Сеанс завершён';}}}},1000);
+  function post(path,body){{return fetch(base+path,{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body||{{}})}}).then(function(r){{return r.json()}}).catch(function(){{return null}})}}
+  document.getElementById('torch').onclick=function(){{var b=this;torch=!torch;post('/torch',{{on:torch}}).then(function(r){{if(r&&r.ok)b.className=torch?'on':''}})}};
+  document.getElementById('zin').onclick=function(){{zoom=Math.min(4,Math.round((zoom+0.5)*10)/10);post('/zoom',{{ratio:zoom}}).then(function(){{document.getElementById('zr').textContent=zoom.toFixed(1)+'×'}})}};
+  document.getElementById('zout').onclick=function(){{zoom=Math.max(1,Math.round((zoom-0.5)*10)/10);post('/zoom',{{ratio:zoom}}).then(function(){{document.getElementById('zr').textContent=zoom.toFixed(1)+'×'}})}};
+  document.getElementById('reload').onclick=function(){{document.getElementById('v').src=base+'/stream&t='+Date.now()}};
+}})();
+</script></body></html>"#
+    )
+}
+
+async fn guest_live_stream(
+    State(state): State<Arc<AppState>>,
+    Path(token): Path<String>,
+) -> Response {
+    let Some(session) = lookup_guest(&state, &token) else {
+        return err_json(StatusCode::FORBIDDEN, "Сеанс просмотра истёк");
+    };
+    let path = format!("/live/{}/stream", session.upstream_token);
+    let mut upstream = match tokio::time::timeout(
+        Duration::from_secs(6),
+        tokio::net::TcpStream::connect(("127.0.0.1", session.upstream_port)),
+    )
+    .await
+    {
+        Ok(Ok(s)) => s,
+        _ => return err_json(StatusCode::BAD_GATEWAY, "Камера не отвечает"),
+    };
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        session.upstream_port
+    );
+    if upstream.write_all(req.as_bytes()).await.is_err() {
+        return err_json(StatusCode::BAD_GATEWAY, "Не удалось открыть поток камеры");
+    }
+    let mut header_buf = Vec::with_capacity(1024);
+    let mut byte = [0u8; 1];
+    let header_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    while !header_buf.ends_with(b"\r\n\r\n") {
+        match tokio::time::timeout_at(header_deadline, upstream.read(&mut byte)).await {
+            Ok(Ok(1)) => {
+                header_buf.push(byte[0]);
+                if header_buf.len() > 8192 {
+                    return err_json(
+                        StatusCode::BAD_GATEWAY,
+                        "Слишком большой HTTP-заголовок камеры",
+                    );
+                }
+            }
+            _ => return err_json(StatusCode::BAD_GATEWAY, "Камера не начала MJPEG-поток"),
+        }
+    }
+    let header_text = String::from_utf8_lossy(&header_buf);
+    let content_type = header_text
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            if k.eq_ignore_ascii_case("content-type") {
+                Some(v.trim().to_string())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| "multipart/x-mixed-replace; boundary=nokcamframe".to_string());
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(8);
+    let expires_at = session.expires_at_ms;
+    tokio::spawn(async move {
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            let remaining = expires_at - now_ms();
+            if remaining <= 0 {
+                break;
+            }
+            let read = tokio::time::timeout(
+                Duration::from_millis(remaining.min(15_000) as u64),
+                upstream.read(&mut buf),
+            )
+            .await;
+            match read {
+                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                Ok(Ok(n)) => {
+                    if tx.send(Ok(buf[..n].to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let body = axum::body::Body::from_stream(ReceiverStream::new(rx));
+    let mut resp = Response::new(body);
+    if let Ok(val) = HeaderValue::from_str(&content_type) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, val);
+    }
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-store"),
+    );
+    resp
+}
+
+async fn guest_live_snapshot(
+    State(state): State<Arc<AppState>>,
+    Path(token): Path<String>,
+) -> Response {
+    let Some(session) = lookup_guest(&state, &token) else {
+        return err_json(StatusCode::FORBIDDEN, "Сеанс просмотра истёк");
+    };
+    let path = format!("/live/{}/snapshot", session.upstream_token);
+    match camera_tunnel_request(session.upstream_port, "GET", &path, "", "").await {
+        Ok((200, bytes)) => (
+            [
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(_) => err_json(StatusCode::BAD_GATEWAY, "Камера не отдала снимок"),
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, &e),
+    }
+}
+
+async fn guest_live_torch(
+    State(state): State<Arc<AppState>>,
+    Path(token): Path<String>,
+    body: String,
+) -> Response {
+    guest_proxy_post(state, token, "torch", body).await
+}
+
+async fn guest_live_zoom(
+    State(state): State<Arc<AppState>>,
+    Path(token): Path<String>,
+    body: String,
+) -> Response {
+    guest_proxy_post(state, token, "zoom", body).await
+}
+
+async fn guest_proxy_post(
+    state: Arc<AppState>,
+    token: String,
+    action: &str,
+    body: String,
+) -> Response {
+    let Some(session) = lookup_guest(&state, &token) else {
+        return err_json(StatusCode::FORBIDDEN, "Сеанс просмотра истёк");
+    };
+    let path = format!("/live/{}/{action}", session.upstream_token);
+    match camera_tunnel_request(session.upstream_port, "POST", &path, "", &body).await {
+        Ok((200, bytes)) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            bytes,
+        )
+            .into_response(),
+        Ok(_) => err_json(StatusCode::BAD_GATEWAY, "Камера отклонила команду"),
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, &e),
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let _ = env_logger::try_init();
@@ -1017,6 +1443,7 @@ async fn main() {
         site_offline: Mutex::new(false),
         health_alerted: Mutex::new(HashSet::new()),
         previously_offline: Mutex::new(initial_offline),
+        guest_live: Mutex::new(GuestLiveStore::default()),
     });
 
     // Import the Android head-node snapshot written by SshDeployer into .env over SSH (B7).
@@ -1253,6 +1680,13 @@ async fn main() {
             get(get_buffer_config).post(set_buffer_config),
         )
         .route("/api/buffer/ingest", post(ingest_buffer_media))
+        .route("/api/guest/live", post(create_guest_live))
+        .route("/api/guest/revoke", post(revoke_guest_live))
+        .route("/guest/{token}", get(guest_live_page))
+        .route("/guest/{token}/stream", get(guest_live_stream))
+        .route("/guest/{token}/snapshot", get(guest_live_snapshot))
+        .route("/guest/{token}/torch", post(guest_live_torch))
+        .route("/guest/{token}/zoom", post(guest_live_zoom))
         .route("/pair", post(pair))
         .route("/event", post(post_event))
         .route("/ping", get(ping).post(ping_post))
