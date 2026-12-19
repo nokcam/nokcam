@@ -774,6 +774,39 @@ async fn main() {
         }
     });
 
+    // Mark cameras offline when their periodic sync stops for more than 45 s.
+    let watchdog_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            ticker.tick().await;
+            let now = now_ms();
+            let mut rt = watchdog_state.rt.lock().expect("ядро не отравлено");
+            let stale: Vec<String> = rt
+                .devices
+                .devices
+                .iter()
+                .filter(|d| {
+                    d.online
+                        && d.role != DeviceRole::Console
+                        && d.last_seen_ms > 0
+                        && now - d.last_seen_ms > 45_000
+                })
+                .map(|d| d.id.clone())
+                .collect();
+            if !stale.is_empty() {
+                for id in &stale {
+                    rt.devices.mark_offline(id);
+                }
+                let _ = rt.persist();
+                println!(
+                    "Узлы без связи >45 с переведены в офлайн: {}",
+                    stale.join(", ")
+                );
+            }
+        }
+    });
+
     let app = Router::new()
         .route("/api/status", get(get_status))
         .route("/api/devices", get(get_devices))
