@@ -313,6 +313,26 @@ impl<T: Transport> HubBot<T> {
                     ),
                 );
             }
+            BotAction::RequestTarget {
+                chat_id,
+                action,
+                role,
+            } => {
+                let picker = self
+                    .rt
+                    .lock()
+                    .map(|rt| crate::telegram::build_target_picker(&rt, action, role))
+                    .unwrap_or_else(|_| {
+                        (
+                            "Реестр недоступен".to_string(),
+                            json!({"inline_keyboard": []}),
+                        )
+                    });
+                let _ = self.bot.transport().call(
+                    "sendMessage",
+                    &json!({"chat_id": chat_id, "text": picker.0, "reply_markup": picker.1}),
+                );
+            }
             BotAction::TargetCommand {
                 chat_id,
                 action,
@@ -532,6 +552,90 @@ mod tests {
         assert!(text.contains("головной VPS"));
         assert!(text.contains("ОЗУ свободно: 512 МБ"));
         assert!(text.contains("Активна"));
+    }
+
+    #[test]
+    fn target_picker_tracks_registry_add_and_remove() {
+        let tmp = TempDir::new().unwrap();
+        let rt = CoreRuntime::open(tmp.path()).unwrap();
+        let state = Arc::new(Mutex::new(MockState::default()));
+        let mut hub = HubBot::new(
+            MockTransport {
+                state: state.clone(),
+            },
+            Arc::new(Mutex::new(rt)),
+            42,
+            "Дом",
+            Arc::new(|| HostMetrics {
+                model: "VPS (Docker)".into(),
+                uptime_secs: 0,
+                ram_available_mb: 0,
+                disk_free_mb: 0,
+                load_avg: "0".into(),
+            }),
+        );
+        hub.execute(
+            BotAction::RequestTarget {
+                chat_id: 42,
+                action: TargetAction::Snapshot,
+                role: Role::Full,
+            },
+            1_000,
+        );
+        let row_count = |idx: usize| {
+            let guard = state.lock().unwrap();
+            guard.calls[idx].1["reply_markup"]["inline_keyboard"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(row_count(0).len(), 2, "only hub + cancel before pairing");
+
+        let peer = PeerDevice {
+            id: "cam-live".into(),
+            name: "Гараж".into(),
+            role: DeviceRole::Camera,
+            zone: "Двор".into(),
+            address: None,
+            public_key: "k".into(),
+            p2p_addr: None,
+            last_seen_ms: 1_000,
+            online: true,
+            watchdog_alerted: false,
+            guard_armed: false,
+            guard_known: true,
+            manual_disarmed: false,
+            epoch: 1,
+            telemetry: None,
+        };
+        hub.rt.lock().unwrap().devices.devices.push(peer);
+        hub.execute(
+            BotAction::RequestTarget {
+                chat_id: 42,
+                action: TargetAction::Snapshot,
+                role: Role::Full,
+            },
+            2_000,
+        );
+        let rows = row_count(1);
+        assert_eq!(rows.len(), 3, "paired camera must appear in the picker");
+        assert!(rows[1][0]["text"].as_str().unwrap().contains("Гараж"));
+
+        hub.rt
+            .lock()
+            .unwrap()
+            .devices
+            .devices
+            .retain(|d| d.id != "cam-live");
+        hub.execute(
+            BotAction::RequestTarget {
+                chat_id: 42,
+                action: TargetAction::Snapshot,
+                role: Role::Full,
+            },
+            3_000,
+        );
+        assert_eq!(row_count(2).len(), 2, "unpaired camera must disappear");
     }
 
     #[test]

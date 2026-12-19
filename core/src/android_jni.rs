@@ -2354,64 +2354,7 @@ fn build_target_picker(
     action: crate::telegram::TargetAction,
     role: crate::telegram::Role,
 ) -> (String, serde_json::Value) {
-    let text = format!(
-        "{} · {}\nВыберите устройство — команда выполнится только на нём.",
-        action.title(),
-        rt.settings.place_name
-    );
-    if role == crate::telegram::Role::NotifyOnly {
-        return (text, serde_json::json!({"inline_keyboard": []}));
-    }
-    let action_key = match action {
-        crate::telegram::TargetAction::Snapshot => "snapshot",
-        crate::telegram::TargetAction::Live => "live",
-        crate::telegram::TargetAction::Siren => "siren",
-        crate::telegram::TargetAction::Voice => "voice",
-        crate::telegram::TargetAction::Settings => "settings",
-    };
-    let hub_label = if rt.devices.local_model.is_empty() {
-        format!("{} (головное)", rt.settings.place_name)
-    } else {
-        format!(
-            "{} · {} (головное)",
-            rt.devices.local_model, rt.settings.place_name
-        )
-    };
-    let mut rows = vec![serde_json::json!([{
-        "text": hub_label,
-        "callback_data": format!("t:{action_key}:hub"),
-    }])];
-    for d in &rt.devices.devices {
-        if d.role == crate::devices::DeviceRole::Console {
-            continue;
-        }
-        let icon = if d.online { "🟢" } else { "⚫" };
-        let label = if d.zone.is_empty() || d.zone == "Основная" {
-            format!("{icon} {}", d.name)
-        } else {
-            format!("{icon} {} · {}", d.name, d.zone)
-        };
-        let callback = if action == crate::telegram::TargetAction::Snapshot
-            && d.online
-            && d.telemetry
-                .as_ref()
-                .map(|t| t.lenses.len() > 1)
-                .unwrap_or(false)
-        {
-            format!("t:snap_lens:{}", d.id)
-        } else {
-            format!("t:{action_key}:{}", d.id)
-        };
-        rows.push(serde_json::json!([{
-            "text": label,
-            "callback_data": callback,
-        }]));
-    }
-    rows.push(serde_json::json!([{
-        "text": "❌ Отмена",
-        "callback_data": "t:cancel",
-    }]));
-    (text, serde_json::json!({"inline_keyboard": rows}))
+    crate::telegram::build_target_picker(rt, action, role)
 }
 
 /// Панель настроек головного устройства с текущими значениями (Б18).

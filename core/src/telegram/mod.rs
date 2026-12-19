@@ -605,6 +605,72 @@ pub enum BotAction {
     },
 }
 
+/// Builds the target-device picker from the live registry so added/removed cameras appear immediately.
+pub fn build_target_picker(
+    rt: &crate::runtime::CoreRuntime,
+    action: TargetAction,
+    role: Role,
+) -> (String, Value) {
+    let text = format!(
+        "{} · {}\nВыберите устройство — команда выполнится только на нём.",
+        action.title(),
+        rt.settings.place_name
+    );
+    if role == Role::NotifyOnly {
+        return (text, json!({"inline_keyboard": []}));
+    }
+    let action_key = match action {
+        TargetAction::Snapshot => "snapshot",
+        TargetAction::Live => "live",
+        TargetAction::Siren => "siren",
+        TargetAction::Voice => "voice",
+        TargetAction::Settings => "settings",
+    };
+    let hub_label = if rt.devices.local_model.is_empty() {
+        format!("{} (головное)", rt.settings.place_name)
+    } else {
+        format!(
+            "{} · {} (головное)",
+            rt.devices.local_model, rt.settings.place_name
+        )
+    };
+    let mut rows = vec![json!([{
+        "text": hub_label,
+        "callback_data": format!("t:{action_key}:hub"),
+    }])];
+    for d in &rt.devices.devices {
+        if d.role == crate::devices::DeviceRole::Console {
+            continue;
+        }
+        let icon = if d.online { "🟢" } else { "⚫" };
+        let label = if d.zone.is_empty() || d.zone == "Основная" {
+            format!("{icon} {}", d.name)
+        } else {
+            format!("{icon} {} · {}", d.name, d.zone)
+        };
+        let callback = if action == TargetAction::Snapshot
+            && d.online
+            && d.telemetry
+                .as_ref()
+                .map(|t| t.lenses.len() > 1)
+                .unwrap_or(false)
+        {
+            format!("t:snap_lens:{}", d.id)
+        } else {
+            format!("t:{action_key}:{}", d.id)
+        };
+        rows.push(json!([{
+            "text": label,
+            "callback_data": callback,
+        }]));
+    }
+    rows.push(json!([{
+        "text": "❌ Отмена",
+        "callback_data": "t:cancel",
+    }]));
+    (text, json!({"inline_keyboard": rows}))
+}
+
 /// Настройки движка Telegram.
 #[derive(Debug, Clone)]
 pub struct BotConfig {
