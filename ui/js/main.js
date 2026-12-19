@@ -193,7 +193,16 @@
               '<label class="field-label">' + (lang === "ru" ? "6-значный код" : "6-digit code") + '</label><input type="text" id="pairCode" maxlength="6" inputmode="numeric" placeholder="123456">' +
               '<button class="btn secondary" onclick="NokcamUI.submitManualPair()">' + (lang === "ru" ? "Подключить" : "Connect") + "</button>"
             : "") +
-          '<button class="btn ghost" style="min-height:30px;font-size:12px;margin-top:4px" onclick="NokcamUI.closeSheet();NokcamUI.openHubRestoreSheet()">' + (lang === "ru" ? "Головное устройство заменено?" : "Main device replaced?") + '</button>'
+          '<button class="btn ghost" style="min-height:30px;font-size:12px;margin-top:4px" onclick="NokcamUI.closeSheet();NokcamUI.openHubRestoreSheet()">' + (lang === "ru" ? "Головное устройство заменено?" : "Main device replaced?") + '</button>' +
+          '<div style="border-top:1px solid var(--outline-variant);margin-top:10px;padding-top:8px">' +
+            '<label class="field-label">' + (lang === "ru" ? "Вход по QR-коду профиля (NOKACC1)" : "Sign in via profile QR (NOKACC1)") + '</label>' +
+            '<textarea id="profileTokenInput" rows="2" style="width:100%" placeholder="NOKACC1.eyJ2IjoxLCJhY2NvdW50X2lkIjoi..."></textarea>' +
+            '<select id="profileJoinPool" style="width:100%;margin-top:6px;padding:8px;border-radius:8px;background:var(--surface-container);color:var(--on-surface)">' +
+              '<option value="unassigned">' + (lang === "ru" ? "Камера без объекта (в нераспределённые)" : "Camera without site (unassigned pool)") + '</option>' +
+              '<option value="Console">' + (lang === "ru" ? "Пульт владельца (без камеры)" : "Owner console (no camera)") + '</option>' +
+            '</select>' +
+            '<button class="btn secondary sm" style="margin-top:6px" onclick="NokcamUI.submitProfileToken()">' + (lang === "ru" ? "Войти в профиль по коду" : "Join profile with token") + '</button>' +
+          '</div>'
         : qrBlock) +
       '<p class="muted" style="font-size:12px;margin-top:10px">' + (lang === "ru"
         ? "Честно о P2P: при 2+ устройствах в разных сетях возможны паузы переподключения у мобильных операторов (CGNAT). Записи не теряются, а для максимальной стабильности можно поднять головной узел на своём VPS."
@@ -246,9 +255,8 @@
       conn.className = "standby-conn " + (online ? "ok" : "warn");
       conn.innerHTML = '<i></i>' + (online ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline"));
     }
-    var placeEl = document.querySelector(".home-top > b");
-    if (placeEl) placeEl.textContent = displayPlace(core.place_name, lang);
-    var title = document.querySelector(".hero:not(.alert) .hero-title");
+    var placeEl = document.querySelector(".home-top b");
+    if (placeEl) placeEl.textContent = displayPlace(core.place_name, lang);    var title = document.querySelector(".hero:not(.alert) .hero-title");
     var sub = document.querySelector(".hero:not(.alert) .hero-sub");
     if (title && sub && (core.guard === "off" || core.guard === "armed")) {
       title.textContent = core.guard === "armed" ? (lang === "ru" ? "Охрана активна" : "Guard is active") : (lang === "ru" ? "Наблюдение" : "Monitoring");
@@ -386,7 +394,7 @@
       : "";
 
     return '<div class="home-screen">' +
-      '<div class="home-top"><b>' + esc(place) + '</b>' +
+      '<div class="home-top"><button type="button" onclick="NokcamUI.openSitesSheet()" style="background:none;border:0;padding:0;color:inherit;font:inherit;font-weight:inherit;display:inline-flex;align-items:center;gap:4px;min-width:0;text-align:left"><b>' + esc(place) + '</b>' + ic("chevron", true) + '</button>' +
       '<span class="standby-conn ' + (core.connection_online !== false ? "ok" : "warn") + '"><i></i>' +
       (core.connection_online !== false ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span></div>" +
       noTgWarn + bulkClear + controlBar + quickBar + camArea +

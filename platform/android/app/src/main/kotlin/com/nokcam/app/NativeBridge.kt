@@ -80,6 +80,39 @@ object NativeBridge {
     external fun createPairingOffer(): String
 
     @JvmStatic
+    external fun profileStateJson(): String
+
+    @JvmStatic
+    external fun saveOwnerProfile(displayName: String, email: String): Boolean
+
+    @JvmStatic
+    external fun syncProfileSite(defaultName: String, ssid: String, bssid: String, gatewayIp: String, hubIp: String, hubP2p: String): Boolean
+
+    @JvmStatic
+    external fun createSite(name: String, systemId: String): String
+
+    @JvmStatic
+    external fun renameSite(siteId: String, name: String): Boolean
+
+    @JvmStatic
+    external fun deleteSite(siteId: String): Boolean
+
+    @JvmStatic
+    external fun setActiveSite(siteId: String): Boolean
+
+    @JvmStatic
+    external fun createProfileTicket(hubIp: String, hubP2p: String): String
+
+    @JvmStatic
+    external fun parseProfileTicket(token: String): String
+
+    @JvmStatic
+    external fun assignUnassigned(deviceId: String, siteId: String, name: String, zone: String): String
+
+    @JvmStatic
+    external fun removeUnassigned(deviceId: String): Boolean
+
+    @JvmStatic
     external fun getHubSyncJson(): String
 
     @JvmStatic

@@ -588,9 +588,114 @@ object GuardEngine {
         }
     }
 
-    /** Snapshot of the head node registry handed to the VPS over SSH during deployment (B7). */
-    fun buildHubSnapshot(ctx: Context): org.json.JSONObject? {
+    /** Обновляет запись текущей системы в профиле владельца (без записи на диск, если ничего не изменилось). */
+    fun syncOwnerProfile(ctx: Context) {
+        try {
+            val state = org.json.JSONObject(NativeBridge.homeStateJson())
+            val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            val isHub = prefs.getString("local_role", "Hub") == "Hub"
+            val hint = LanCameraClient.currentNetworkHint(ctx)
+            NativeBridge.syncProfileSite(
+                state.optString("place_name", "Основной объект"),
+                "",
+                "",
+                hint.optString("gateway_ip", ""),
+                if (isHub) LanHubServer.localIp else prefs.getString("hub_ip", "").orEmpty(),
+                if (isHub) P2pTransport.peerAddrJson().orEmpty() else prefs.getString("hub_p2p", "").orEmpty(),
+            )
+        } catch (e: Exception) {
+            Log.w("nokcam", "Ошибка синхронизации профиля владельца: ${e.message}")
+        }
+    }
+
+    /** Назначает нераспределённое устройство в объект и уведомляет камеру о её новой зоне. */
+    fun assignUnassignedDevice(ctx: Context, deviceId: String, siteId: String, name: String, zone: String): org.json.JSONObject {
         return try {
+            val profileBefore = org.json.JSONObject(NativeBridge.profileStateJson())
+            val pending = profileBefore.optJSONArray("unassigned")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.firstOrNull { it.optString("device_id") == deviceId }
+            }
+            val res = org.json.JSONObject(NativeBridge.assignUnassigned(deviceId, siteId, name, zone))
+            if (res.optBoolean("ok") && res.optBoolean("local_site") && pending != null) {
+                ioExecutor.execute {
+                    LanCameraClient.callCamera(
+                        ctx,
+                        org.json.JSONObject().put("id", deviceId).put("p2p_addr", pending.optString("p2p_addr")),
+                        "/remote/assign",
+                        org.json.JSONObject().put("zone", zone).put("name", name),
+                        LanHubServer.sharedSecret,
+                    )
+                }
+            }
+            res
+        } catch (e: Exception) {
+            org.json.JSONObject().put("ok", false).put("error", e.message ?: "assign error")
+        }
+    }
+
+    /** Вход на новом устройстве по QR-токену профиля `NOKACC1`: пульт владельца или нераспределённая камера. */
+    fun joinProfileToken(ctx: Context, rawToken: String, pool: String): org.json.JSONObject {
+        return try {
+            val parsed = org.json.JSONObject(NativeBridge.parseProfileTicket(rawToken.trim()))
+            if (!parsed.optBoolean("ok")) return parsed
+            val ticket = parsed.optJSONObject("ticket") ?: return org.json.JSONObject().put("ok", false).put("error", "Пустой токен")
+            val sites = ticket.optJSONArray("sites") ?: org.json.JSONArray()
+            val site = sites.optJSONObject(0) ?: return org.json.JSONObject().put("ok", false)
+                .put("error", "В профиле ещё нет ни одного объекта")
+            val hubIp = site.optString("hub_ip", "")
+            val hubP2p = site.optString("hub_p2p", "").takeIf { it.isNotBlank() && it != "null" }
+            val isUnassigned = pool == "unassigned"
+            val role = if (isUnassigned) "Camera" else "Console"
+            val res = LanCameraClient.pair(
+                ctx,
+                hubIp,
+                ticket.optString("pairing_code", ""),
+                DeviceCapabilities.friendlyModelName(),
+                hubP2p,
+                role,
+                "Основная",
+                if (isUnassigned) "unassigned" else null,
+            )
+            if (res.optBoolean("ok")) {
+                // Убираем автосозданный пустой локальный объект по умолчанию, если устройство только что вошло в чужой профиль.
+                try {
+                    val before = org.json.JSONObject(NativeBridge.profileStateJson())
+                    val ownSite = (0 until (before.optJSONArray("sites")?.length() ?: 0))
+                        .mapNotNull { before.optJSONArray("sites")?.optJSONObject(it) }
+                        .firstOrNull { it.optBoolean("is_current") && it.optString("system_id") != site.optString("system_id") && it.optInt("peer_count") == 0 }
+                    if (ownSite != null) NativeBridge.deleteSite(ownSite.optString("id"))
+                } catch (_: Exception) {}
+                // Сохраняем профиль и другие объекты владельца в локальном профиле.
+                NativeBridge.saveOwnerProfile(
+                    ticket.optString("display_name", ""),
+                    ticket.optString("email", ""),
+                )
+                for (i in 0 until sites.length()) {
+                    val s = sites.optJSONObject(i) ?: continue
+                    if (s.optString("system_id") == site.optString("system_id")) continue
+                    try { NativeBridge.createSite(s.optString("name", "Объект"), s.optString("system_id")) } catch (_: Exception) {}
+                }
+                NativeBridge.setActiveSite(site.optString("site_id"))
+                if (!isUnassigned) {
+                    NativeBridge.adoptSystemTicket(
+                        "Console",
+                        site.optString("system_id"),
+                        site.optString("shared_secret"),
+                        site.optLong("epoch", 1L),
+                        "[]",
+                        System.currentTimeMillis(),
+                    )
+                }
+            }
+            res
+        } catch (e: Exception) {
+            Log.w("nokcam", "Ошибка входа по QR профиля: ${e.message}")
+            org.json.JSONObject().put("ok", false).put("error", "Неверный или истёкший QR-код профиля")
+        }
+    }
+
+    /** Snapshot of the head node registry handed to the VPS over SSH during deployment (B7). */
+    fun buildHubSnapshot(ctx: Context): org.json.JSONObject? {        return try {
             val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
             val systemId = sync.optString("system_id", "")
             val secret = SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
@@ -1449,6 +1554,7 @@ object GuardEngine {
         if (isLocalHub && (isVpsHubActive(ctx) || isVpsFailedOver(ctx))) {
             tgExecutor.execute { syncVpsHub(ctx) }
         }
+        syncOwnerProfile(ctx)
 
         val token = SecretStore(ctx).getToken()
         val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)

@@ -97,6 +97,9 @@ struct PersistedRuntime {
     /// Зоны, снятые с охраны при активной общей охране (пустой список — охраняются все зоны).
     #[serde(default)]
     disarmed_zones: Vec<String>,
+    /// Профиль владельца с объектами и нераспределёнными устройствами.
+    #[serde(default)]
+    profile: crate::sites::OwnerProfile,
 }
 
 impl Default for PersistedRuntime {
@@ -108,6 +111,7 @@ impl Default for PersistedRuntime {
             pending_telegram_edits: Vec::new(),
             devices: crate::devices::DeviceRegistry::default(),
             disarmed_zones: Vec::new(),
+            profile: crate::sites::OwnerProfile::default(),
         }
     }
 }
@@ -123,6 +127,8 @@ pub struct CoreRuntime {
     pub hearing: crate::night::NightHearing,
     pub tamper: crate::tamper::TamperDetector,
     pub devices: crate::devices::DeviceRegistry,
+    /// Профиль владельца и каталог объектов (мультиобъектность 0.1).
+    pub profile: crate::sites::OwnerProfile,
     /// Зоны, снятые с охраны при активной общей охране (ТЗ 5.11: зонированная охрана).
     pub disarmed_zones: Vec<String>,
     /// Последние миниатюры удалённых камер (только в памяти, для сетки на «мозге»).
@@ -176,6 +182,7 @@ impl CoreRuntime {
             hearing,
             tamper: crate::tamper::TamperDetector::default(),
             devices: persisted.devices,
+            profile: persisted.profile,
             disarmed_zones: persisted.disarmed_zones,
             peer_thumbs: std::collections::HashMap::new(),
             pending_telegram_edits: persisted.pending_telegram_edits,
@@ -231,6 +238,7 @@ impl CoreRuntime {
             pending_telegram_edits: self.pending_telegram_edits.clone(),
             devices: self.devices.clone(),
             disarmed_zones: self.disarmed_zones.clone(),
+            profile: self.profile.clone(),
         };
         let tmp = self.state_path.with_extension("json.tmp");
         let data = serde_json::to_string(&payload)
@@ -763,6 +771,102 @@ impl CoreRuntime {
         self.settings_store.save(&next).map_err(|e| e.to_string())?;
         self.settings = next;
         Ok(())
+    }
+
+    /// Регистрирует текущую систему в профиле владельца как объект (при первом запуске)
+    /// и обновляет её кэшированный реестр камер и сетевой отпечаток.
+    /// Возвращает `true`, если состояние изменилось и нужна запись на диск.
+    pub fn sync_profile_site(
+        &mut self,
+        default_site_name: &str,
+        network_hint: Option<crate::sites::SiteNetworkHint>,
+        hub_ip: Option<String>,
+        hub_p2p: Option<String>,
+        now_ms: i64,
+    ) -> bool {
+        let sys_id = self.devices.system_id.clone();
+        if !self.profile.sites.iter().any(|s| s.system_id == sys_id) {
+            let name = if !self.settings.place_name.trim().is_empty() {
+                self.settings.place_name.trim().to_string()
+            } else {
+                default_site_name.trim().to_string()
+            };
+            let _ = self
+                .profile
+                .create_site(&name, &sys_id, &self.devices.shared_secret);
+        }
+        if let Some(site) = self
+            .profile
+            .sites
+            .iter_mut()
+            .find(|s| s.system_id == sys_id)
+        {
+            if site.shared_secret != self.devices.shared_secret {
+                site.shared_secret = self.devices.shared_secret.clone();
+            }
+        }
+        let peers: Vec<_> = self
+            .devices
+            .devices
+            .iter()
+            .filter(|d| d.role != crate::devices::DeviceRole::Console)
+            .cloned()
+            .collect();
+        let place = self.settings.place_name.clone();
+        let guard_armed = !matches!(self.guard, GuardMode::Off);
+        let epoch = self.devices.current_epoch;
+        let hint = network_hint.or_else(|| {
+            self.profile
+                .sites
+                .iter()
+                .find(|s| s.system_id == sys_id)
+                .and_then(|s| s.network_hint.clone())
+        });
+        let unchanged = self
+            .profile
+            .sites
+            .iter()
+            .find(|s| s.system_id == sys_id)
+            .map(|s| {
+                s.epoch == epoch
+                    && s.peers == peers
+                    && s.place_name == place
+                    && s.guard_armed == guard_armed
+                    && s.network_hint == hint
+                    && (now_ms - s.last_seen_ms) < 60_000
+            })
+            .unwrap_or(false);
+        if unchanged {
+            return false;
+        }
+        if self
+            .profile
+            .update_site_state(crate::sites::SiteStateUpdate {
+                system_id: &sys_id,
+                epoch,
+                peers,
+                place_name: &place,
+                guard_armed,
+                network_hint: hint,
+                now_ms,
+            })
+        {
+            if let Some(site) = self
+                .profile
+                .sites
+                .iter_mut()
+                .find(|s| s.system_id == sys_id)
+            {
+                if site.hub_ip.is_none() {
+                    site.hub_ip = hub_ip;
+                }
+                if site.hub_p2p.is_none() {
+                    site.hub_p2p = hub_p2p;
+                }
+            }
+            return true;
+        }
+        false
     }
 
     pub fn enforce_quota(&self) -> io::Result<CleanupReport> {

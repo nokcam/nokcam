@@ -25,6 +25,7 @@ object LanCameraClient {
         p2pAddrJson: String? = null,
         role: String = "Camera",
         zone: String = "Основная",
+        pool: String? = null,
     ): JSONObject {
         // Поднимаем P2P-клиент заранее, чтобы передать «мозгу» наш настоящий публичный ключ и p2p_addr.
         // Даже при вводе кода вручную или поиске через NSD камера получает адрес для прямого P2P-эфира.
@@ -47,7 +48,11 @@ object LanCameraClient {
             .put("name", deviceName)
             .put("public_key", ownKey)
             .put("p2p_addr", P2pTransport.clientPeerAddrJson() ?: "")
-            .put("profile", DeviceCapabilities.collect(ctx).put("role", role).put("zone", zone).toString())
+            .put("profile", DeviceCapabilities.collect(ctx).put("role", role).put("zone", zone)
+                .apply {
+                    if (pool != null) put("pool", pool)
+                    put("network_hint", currentNetworkHint(ctx))
+                }.toString())
 
         var res = if (hubIp.isNotBlank()) {
             postJson("http://$hubIp:${LanHubServer.PORT}/pair", body, null, timeoutMs = 1_800)
@@ -121,6 +126,14 @@ object LanCameraClient {
                         .putString("ice_servers_json", cfg.optJSONArray("ice_servers")?.toString() ?: "")
                     WebRtcSession.setIceServersJson(cfg.optJSONArray("ice_servers")?.toString())
                 }
+                ticket.optString("profile_secret").takeIf { it.isNotBlank() }?.let {
+                    ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
+                        .putString("profile_secret", it).apply()
+                }
+                if (pool == "unassigned") {
+                    P2pTransport.stop()
+                    P2pTransport.ensureClient(ctx, effectiveHubP2p ?: "")
+                }
                 editor.apply()
             }
         } else if (usedP2p) {
@@ -136,6 +149,35 @@ object LanCameraClient {
         if (prefs.getString("local_role", "Hub") != "Camera") return false
         return !SecretStore(ctx).getSecret("hub_shared_secret").isNullOrBlank() ||
             !prefs.getString("hub_endpoint_id", "").isNullOrBlank()
+    }
+
+    /**
+     * Локальный сетевой отпечаток для подсказки объекта (мультиобъектность 0.1).
+     * Использует только IPv4-адрес шлюза текущей сети из LinkProperties — геолокация
+     * и разрешение на чтение SSID/BSSID не требуются.
+     */
+    fun currentNetworkHint(ctx: Context): JSONObject {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        var gateway = ""
+        try {
+            val network = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                cm.activeNetwork
+            } else {
+                @Suppress("DEPRECATION")
+                cm.allNetworks.firstOrNull { n ->
+                    @Suppress("DEPRECATION")
+                    cm.getNetworkInfo(n)?.isConnected == true
+                }
+            }
+            val routes = network?.let { cm.getLinkProperties(it)?.routes }
+            gateway = routes?.firstOrNull { r -> r.isDefaultRoute && r.gateway is java.net.Inet4Address }
+                ?.gateway?.hostAddress.orEmpty()
+        } catch (e: Exception) {
+            Log.d(TAG, "Не удалось определить шлюз сети: ${e.message}")
+        }
+        return JSONObject()
+            .put("wifi_hash", "")
+            .put("gateway_ip", gateway)
     }
 
     /** Для роли Console: получить состояние и список камер с головного устройства по LAN или P2P. */

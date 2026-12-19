@@ -21,6 +21,7 @@ pub mod reports;
 pub mod runtime;
 pub mod security;
 pub mod settings;
+pub mod sites;
 pub mod storage;
 pub mod tamper;
 pub mod telegram;

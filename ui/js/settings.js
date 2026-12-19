@@ -171,7 +171,12 @@
     var freeMb = Math.round((store.free_bytes || 0) / 1048576);
     var quota = store.quota_mb || st.quota_mb || 512;
 
-    return '<h1 style="margin:0 0 10px">' + t("nav_settings") + '</h1><div class="card"><h2>' + (lang === "ru" ? "Место и детектор" : "Place & detector") + '</h2>' +
+    return '<h1 style="margin:0 0 10px">' + t("nav_settings") + '</h1>' +
+      '<div class="card"><h2>' + (lang === "ru" ? "Профиль и объекты" : "Profile & sites") + '</h2>' +
+      '<p class="muted" style="font-size:13px">' + (lang === "ru" ? "Вход по QR на других устройствах, несколько объектов и нераспределённые камеры без геолокации." : "QR sign-in on other devices, multiple sites and unassigned cameras without geolocation.") + '</p>' +
+      '<button class="btn secondary" onclick="NokcamUI.openProfileSheet()">' + (lang === "ru" ? "Профиль и QR-вход" : "Profile & QR sign-in") + '</button>' +
+      '<button class="btn ghost" onclick="NokcamUI.openSitesSheet()">' + (lang === "ru" ? "Объекты и нераспределённые устройства" : "Sites & unassigned devices") + '</button></div>' +
+      '<div class="card"><h2>' + (lang === "ru" ? "Место и детектор" : "Place & detector") + '</h2>' +
       cameraRowHtml(st.camera_id) +
       '<div class="row"><div><span class="label">' + (lang === "ru" ? "Название места" : "Place name") + '</span><span class="sub">' + esc(core.place_name || state.place) + '</span></div>' +
         '<button class="btn sm secondary" onclick="NokcamUI.editPlaceName()">' + (lang === "ru" ? "Изменить" : "Edit") + "</button></div>" +

@@ -604,6 +604,18 @@ object LanHubServer {
                                 GuardFlags.setArmed(ctx, armed)
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("armed", armed))
                             }
+                            "/remote/assign" -> {
+                                val req = JSONObject(body)
+                                val fenced = fencedResponse(ctx, req)
+                                if (fenced != null) {
+                                    respond(s.getOutputStream(), 409, fenced)
+                                    return@handle
+                                }
+                                val zone = req.optString("zone", "Основная")
+                                ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                                    .edit().putString("local_zone", zone).putString("local_role", "Camera").apply()
+                                respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("zone", zone))
+                            }
                             "/remote/become_hub" -> {
                                 val req = JSONObject(body)
                                 val sync = JSONObject(NativeBridge.getHubSyncJson())

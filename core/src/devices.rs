@@ -481,6 +481,17 @@ impl DeviceRegistry {
         self.devices.len() != before
     }
 
+    /// Принять ранее сопряжённое устройство из пула нераспределённых в активный реестр.
+    pub fn accept_paired_peer(&mut self, peer: PeerDevice) {
+        let is_console = peer.role == DeviceRole::Console;
+        let id = peer.id.clone();
+        self.devices.retain(|d| d.id != id);
+        self.devices.push(peer);
+        if !is_console && !self.successor_order.contains(&id) {
+            self.successor_order.push(id);
+        }
+    }
+
     /// Открыто ли окно сопряжения (одноразовый код ещё не использован и не истёк).
     pub fn pairing_active(&self, now_ms: i64) -> bool {
         self.pairing

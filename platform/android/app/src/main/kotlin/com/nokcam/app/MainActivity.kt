@@ -123,11 +123,15 @@ class MainActivity : FragmentActivity() {
         // Сопряжение выполняет сетевые запросы и пробитие P2P — только в фоновом потоке, иначе ANR.
         Thread {
             val res = try {
-                val json = org.json.JSONObject(contents)
-                val p2p = json.optString("p2p", "").takeIf { it.isNotBlank() }
-                LanCameraClient.pair(
-                    this, json.optString("ip"), json.optString("code"), DeviceCapabilities.friendlyModelName(), p2p,
-                )
+                if (contents.startsWith("NOKACC1.")) {
+                    GuardEngine.joinProfileToken(applicationContext, contents, "Console")
+                } else {
+                    val json = org.json.JSONObject(contents)
+                    val p2p = json.optString("p2p", "").takeIf { it.isNotBlank() }
+                    LanCameraClient.pair(
+                        this, json.optString("ip"), json.optString("code"), DeviceCapabilities.friendlyModelName(), p2p,
+                    )
+                }
             } catch (e: Exception) {
                 Log.e("nokcam", "Некорректный QR-код сопряжения", e)
                 org.json.JSONObject().put("ok", false).put("error", "Некорректный QR-код")
@@ -2168,6 +2172,75 @@ class MainActivity : FragmentActivity() {
 
         @JavascriptInterface
         fun restoreHubFromCode(rawCode: String): String = GuardEngine.restoreHubFromCode(applicationContext, rawCode).toString()
+
+        @JavascriptInterface
+        fun getProfileState(): String = try {
+            GuardEngine.syncOwnerProfile(applicationContext)
+            NativeBridge.profileStateJson()
+        } catch (e: Exception) {
+            "{\"initialized\":false}"
+        }
+
+        @JavascriptInterface
+        fun saveOwnerProfile(displayName: String, email: String): Boolean =
+            NativeBridge.saveOwnerProfile(displayName, email)
+
+        @JavascriptInterface
+        fun createSite(name: String): String = NativeBridge.createSite(name, "")
+
+        @JavascriptInterface
+        fun renameSite(siteId: String, name: String): Boolean = NativeBridge.renameSite(siteId, name)
+
+        @JavascriptInterface
+        fun deleteSite(siteId: String): Boolean = NativeBridge.deleteSite(siteId)
+
+        @JavascriptInterface
+        fun setActiveSite(siteId: String): Boolean = NativeBridge.setActiveSite(siteId)
+
+        @JavascriptInterface
+        fun assignUnassigned(deviceId: String, siteId: String, name: String, zone: String): String =
+            GuardEngine.assignUnassignedDevice(applicationContext, deviceId, siteId, name, zone).toString()
+
+        @JavascriptInterface
+        fun removeUnassigned(deviceId: String): Boolean = NativeBridge.removeUnassigned(deviceId)
+
+        @JavascriptInterface
+        fun createProfileQr(): String {
+            return try {
+                val p2p = P2pTransport.ensureHub(applicationContext)
+                if (p2p.optBoolean("ok") && !p2p.optString("addr").contains("\"Relay\"")) {
+                    val deadline = System.currentTimeMillis() + 2_000L
+                    while (System.currentTimeMillis() < deadline) {
+                        val fresh = P2pTransport.peerAddrJson() ?: break
+                        if (fresh.contains("\"Relay\"")) { p2p.put("addr", fresh); break }
+                        Thread.sleep(150)
+                    }
+                }
+                val ticket = org.json.JSONObject(NativeBridge.createProfileTicket(
+                    LanHubServer.localIp, p2p.optString("addr", "")
+                ))
+                if (!ticket.optBoolean("ok")) return ticket.toString()
+                val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
+                    ticket.optString("token"), com.google.zxing.BarcodeFormat.QR_CODE, 512, 512,
+                )
+                val bmp = android.graphics.Bitmap.createBitmap(512, 512, android.graphics.Bitmap.Config.ARGB_8888)
+                for (x in 0 until 512) for (y in 0 until 512) {
+                    bmp.setPixel(x, y, if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+                }
+                val out = java.io.ByteArrayOutputStream()
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                bmp.recycle()
+                ticket.put("png", "data:image/png;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP))
+                ticket.toString()
+            } catch (e: Exception) {
+                Log.e("nokcam", "Не удалось создать QR профиля", e)
+                "{\"ok\":false}"
+            }
+        }
+
+        @JavascriptInterface
+        fun joinProfileToken(token: String, pool: String = "unassigned"): String =
+            GuardEngine.joinProfileToken(applicationContext, token, pool).toString()
 
         @JavascriptInterface
         fun getPeerThumb(deviceId: String): String {
