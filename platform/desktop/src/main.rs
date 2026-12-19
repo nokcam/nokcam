@@ -706,7 +706,7 @@ async fn ingest_buffer_media(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("upload.bin")
         .to_string();
-    let dir = state.data_dir.join("media_buffer");
+    let root = state.data_dir.clone();
     let inbox = state.data_dir.join("media_inbox");
     if let Err(e) = std::fs::create_dir_all(&inbox) {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
@@ -727,7 +727,7 @@ async fn ingest_buffer_media(
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
     let res = tokio::task::spawn_blocking(move || {
-        let store = MediaBufferStore::new(&dir);
+        let store = MediaBufferStore::new(&root);
         let mut bstate = store.load();
         let r = store.ingest(&mut bstate, &tmp, kind, sha.as_deref(), now_ms());
         let _ = std::fs::remove_file(&tmp);
