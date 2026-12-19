@@ -3,6 +3,8 @@ services:
     build:
       context: ..
       dockerfile: platform/desktop/Dockerfile
+      args:
+        CARGO_BUILD_JOBS: ${CARGO_BUILD_JOBS:-4}
     image: ${NOKCAM_SERVER_IMAGE:-nokcam-server:0.1}
     container_name: nokcam-server
     restart: unless-stopped

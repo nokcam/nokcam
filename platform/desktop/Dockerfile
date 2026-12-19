@@ -4,8 +4,9 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY core ./core
 COPY platform/desktop ./platform/desktop
-# Lower memory footprint for source builds on 1 GB VPS hosts (Android keeps codegen-units=1).
-ENV CARGO_BUILD_JOBS=1 \
+# Lower memory footprint for source builds on small VPS hosts (CI overrides JOBS=4).
+ARG CARGO_BUILD_JOBS=4
+ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} \
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 \
     CARGO_PROFILE_RELEASE_LTO=false
 RUN cargo build --release -p nokcam-desktop
