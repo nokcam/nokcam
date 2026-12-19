@@ -283,4 +283,74 @@ object SshDeployer {
             session?.disconnect()
         }
     }
+
+    /** Server management from the app UI: status, restart, update, reboot or uninstall of nokcam only. */
+    fun manage(
+        host: String,
+        port: Int,
+        user: String,
+        privateKeyPem: String,
+        passphrase: String = "",
+        password: String = "",
+        pinnedHostKey: String? = null,
+        action: String,
+        hubSnapshotB64: String = "",
+        tgToken: String = "",
+        tgOwnerId: Long = 0L,
+        purge: Boolean = false,
+    ): String {
+        var session: Session? = null
+        return try {
+            session = openSession(host, port, user, privateKeyPem, passphrase, password, pinnedHostKey)
+            val docker = if (exec(session, "docker compose version").first == 0) "docker" else "sudo -n docker"
+            when (action) {
+                "status" -> {
+                    val (code, out) = exec(
+                        session,
+                        "uptime -p; $docker ps --filter name=nokcam --format '{{.Names}}: {{.Status}}'; " +
+                            "curl -fsS --max-time 5 http://127.0.0.1:8080/api/status || echo api_offline",
+                    )
+                    return JSONObject().put("ok", code == 0).put("output", out).toString()
+                }
+                "restart" -> {
+                    val (code, out) = exec(session, "cd ~/nokcam/deploy && $docker compose restart && sleep 3 && curl -fsS --max-time 8 http://127.0.0.1:8080/api/status", timeoutMs = 90_000)
+                    return JSONObject().put("ok", code == 0).put("output", out).put("error", if (code == 0) "" else out).toString()
+                }
+                "update" -> {
+                    if (hubSnapshotB64.isNotEmpty()) {
+                        val envContent = "NOKCAM_TURN_USER=nokcam\nNOKCAM_TURN_SECRET=$(grep NOKCAM_TURN_SECRET ~/nokcam/deploy/.env | cut -d= -f2)\n" +
+                            "NOKCAM_TURN_EXTERNAL_IP=$host\nNOKCAM_TG_TOKEN=$tgToken\nNOKCAM_TG_OWNER_ID=$tgOwnerId\nNOKCAM_HUB_IMPORT_B64=$hubSnapshotB64\n"
+                        val b64Env = android.util.Base64.encodeToString(envContent.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                        exec(session, "cd ~/nokcam/deploy && echo '$b64Env' | base64 -d > .env && chmod 600 .env", timeoutMs = 20_000)
+                    }
+                    val (code, out) = exec(
+                        session,
+                        "cd ~/nokcam && git pull --ff-only && cd deploy && " +
+                            "NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest $docker compose pull nokcam && " +
+                            "NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest $docker compose up -d && sleep 4 && curl -fsS http://127.0.0.1:8080/api/status",
+                        timeoutMs = 240_000,
+                    )
+                    return JSONObject().put("ok", code == 0).put("output", out).put("error", if (code == 0) "" else out.takeLast(400)).toString()
+                }
+                "uninstall" -> {
+                    // Stops and removes only nokcam containers/network; VPN and other services are untouched.
+                    val extra = if (purge) " && $docker volume rm deploy_nokcam-data >/dev/null 2>&1 || true" else ""
+                    val (code, out) = exec(session, "cd ~/nokcam/deploy && $docker compose down$extra", timeoutMs = 60_000)
+                    return JSONObject().put("ok", code == 0).put("output", out).put("error", if (code == 0) "" else out).toString()
+                }
+                "reboot" -> {
+                    val isRoot = exec(session, "id -u").second.trim() == "0"
+                    val sudo = if (isRoot) "" else if (password.isNotEmpty()) "echo '${password.replace("'", "'\\''")}' | sudo -S" else "sudo -n"
+                    exec(session, "(sleep 1 && $sudo reboot) >/dev/null 2>&1 &", timeoutMs = 5_000)
+                    return JSONObject().put("ok", true).put("output", "rebooting").toString()
+                }
+                else -> return JSONObject().put("ok", false).put("error", "Неизвестное действие").toString()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Ошибка управления VPS: ${e.javaClass.simpleName}: ${e.message}")
+            JSONObject().put("ok", false).put("error", e.message ?: "error").toString()
+        } finally {
+            session?.disconnect()
+        }
+    }
 }

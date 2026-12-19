@@ -628,6 +628,39 @@ class MainActivity : FragmentActivity() {
         fun isVpsHubActive(): Boolean = GuardEngine.isVpsHubActive(applicationContext)
 
         @JavascriptInterface
+        fun manageVps(action: String, purge: Boolean): String {
+            val host = secretStore.getSecret("vps_host").orEmpty()
+            val port = secretStore.getSecret("vps_port")?.toIntOrNull() ?: 22
+            val user = secretStore.getSecret("vps_user").orEmpty()
+            val key = secretStore.getSecret("vps_key").orEmpty()
+            val passphrase = secretStore.getSecret("vps_passphrase").orEmpty()
+            val password = secretStore.getSecret("vps_password").orEmpty()
+            if (host.isEmpty() || user.isEmpty()) {
+                return org.json.JSONObject().put("ok", false).put("error", "Сначала проверьте подключение к VPS").toString()
+            }
+            val snapshotB64 = if (action == "update") {
+                GuardEngine.buildHubSnapshot(applicationContext)?.let {
+                    android.util.Base64.encodeToString(it.toString().toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                } ?: ""
+            } else ""
+            val tgToken = if (action == "update") secretStore.getToken().orEmpty() else ""
+            val tgOwnerId = if (action == "update") getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L) else 0L
+            val result = SshDeployer.manage(
+                host, port, user, key, passphrase, password,
+                pinnedHostKey = secretStore.getSecret("vps_host_key"),
+                action = action,
+                hubSnapshotB64 = snapshotB64,
+                tgToken = tgToken,
+                tgOwnerId = tgOwnerId,
+                purge = purge,
+            )
+            if (action == "uninstall" && org.json.JSONObject(result).optBoolean("ok")) {
+                GuardEngine.setVpsHubActive(applicationContext, false, host)
+            }
+            return result
+        }
+
+        @JavascriptInterface
         fun setVpsHubActive(active: Boolean): String {
             val host = secretStore.getSecret("vps_host").orEmpty()
             GuardEngine.setVpsHubActive(applicationContext, active, host)

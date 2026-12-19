@@ -515,6 +515,16 @@
         '<h2>' + (ru ? "Головной узел на своём VPS" : "Hub on your own VPS") + '</h2>' +
         (vpsActive
           ? '<p class="ok-text">' + (ru ? "VPS активен: бот Telegram опрашивается только с VPS, статусы камер синхронизируются сюда каждые 15 с." : "VPS active: Telegram bot is polled on the VPS only; camera states sync every 15 s.") + '</p>' +
+            '<div class="chips">' +
+              '<button class="btn sm secondary" onclick="NokcamUI.vpsManage(\'status\')">' + (ru ? "Статус" : "Status") + '</button>' +
+              '<button class="btn sm secondary" onclick="NokcamUI.vpsManage(\'update\')">' + (ru ? "Обновить" : "Update") + '</button>' +
+              '<button class="btn sm secondary" onclick="NokcamUI.vpsManage(\'restart\')">' + (ru ? "Перезапустить" : "Restart") + '</button>' +
+            '</div>' +
+            '<div class="chips" style="margin-top:6px">' +
+              '<button class="btn sm ghost" onclick="NokcamUI.vpsConfirm(\'reboot\')">' + (ru ? "Перезагрузить VPS" : "Reboot VPS") + '</button>' +
+              '<button class="btn sm danger" onclick="NokcamUI.vpsConfirm(\'uninstall\')">' + (ru ? "Удалить nokcam с VPS" : "Uninstall nokcam") + '</button>' +
+            '</div>' +
+            '<div id="vpsManageMsg" class="muted" style="margin-top:8px;white-space:pre-wrap"></div>' +
             '<button class="btn ghost" onclick="NokcamUI.reclaimBot()">' + (ru ? "Вернуть опрос бота на этот телефон" : "Poll bot on this phone again") + '</button>'
           : '<p class="muted">' + (ru ? "Три шага: введите данные → проверим SSH и Docker → установим стек в ~/nokcam с автоматическим откатом при сбое. Данные хранятся в защищённом хранилище Android." : "Three steps: enter credentials → test SSH & Docker → deploy into ~/nokcam with automatic rollback. Credentials stay in Android Keystore.") + '</p>') +
         '<div id="vpsStep1">' +
@@ -620,6 +630,30 @@
       if (bridge && bridge.setVpsHubActive) bridge.setVpsHubActive(false);
       NK.toast(ru ? "Опрос бота возвращён на этот телефон" : "Bot polling returned to this phone");
       NokcamUI.closeSheet();
+    },
+    vpsConfirm: function (action) {
+      var ru = state.lang === "ru";
+      var label = action === "reboot"
+        ? (ru ? "Перезагрузить VPS? VPN и сервисы поднимутся автоматически через ~1 минуту." : "Reboot VPS? VPN and services will auto-start in ~1 minute.")
+        : (ru ? "Удалить контейнеры nokcam с VPS? VPN и другие сервисы не пострадают. Данные хранилища будут удалены." : "Remove nokcam containers from VPS? VPN and other services stay untouched. Stored data will be wiped.");
+      NK.openSheet(
+        '<h2>' + (ru ? "Подтверждение" : "Confirm") + '</h2><p>' + esc(label) + '</p>' +
+        '<button class="btn danger" onclick="NokcamUI.vpsManage(\'' + action + '\', true)">' + (ru ? "Подтвердить" : "Confirm") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.openVpsSheet()">' + t("cancel") + '</button>'
+      );
+    },
+    vpsManage: function (action, confirmed) {
+      var ru = state.lang === "ru";
+      if ((action === "reboot" || action === "uninstall") && !confirmed) { NokcamUI.vpsConfirm(action); return; }
+      NK.openSheet('<h2>' + (ru ? "Выполняется…" : "Working…") + '</h2><p class="muted">' + esc(action) + '</p>');
+      setTimeout(function () {
+        var res = JSON.parse(bridge.manageVps(action, action === "uninstall"));
+        NK.openSheet(
+          '<h2>' + (res.ok ? (ru ? "Готово" : "Done") : (ru ? "Ошибка" : "Error")) + '</h2>' +
+          '<p class="muted" style="white-space:pre-wrap">' + esc(res.ok ? (res.output || "OK") : (res.error || "Error")) + '</p>' +
+          '<button class="btn" onclick="NokcamUI.openVpsSheet()">' + (ru ? "Назад к VPS" : "Back to VPS") + '</button>'
+        );
+      }, 50);
     },
     toggleDeviceGuard: function (id, armed) {
       if (!bridge || !bridge.setDeviceGuard) return;
