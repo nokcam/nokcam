@@ -37,7 +37,8 @@ object SshDeployer {
         }
         // Доверие при первом подключении (TOFU): отпечаток ключа VPS сохраняется в Keystore и сверяется дальше.
         val repo = object : com.jcraft.jsch.HostKeyRepository {
-            override fun check(host: String, key: ByteArray): Int {
+            override fun check(host: String?, key: ByteArray?): Int {
+                if (host == null || key == null) return com.jcraft.jsch.HostKeyRepository.CHANGED
                 val fp = com.jcraft.jsch.HostKey(host, key).getFingerPrint(jsch)
                 return if (pinnedHostKey.isNullOrBlank()) {
                     onHostKey(fp)
@@ -49,10 +50,10 @@ object SshDeployer {
                 }
             }
             override fun getHostKey() = emptyArray<com.jcraft.jsch.HostKey>()
-            override fun getHostKey(host: String, type: String) = emptyArray<com.jcraft.jsch.HostKey>()
-            override fun add(hostkey: com.jcraft.jsch.HostKey, ui: com.jcraft.jsch.UserInfo) = Unit
-            override fun remove(host: String, type: String) = Unit
-            override fun remove(host: String, type: String, key: ByteArray) = Unit
+            override fun getHostKey(host: String?, type: String?) = emptyArray<com.jcraft.jsch.HostKey>()
+            override fun add(hostkey: com.jcraft.jsch.HostKey?, ui: com.jcraft.jsch.UserInfo?) = Unit
+            override fun remove(host: String?, type: String?) = Unit
+            override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
             override fun getKnownHostsRepositoryID() = "nokcam-tofu"
         }
         session.setHostKeyRepository(repo)
