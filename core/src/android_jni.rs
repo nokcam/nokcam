@@ -317,6 +317,53 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_configureP2pRelay(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_exportArchiveBatch(
+    env: JNIEnv,
+    _class: JClass,
+    limit: jint,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return to_jstring(env, "[]".into());
+    };
+    let Ok(rt) = cell.lock() else {
+        return to_jstring(env, "[]".into());
+    };
+    let entries = rt
+        .journal()
+        .recent(limit.clamp(1, 100) as usize)
+        .unwrap_or_default();
+    let batch: Vec<crate::archive::ArchiveEntry> = entries
+        .into_iter()
+        .map(|e| {
+            let mut thumb_b64 = String::new();
+            if let Some(path) = e.snapshot.as_deref().filter(|p| !p.is_empty()) {
+                if let Ok(meta) = std::fs::metadata(path)
+                    && meta.len() > 0
+                    && meta.len() <= 64 * 1024
+                    && let Ok(bytes) = std::fs::read(path)
+                {
+                    use base64::Engine;
+                    thumb_b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                }
+            }
+            crate::archive::ArchiveEntry {
+                event_id: e.event_id,
+                device_id: "local".into(),
+                ts_ms: e.timestamp_ms,
+                kind: e.kind,
+                place: e.place,
+                reason: e.reason,
+                thumb_b64,
+            }
+        })
+        .collect();
+    to_jstring(
+        env,
+        serde_json::to_string(&batch).unwrap_or_else(|_| "[]".into()),
+    )
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkUpdateJson(
     mut env: JNIEnv,
     _class: JClass,

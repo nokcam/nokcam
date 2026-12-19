@@ -134,6 +134,9 @@ object NativeBridge {
     external fun configureP2pRelay(relayUrl: String, relayToken: String): Int
 
     @JvmStatic
+    external fun exportArchiveBatch(limit: Int): String
+
+    @JvmStatic
     external fun importHubDevices(peersJson: String): Int
 
     @JvmStatic

@@ -3,6 +3,7 @@
 pub mod adaptive;
 #[cfg(target_os = "android")]
 mod android_jni;
+pub mod archive;
 pub mod backup;
 pub mod connectivity;
 pub mod devices;

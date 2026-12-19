@@ -756,6 +756,7 @@ object GuardEngine {
         val host = prefs.getString("host", "").orEmpty()
         val secret = SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
         if (host.isBlank() || secret.isBlank()) return
+        syncArchiveIfDue(ctx, host, secret, now)
         val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
         val snapshot = buildHubSnapshot(ctx) ?: return
         val body = org.json.JSONObject()
@@ -797,6 +798,33 @@ object GuardEngine {
         } catch (e: Exception) {
             Log.w("nokcam", "VPS hub sync failed: ${e.javaClass.simpleName}: ${e.message}")
             noteVpsFailure(ctx, now)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    @Volatile private var lastArchiveSyncAtMs = 0L
+
+    /** Дельта-синхронизация журнала событий на VPS раз в 5 минут (только новые event_id + миниатюры). */
+    private fun syncArchiveIfDue(ctx: Context, host: String, secret: String, now: Long) {
+        if (now - lastArchiveSyncAtMs < 5 * 60_000L) return
+        lastArchiveSyncAtMs = now
+        val batch = runCatching { org.json.JSONArray(NativeBridge.exportArchiveBatch(25)) }.getOrNull() ?: return
+        if (batch.length() == 0) return
+        var conn: java.net.HttpURLConnection? = null
+        try {
+            conn = java.net.URL("http://$host:8080/api/archive/sync").openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 3_000
+            conn.readTimeout = 8_000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("X-Nokcam-Token", secret)
+            val payload = org.json.JSONObject().put("entries", batch).toString()
+            conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(payload) }
+            if (conn.responseCode !in 200..299) Log.w("nokcam", "Archive sync returned HTTP ${conn.responseCode}")
+        } catch (e: Exception) {
+            Log.w("nokcam", "Archive sync failed: ${e.javaClass.simpleName}: ${e.message}")
         } finally {
             conn?.disconnect()
         }

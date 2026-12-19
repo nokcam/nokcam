@@ -17,6 +17,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use nokcam_core::archive::{ArchiveConfig, ArchiveEntry, ArchiveStore};
 use nokcam_core::devices::{DeviceRole, IceServerConfig, PairingRequest, PeerDevice};
 use nokcam_core::email::{
     DAILY_DIGEST_INTERVAL_MS, EmailConfig, EmailStore, due_digest, note_email_result, send_email,
@@ -708,6 +709,110 @@ async fn get_email_status(State(state): State<Arc<AppState>>, headers: HeaderMap
     Json(serde_json::json!({"ok": true, "email": store.public_status(&est)})).into_response()
 }
 
+#[derive(Deserialize)]
+struct ArchiveSyncRequest {
+    entries: Vec<ArchiveEntry>,
+}
+
+async fn get_archive_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    match ArchiveStore::open(&state.data_dir) {
+        Ok(store) => {
+            Json(serde_json::json!({"ok": true, "status": store.status()})).into_response()
+        }
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn set_archive_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(cfg): Json<ArchiveConfig>,
+) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if !(10..=10_240).contains(&cfg.max_bytes.div_ceil(1_048_576))
+        || !(1..=365).contains(&cfg.ttl_days)
+    {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "Квота архива 10..10240 МБ, TTL 1..365 дней",
+        );
+    }
+    let store = match ArchiveStore::open(&state.data_dir) {
+        Ok(s) => s,
+        Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    if let Err(e) = store.save_config(&cfg) {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+    Json(serde_json::json!({"ok": true, "status": store.status()})).into_response()
+}
+
+async fn sync_archive(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ArchiveSyncRequest>,
+) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if req.entries.len() > 100 {
+        return err_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Максимум 100 событий за синхронизацию",
+        );
+    }
+    let now = now_ms();
+    let data_dir = state.data_dir.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut store = ArchiveStore::open(&data_dir)?;
+        let cfg = store.load_config();
+        if !cfg.enabled {
+            return Ok::<_, std::io::Error>(serde_json::json!({"ok": true, "enabled": false, "added": 0}));
+        }
+        let added = store.append_batch(&req.entries, &cfg, now)?;
+        Ok(serde_json::json!({"ok": true, "enabled": true, "added": added, "used_bytes": store.used_bytes}))
+    })
+    .await;
+    match result {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn list_archive(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let limit = params
+        .get("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(50)
+        .min(200);
+    match ArchiveStore::open(&state.data_dir) {
+        Ok(store) => {
+            let items: Vec<_> = store.recent(limit).into_iter().map(|mut e| {
+                e.thumb_b64 = if e.thumb_b64.is_empty() { String::new() } else { "/api/archive/thumb/<id>".into() };
+                serde_json::json!({
+                    "event_id": e.event_id, "device_id": e.device_id, "ts_ms": e.ts_ms,
+                    "kind": e.kind, "place": e.place, "reason": e.reason, "has_thumb": !e.thumb_b64.is_empty(),
+                })
+            }).collect();
+            Json(serde_json::json!({"ok": true, "entries": items})).into_response()
+        }
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
 async fn set_email_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -728,6 +833,14 @@ async fn set_email_config(
     est.retry_after_ms = 0;
     if let Err(e) = store.save(&est) {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(
+            state.data_dir.join("email_state.json"),
+            std::fs::Permissions::from_mode(0o600),
+        );
     }
     Json(serde_json::json!({"ok": true, "email": store.public_status(&est)})).into_response()
 }
@@ -1838,6 +1951,10 @@ async fn main() {
         .route("/api/email/status", get(get_email_status))
         .route("/api/email/config", post(set_email_config))
         .route("/api/email/test", post(test_email))
+        .route("/api/archive/status", get(get_archive_status))
+        .route("/api/archive/config", post(set_archive_config))
+        .route("/api/archive/sync", post(sync_archive))
+        .route("/api/archive/list", get(list_archive))
         .route("/api/guest/live", post(create_guest_live))
         .route("/api/guest/revoke", post(revoke_guest_live))
         .route("/guest/{token}", get(guest_live_page))
