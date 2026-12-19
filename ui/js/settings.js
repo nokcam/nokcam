@@ -45,7 +45,7 @@
       var list = JSON.parse(bridge.getAiModelCatalog() || "[]");
       for (var i = 0; i < list.length; i++) if (list[i].selected) modelTitle = list[i].title;
     } catch (e) {}
-    return '<div class="card"><h2>' + (ru ? "Умный фильтр тревог (ИИ)" : "Smart alert filter (AI)") + '</h2>' +
+    return '<div class="card"><h2>' + (ru ? "Умный фильтр тревог (ИИ, экспериментально)" : "Smart alert filter (AI, experimental)") + '</h2>' +
       '<div class="row"><span class="label">' + (ru ? "Распознавать человека и питомцев" : "Recognize people and pets") + '<span class="sub">' + (ru ? "Локально, только по событию движения; при сомнении — обычная громкая тревога" : "On-device, only on motion events; falls back to a loud alert when unsure") + '</span></span>' +
       toggleHtml(enabled, "NokcamUI.toggleAiFilter()") + '</div>' +
       '<button class="btn secondary" onclick="NokcamUI.openAiModelSheet()">' + (ru ? "Модель: " : "Model: ") + esc(modelTitle || "EfficientDet-Lite0") + '</button></div>';
