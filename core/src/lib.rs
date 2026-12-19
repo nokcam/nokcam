@@ -9,6 +9,7 @@ pub mod devices;
 pub mod diagnostics;
 pub mod journal;
 pub mod live;
+pub mod mediabuffer;
 pub mod motion;
 pub mod night;
 pub mod oauth;

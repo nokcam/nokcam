@@ -18,6 +18,7 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use nokcam_core::devices::{DeviceRole, PairingRequest, PeerDevice};
+use nokcam_core::mediabuffer::{MediaBufferStore, MediaKind};
 use nokcam_core::p2p::P2pNode;
 use nokcam_core::runtime::{CoreRuntime, GuardMode};
 use nokcam_core::telegram::hub::{HostMetrics, HubBot, HubSnapshot, import_hub_snapshot};
@@ -618,6 +619,131 @@ async fn delete_webhook(
     Json(serde_json::json!({"ok": true})).into_response()
 }
 
+async fn get_buffer_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let store = MediaBufferStore::new(&state.data_dir);
+    let bstate = store.load();
+    let status = store.status(&bstate);
+    // Считаем фактический размер файлов на диске (включая недописанные .part).
+    let mut disk_bytes = 0u64;
+    if let Ok(rd) = std::fs::read_dir(store.files_dir()) {
+        for entry in rd.flatten() {
+            if let Ok(m) = entry.metadata() {
+                if m.is_file() {
+                    disk_bytes += m.len();
+                }
+            }
+        }
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "buffer": status,
+        "disk_bytes": disk_bytes,
+    }))
+    .into_response()
+}
+
+async fn get_buffer_config(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let bstate = MediaBufferStore::new(&state.data_dir).load();
+    Json(serde_json::json!({"ok": true, "config": bstate.config})).into_response()
+}
+
+async fn set_buffer_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(cfg): Json<nokcam_core::mediabuffer::MediaBufferConfig>,
+) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if !(50..=20_480).contains(&cfg.max_buffer_mb) || !(50..=95).contains(&cfg.max_disk_pct) {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "Buffer quota must be 50..20480 MB and disk limit 50..95%",
+        );
+    }
+    let store = MediaBufferStore::new(&state.data_dir);
+    let mut bstate = store.load();
+    bstate.config = cfg;
+    if let Err(e) = store.save(&bstate) {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    }
+    Json(serde_json::json!({"ok": true})).into_response()
+}
+
+async fn ingest_buffer_media(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if body.is_empty() || body.len() > 32 * 1024 * 1024 {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "Media payload must be 1 byte..32 MB",
+        );
+    }
+    let kind = match headers
+        .get("x-nokcam-media-kind")
+        .and_then(|v| v.to_str().ok())
+    {
+        Some("video") => MediaKind::Video,
+        _ => MediaKind::Snapshot,
+    };
+    let sha = headers
+        .get("x-nokcam-sha256")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let fname = headers
+        .get("x-nokcam-filename")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("upload.bin")
+        .to_string();
+    let dir = state.data_dir.join("media_buffer");
+    let inbox = state.data_dir.join("media_inbox");
+    if let Err(e) = std::fs::create_dir_all(&inbox) {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+    let safe_ext = Path::new(&fname)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| {
+            s.chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(8)
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "bin".to_string());
+    let tmp = inbox.join(format!("{}.{}", now_ms(), safe_ext));
+    if let Err(e) = std::fs::write(&tmp, &body) {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+    let res = tokio::task::spawn_blocking(move || {
+        let store = MediaBufferStore::new(&dir);
+        let mut bstate = store.load();
+        let r = store.ingest(&mut bstate, &tmp, kind, sha.as_deref(), now_ms());
+        let _ = std::fs::remove_file(&tmp);
+        r.inspect(|_| {
+            let _ = store.save(&bstate);
+        })
+    })
+    .await;
+    match res {
+        Ok(Ok(item)) => Json(serde_json::json!({"ok": true, "id": item.id, "sha256": item.sha256}))
+            .into_response(),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, &e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
 async fn hub_sync(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1027,6 +1153,24 @@ async fn main() {
             let wh_dir = watchdog_state.data_dir.clone();
             let text = notices.join("\n");
             let _ = tokio::task::spawn_blocking(move || {
+                // Store-and-forward буфер медиа: маршрутизация по пулам, догрузка и очистка после подтверждения.
+                let mstore = MediaBufferStore::new(&wh_dir);
+                let mut mstate = mstore.load();
+                if mstate.config.enabled {
+                    let bstore = nokcam_core::backup::BackupStore::new(&wh_dir);
+                    let mut bstate = bstore.load();
+                    let queued = mstore.route_to_cloud(&mut mstate, &mut bstate, now);
+                    if queued > 0 {
+                        println!("Буфер медиа: поставлено в облачную очередь {queued} файл(ов)");
+                    }
+                    if !bstate.queue.is_empty() {
+                        nokcam_core::backup::process_queue(&bstore, &mut bstate, true, 4, now);
+                    }
+                    let removed = mstore.cleanup(&mut mstate, &bstate, now);
+                    if removed > 0 {
+                        let _ = mstore.save(&mstate);
+                    }
+                }
                 let store = WebhookStore::new(wh_dir);
                 let mut wh = store.load();
                 if !text.is_empty() && !wh.targets.is_empty() {
@@ -1057,6 +1201,12 @@ async fn main() {
             "/api/webhooks",
             get(get_webhooks).post(add_webhook).delete(delete_webhook),
         )
+        .route("/api/buffer/status", get(get_buffer_status))
+        .route(
+            "/api/buffer/config",
+            get(get_buffer_config).post(set_buffer_config),
+        )
+        .route("/api/buffer/ingest", post(ingest_buffer_media))
         .route("/pair", post(pair))
         .route("/event", post(post_event))
         .route("/ping", get(ping).post(ping_post))
