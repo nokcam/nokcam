@@ -180,6 +180,18 @@
     } catch (e) { return ""; }
   }
 
+  function emailSectionHtml(lang) {
+    if (!bridge || !bridge.getEmailStatus) return "";
+    try {
+      var e = JSON.parse(bridge.getEmailStatus()).email || {};
+      var sub = e.enabled
+        ? (e.smtp_host + " → " + (e.to_addrs || []).join(", ") + (e.last_error ? " · ⚠️ " + e.last_error.slice(0, 60) : ""))
+        : (lang === "ru" ? "Тревоги и ежедневная сводка через VPS" : "Alerts and daily digest via VPS");
+      return '<div class="row"><span class="label">Email<span class="sub">' + esc(sub) + '</span></span>' +
+        '<button class="btn sm secondary" onclick="NokcamUI.openEmailSheet()">' + (lang === "ru" ? "Настроить" : "Configure") + '</button></div>';
+    } catch (e) { return ""; }
+  }
+
   NK.renderSettings = function (core) {
     var lang = state.lang;
     var st = core.settings || {};
@@ -243,6 +255,7 @@
         '<button class="btn sm secondary" onclick="NokcamUI.chooseExportFolder()">' + (lang === "ru" ? "Выбрать" : "Choose") + '</button></div>' +
       backupSectionHtml(lang) +
       webhookSectionHtml(lang) +
+      emailSectionHtml(lang) +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Обновления программы" : "App updates") + '</span><button class="btn sm secondary" onclick="NokcamUI.checkUpdates()">' + (lang === "ru" ? "Проверить" : "Check") + '</button></div>' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Экономить батарею без розетки" : "Save battery on battery power") + '</span>' + toggleHtml(st.power_saving !== false, "NokcamUI.toggleSetting(\'power_saving\')") + "</div>" +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Режим «Фотоловушка»" : "Camera trap mode") + '<span class="sub">' + (lang === "ru" ? "Глубокий сон между снимками раз в минуту. В Doze пробуждение может задержаться до 5–9 минут." : "Deep sleep between 1-min shots. In Doze, wake-up may be delayed 5–9 min.") + '</span></span>' + toggleHtml(!!state.cameraTrap, "NokcamUI.toggleCameraTrap()") + "</div></div>" +
@@ -1569,6 +1582,63 @@
       } else {
         document.getElementById("bufMsg").textContent = res.error || "Error";
       }
+    },
+    openEmailSheet: function () {
+      var ru = state.lang === "ru";
+      var e = JSON.parse(bridge.getEmailStatus()).email || {};
+      NK.openSheet(
+        '<h2>' + (ru ? "Email-уведомления с VPS" : "VPS email alerts") + '</h2>' +
+        '<div class="row"><span class="label">' + (ru ? "Включить отправку" : "Enable email") + '</span>' + toggleHtml(!!e.enabled, 'NokcamUI.toggleEmailEnabled()') + '</div>' +
+        '<label class="field-label">SMTP ' + (ru ? "сервер" : "host") + '</label><input type="text" id="emHost" value="' + esc(e.smtp_host || "smtp.gmail.com") + '">' +
+        '<label class="field-label">' + (ru ? "Порт (465 TLS / 587 STARTTLS)" : "Port (465 TLS / 587 STARTTLS)") + '</label><input type="number" id="emPort" value="' + (e.smtp_port || 465) + '">' +
+        '<label class="field-label">' + (ru ? "Логин" : "Login") + '</label><input type="text" id="emUser" value="' + esc(e.username || "") + '" autocomplete="off">' +
+        '<label class="field-label">' + (ru ? "Пароль приложения" : "App password") + (e.has_password ? " (" + (ru ? "сохранён" : "saved") + ")" : "") + '</label><input type="password" id="emPass" value="" autocomplete="new-password">' +
+        '<label class="field-label">' + (ru ? "Получатели (через запятую)" : "Recipients (comma-separated)") + '</label><input type="text" id="emTo" value="' + esc((e.to_addrs || []).join(", ")) + '">' +
+        '<label style="display:block;margin:10px 0"><input type="checkbox" id="emAlerts" ' + (e.alerts_enabled !== false ? "checked" : "") + '> ' + (ru ? "Критические тревоги" : "Critical alerts") + '</label>' +
+        '<label style="display:block;margin:10px 0"><input type="checkbox" id="emDaily" ' + (e.daily_digest_enabled !== false ? "checked" : "") + '> ' + (ru ? "Ежедневный дайджест" : "Daily digest") + '</label>' +
+        '<label style="display:block;margin:10px 0"><input type="checkbox" id="emWeekly" ' + (e.weekly_digest_enabled ? "checked" : "") + '> ' + (ru ? "Еженедельный дайджест" : "Weekly digest") + '</label>' +
+        (e.last_error ? '<p class="err-text" style="font-size:12px;word-break:break-word">' + esc(e.last_error) + '</p>' : "") +
+        '<button class="btn" onclick="NokcamUI.saveEmailSheet()">' + t("save") + '</button>' +
+        '<button class="btn secondary" onclick="NokcamUI.testEmailFromSheet()">' + (ru ? "Отправить тест" : "Send test") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>'
+      );
+    },
+    toggleEmailEnabled: function () {
+      var e = JSON.parse(bridge.getEmailStatus()).email || {};
+      var res = JSON.parse(bridge.saveEmailConfig(JSON.stringify({
+        enabled: !e.enabled, smtp_host: e.smtp_host || "smtp.gmail.com", smtp_port: e.smtp_port || 465,
+        username: e.username || "", password: "", from_addr: e.from_addr || "", to_addrs: e.to_addrs || [],
+        alerts_enabled: e.alerts_enabled !== false, daily_digest_enabled: e.daily_digest_enabled !== false,
+        weekly_digest_enabled: !!e.weekly_digest_enabled
+      })));
+      if (!res.ok && e.enabled === false && (!e.to_addrs || !e.to_addrs.length)) NK.toast(state.lang === "ru" ? "Сначала заполните получателя и сохраните" : "Fill recipient and save first");
+      NokcamUI.openEmailSheet();
+    },
+    saveEmailSheet: function () {
+      var to = document.getElementById("emTo").value.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+      var cfg = {
+        enabled: true,
+        smtp_host: document.getElementById("emHost").value.trim(),
+        smtp_port: parseInt(document.getElementById("emPort").value, 10) || 465,
+        username: document.getElementById("emUser").value.trim(),
+        password: document.getElementById("emPass").value,
+        from_addr: document.getElementById("emUser").value.trim(),
+        to_addrs: to,
+        alerts_enabled: document.getElementById("emAlerts").checked,
+        daily_digest_enabled: document.getElementById("emDaily").checked,
+        weekly_digest_enabled: document.getElementById("emWeekly").checked
+      };
+      var res = JSON.parse(bridge.saveEmailConfig(JSON.stringify(cfg)));
+      NK.toast(res.ok ? (state.lang === "ru" ? "Почта сохранена" : "Email saved") : (res.error || "Error"));
+      if (res.ok) NokcamUI.closeSheet();
+    },
+    testEmailFromSheet: function () {
+      NK.toast(state.lang === "ru" ? "Отправляю тестовое письмо…" : "Sending test email…");
+      setTimeout(function () {
+        var res = JSON.parse(bridge.testEmail());
+        NK.toast(res.ok ? (state.lang === "ru" ? "Тестовое письмо отправлено" : "Test email sent") : (res.error || "Error"));
+        if (!res.ok) NokcamUI.openEmailSheet();
+      }, 50);
     },
     openWebhookSheet: function () {
       var ru = state.lang === "ru";

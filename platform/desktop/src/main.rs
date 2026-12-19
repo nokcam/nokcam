@@ -18,6 +18,9 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use nokcam_core::devices::{DeviceRole, IceServerConfig, PairingRequest, PeerDevice};
+use nokcam_core::email::{
+    DAILY_DIGEST_INTERVAL_MS, EmailConfig, EmailStore, due_digest, note_email_result, send_email,
+};
 use nokcam_core::guest::{DEFAULT_GUEST_TTL_SECS, GuestLiveStore, GuestSession};
 use nokcam_core::mediabuffer::{MediaBufferStore, MediaKind};
 use nokcam_core::p2p::{P2pNode, P2pRelayOptions};
@@ -694,6 +697,132 @@ async fn get_buffer_config(State(state): State<Arc<AppState>>, headers: HeaderMa
     }
     let bstate = MediaBufferStore::new(&state.data_dir).load();
     Json(serde_json::json!({"ok": true, "config": bstate.config})).into_response()
+}
+
+async fn get_email_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let store = EmailStore::new(&state.data_dir);
+    let est = store.load();
+    Json(serde_json::json!({"ok": true, "email": store.public_status(&est)})).into_response()
+}
+
+async fn set_email_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(mut cfg): Json<EmailConfig>,
+) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let store = EmailStore::new(&state.data_dir);
+    let mut est = store.load();
+    if cfg.password.trim().is_empty() && !est.config.password.is_empty() {
+        cfg.password = est.config.password.clone();
+    }
+    if let Err(e) = cfg.validate() {
+        return err_json(StatusCode::BAD_REQUEST, &e);
+    }
+    est.config = cfg;
+    est.retry_after_ms = 0;
+    if let Err(e) = store.save(&est) {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    }
+    Json(serde_json::json!({"ok": true, "email": store.public_status(&est)})).into_response()
+}
+
+async fn test_email(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let store = EmailStore::new(&state.data_dir);
+    let est = store.load();
+    let place = state
+        .rt
+        .lock()
+        .map(|rt| rt.settings.place_name.clone())
+        .unwrap_or_else(|_| "Объект".into());
+    let result = tokio::task::spawn_blocking(move || {
+        send_email(
+            &est.config,
+            &format!("nokcam: тест почты ({place})"),
+            "Почтовые уведомления nokcam настроены и работают.",
+        )
+    })
+    .await;
+    let send_res = match result {
+        Ok(r) => r,
+        Err(e) => Err(format!("Задача SMTP прервана: {e}")),
+    };
+    let mut est = store.load();
+    note_email_result(&mut est, send_res.clone(), now_ms());
+    let _ = store.save(&est);
+    match send_res {
+        Ok(()) => Json(serde_json::json!({"ok": true, "email": store.public_status(&est)}))
+            .into_response(),
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, &e),
+    }
+}
+
+fn build_email_digest(state: &AppState, kind: &str, now: i64) -> (String, String) {
+    let (place, total, online, offline_names) = {
+        let rt = state.rt.lock().expect("ядро не отравлено");
+        let cams: Vec<_> = rt
+            .devices
+            .devices
+            .iter()
+            .filter(|d| d.role != DeviceRole::Console)
+            .collect();
+        let online = cams.iter().filter(|d| d.online).count();
+        let offline: Vec<String> = cams
+            .iter()
+            .filter(|d| !d.online)
+            .map(|d| d.name.clone())
+            .collect();
+        (rt.settings.place_name.clone(), cams.len(), online, offline)
+    };
+    let since = now - DAILY_DIGEST_INTERVAL_MS;
+    let events_24h = std::fs::read_to_string(state.data_dir.join("events.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v.get("ts").and_then(|t| t.as_i64()).unwrap_or(0) >= since)
+        .count();
+    let bstate = nokcam_core::backup::BackupStore::new(&state.data_dir).load();
+    let cloud_issues: Vec<String> = bstate
+        .targets
+        .iter()
+        .filter_map(|t| {
+            let h = bstate.health.get(&t.id)?;
+            if matches!(
+                h.status,
+                nokcam_core::backup::HealthStatus::Full
+                    | nokcam_core::backup::HealthStatus::AuthError
+            ) {
+                Some(format!("{}: {}", t.name, h.status.label()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let period = if kind == "weekly" {
+        "неделю"
+    } else {
+        "сутки"
+    };
+    let subject = format!("nokcam: дайджест за {period} — {place}");
+    let mut body = format!(
+        "Объект: {place}\nПериод: {period}\nКамер на связи: {online} из {total}\nСобытий за сутки: {events_24h}\n"
+    );
+    if !offline_names.is_empty() {
+        body.push_str(&format!("Нет связи: {}\n", offline_names.join(", ")));
+    }
+    if !cloud_issues.is_empty() {
+        body.push_str(&format!("Проблемы облаков: {}\n", cloud_issues.join(", ")));
+    }
+    body.push_str(&format!("Время формирования: {} мс", now));
+    (subject, body)
 }
 
 async fn set_buffer_config(
@@ -1625,6 +1754,7 @@ async fn main() {
             // Deliver pending webhook notifications without blocking the async executor.
             let wh_dir = watchdog_state.data_dir.clone();
             let text = notices.join("\n");
+            let digest_state = Arc::clone(&watchdog_state);
             let _ = tokio::task::spawn_blocking(move || {
                 // Store-and-forward буфер медиа: маршрутизация по пулам, догрузка и очистка после подтверждения.
                 let mstore = MediaBufferStore::new(&wh_dir);
@@ -1644,7 +1774,7 @@ async fn main() {
                         let _ = mstore.save(&mstate);
                     }
                 }
-                let store = WebhookStore::new(wh_dir);
+                let store = WebhookStore::new(&wh_dir);
                 let mut wh = store.load();
                 if !text.is_empty() && !wh.targets.is_empty() {
                     enqueue_alert(&mut wh, "nokcam: событие объекта", &text, "urgent", now);
@@ -1656,6 +1786,31 @@ async fn main() {
                     } else if rep.sent > 0 {
                         println!("Вебхуки: отправлено {}", rep.sent);
                     }
+                }
+
+                // Email-уведомления и периодические дайджесты через SMTP.
+                let estore = EmailStore::new(&wh_dir);
+                let mut est = estore.load();
+                if est.config.enabled {
+                    if !text.is_empty() && est.config.alerts_enabled && now >= est.retry_after_ms {
+                        let res = send_email(&est.config, "nokcam: событие охраны", &text);
+                        note_email_result(&mut est, res, now);
+                    }
+                    if let Some(kind) = due_digest(&est, now) {
+                        let (subject, body) = build_email_digest(&digest_state, kind, now);
+                        let res = send_email(&est.config, &subject, &body);
+                        let ok = res.is_ok();
+                        note_email_result(&mut est, res, now);
+                        if ok {
+                            if kind == "weekly" {
+                                est.last_weekly_digest_ms = now;
+                            } else {
+                                est.last_daily_digest_ms = now;
+                            }
+                            println!("Email-дайджест ({kind}) отправлен");
+                        }
+                    }
+                    let _ = estore.save(&est);
                 }
             })
             .await;
@@ -1680,6 +1835,9 @@ async fn main() {
             get(get_buffer_config).post(set_buffer_config),
         )
         .route("/api/buffer/ingest", post(ingest_buffer_media))
+        .route("/api/email/status", get(get_email_status))
+        .route("/api/email/config", post(set_email_config))
+        .route("/api/email/test", post(test_email))
         .route("/api/guest/live", post(create_guest_live))
         .route("/api/guest/revoke", post(revoke_guest_live))
         .route("/guest/{token}", get(guest_live_page))

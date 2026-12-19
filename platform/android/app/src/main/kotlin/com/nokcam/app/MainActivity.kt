@@ -727,6 +727,18 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun getEmailStatus(): String = vpsApi("GET", "/api/email/status", null)
+
+        @JavascriptInterface
+        fun saveEmailConfig(configJson: String): String {
+            val body = try { org.json.JSONObject(configJson) } catch (e: Exception) { return "{\"ok\":false,\"error\":\"bad json\"}" }
+            return vpsApi("POST", "/api/email/config", body)
+        }
+
+        @JavascriptInterface
+        fun testEmail(): String = vpsApi("POST", "/api/email/test", org.json.JSONObject())
+
+        @JavascriptInterface
         fun shareRemoteCamViaVps(deviceId: String, ttlSecs: Int): String {
             val body = org.json.JSONObject()
                 .put("device_id", deviceId)
