@@ -243,7 +243,17 @@ object SshDeployer {
             }
 
             composeStarted = true
-            val (upCode, upOut) = exec(session, "cd ~/nokcam/deploy && $docker compose up -d --build", timeoutMs = 600_000)
+            // Prefer the prebuilt CI image (seconds instead of a 20-minute Rust compile on a small VPS).
+            val prebuilt = "cd ~/nokcam/deploy && NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest " +
+                "$docker compose pull nokcam && NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest $docker compose up -d"
+            val pulled = exec(session, prebuilt, timeoutMs = 180_000)
+            val (upCode, upOut) = if (pulled.first == 0) {
+                Log.i(TAG, "Использован готовый образ nokcam-server из GHCR")
+                pulled
+            } else {
+                Log.w(TAG, "Готовый образ недоступен — собираем на VPS: ${pulled.second.takeLast(200)}")
+                exec(session, "cd ~/nokcam/deploy && $docker compose up -d --build", timeoutMs = 1_800_000)
+            }
             if (upCode != 0) {
                 exec(session, "cd ~/nokcam/deploy && $docker compose down", timeoutMs = 60_000)
                 composeStarted = false
