@@ -286,6 +286,21 @@ object NativeBridge {
     external fun checkBackupHealth(): String
 
     @JvmStatic
+    external fun listWebhooks(): String
+
+    @JvmStatic
+    external fun addWebhook(name: String, url: String, kind: String, secret: String): String
+
+    @JvmStatic
+    external fun removeWebhook(id: String): Boolean
+
+    @JvmStatic
+    external fun enqueueWebhooks(title: String, body: String, priority: String): Int
+
+    @JvmStatic
+    external fun processWebhooks(maxTasks: Int): String
+
+    @JvmStatic
     external fun processBackupQueue(onWifi: Boolean, maxTasks: Int): String
 
     @JvmStatic

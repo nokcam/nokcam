@@ -4289,6 +4289,146 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkBackupHealth(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_listWebhooks(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return to_jstring(env, r#"{"webhooks":[]}"#.to_string());
+    };
+    let store = crate::webhook::WebhookStore::new(&root);
+    let state = store.load();
+    to_jstring(
+        env,
+        serde_json::json!({"webhooks": store.status(&state, None)}).to_string(),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_addWebhook(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+    url: JString,
+    kind: JString,
+    secret: JString,
+) -> jstring {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return to_jstring(env, r#"{"ok":false,"error":"no root"}"#.to_string());
+    };
+    let (Ok(n), Ok(u), Ok(k), Ok(s)) = (
+        env.get_string(&name).map(String::from),
+        env.get_string(&url).map(String::from),
+        env.get_string(&kind).map(String::from),
+        env.get_string(&secret).map(String::from),
+    ) else {
+        return to_jstring(env, r#"{"ok":false,"error":"bad args"}"#.to_string());
+    };
+    let kind = match k.as_str() {
+        "discord" => crate::webhook::WebhookKind::Discord,
+        "slack" => crate::webhook::WebhookKind::Slack,
+        "mattermost" => crate::webhook::WebhookKind::Mattermost,
+        "ntfy" => crate::webhook::WebhookKind::Ntfy,
+        "apprise" => crate::webhook::WebhookKind::Apprise,
+        _ => crate::webhook::WebhookKind::GenericJson,
+    };
+    let target = crate::webhook::WebhookTarget {
+        id: format!("wh-{}", now_ms()),
+        name: n.trim().to_string(),
+        url: u.trim().to_string(),
+        kind,
+        signing_secret: if s.trim().is_empty() {
+            None
+        } else {
+            Some(s.trim().to_string())
+        },
+        enabled: true,
+    };
+    if let Err(e) = crate::webhook::test_webhook(&target) {
+        return to_jstring(
+            env,
+            serde_json::json!({"ok": false, "error": e}).to_string(),
+        );
+    }
+    let store = crate::webhook::WebhookStore::new(&root);
+    let mut state = store.load();
+    state.targets.retain(|t| t.url != target.url);
+    state.targets.push(target);
+    let ok = store.save(&state).is_ok();
+    to_jstring(env, serde_json::json!({"ok": ok}).to_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_removeWebhook(
+    mut env: JNIEnv,
+    _class: JClass,
+    id: JString,
+) -> jboolean {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return 0;
+    };
+    let Ok(wid) = env.get_string(&id).map(String::from) else {
+        return 0;
+    };
+    let store = crate::webhook::WebhookStore::new(&root);
+    let mut state = store.load();
+    state.targets.retain(|t| t.id != wid);
+    state.queue.retain(|q| q.target_id != wid);
+    if store.save(&state).is_ok() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_enqueueWebhooks(
+    mut env: JNIEnv,
+    _class: JClass,
+    title: JString,
+    body: JString,
+    priority: JString,
+) -> jint {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return 0;
+    };
+    let (Ok(t), Ok(b), Ok(p)) = (
+        env.get_string(&title).map(String::from),
+        env.get_string(&body).map(String::from),
+        env.get_string(&priority).map(String::from),
+    ) else {
+        return 0;
+    };
+    let store = crate::webhook::WebhookStore::new(&root);
+    let mut state = store.load();
+    if state.targets.is_empty() {
+        return 0;
+    }
+    let added = crate::webhook::enqueue_alert(&mut state, &t, &b, &p, now_ms());
+    let _ = store.save(&state);
+    added as jint
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_processWebhooks(
+    env: JNIEnv,
+    _class: JClass,
+    max_tasks: jint,
+) -> jstring {
+    let Some(root) = core_root().read().ok().and_then(|g| g.clone()) else {
+        return to_jstring(env, r#"{"sent":0}"#.to_string());
+    };
+    let store = crate::webhook::WebhookStore::new(&root);
+    let mut state = store.load();
+    let (rep, err) = crate::webhook::process_webhooks(
+        &store,
+        &mut state,
+        max_tasks.clamp(1, 10) as usize,
+        now_ms(),
+    );
+    to_jstring(
+        env,
+        serde_json::json!({"sent": rep.sent, "failed": rep.failed, "remaining": rep.remaining, "error": err}).to_string(),
+    )
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_processBackupQueue(
     env: JNIEnv,
     _class: JClass,

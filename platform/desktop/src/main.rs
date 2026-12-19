@@ -22,6 +22,9 @@ use nokcam_core::p2p::P2pNode;
 use nokcam_core::runtime::{CoreRuntime, GuardMode};
 use nokcam_core::telegram::hub::{HostMetrics, HubBot, HubSnapshot, import_hub_snapshot};
 use nokcam_core::telegram::{HttpTransport, Transport as _};
+use nokcam_core::webhook::{
+    WebhookKind, WebhookStore, WebhookTarget, enqueue_alert, process_webhooks, test_webhook,
+};
 use serde::{Deserialize, Serialize};
 use tower_http::services::ServeDir;
 
@@ -520,6 +523,101 @@ struct HubSyncRequest {
     snapshot: Option<HubSnapshot>,
 }
 
+fn check_token(state: &AppState, headers: &HeaderMap) -> bool {
+    let token = headers
+        .get("x-nokcam-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    state
+        .rt
+        .lock()
+        .map(|rt| !rt.devices.shared_secret.is_empty() && token == rt.devices.shared_secret)
+        .unwrap_or(false)
+}
+
+async fn get_webhooks(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let store = WebhookStore::new(&state.data_dir);
+    let wh = store.load();
+    let statuses = store.status(&wh, None);
+    Json(serde_json::json!({"ok": true, "webhooks": statuses})).into_response()
+}
+
+#[derive(Deserialize)]
+struct WebhookUpsert {
+    name: String,
+    url: String,
+    kind: WebhookKind,
+    #[serde(default)]
+    signing_secret: Option<String>,
+}
+
+async fn add_webhook(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<WebhookUpsert>,
+) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if !(req.url.starts_with("https://")
+        || req.url.starts_with("http://127.0.0.1")
+        || req.url.starts_with("http://192.168.")
+        || req.url.starts_with("http://10."))
+    {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "Webhook URL must be HTTPS or a private LAN address",
+        );
+    }
+    let target = WebhookTarget {
+        id: format!("wh-{}", now_ms()),
+        name: if req.name.trim().is_empty() {
+            req.kind.label().to_string()
+        } else {
+            req.name.trim().to_string()
+        },
+        url: req.url.trim().to_string(),
+        kind: req.kind,
+        signing_secret: req.signing_secret.filter(|s| !s.trim().is_empty()),
+        enabled: true,
+    };
+    if let Err(e) = test_webhook(&target) {
+        return err_json(StatusCode::BAD_GATEWAY, &e);
+    }
+    let store = WebhookStore::new(&state.data_dir);
+    let mut wh = store.load();
+    wh.targets.retain(|t| t.url != target.url);
+    wh.targets.push(target);
+    if let Err(e) = store.save(&wh) {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    }
+    Json(serde_json::json!({"ok": true})).into_response()
+}
+
+#[derive(Deserialize)]
+struct WebhookDelete {
+    id: String,
+}
+
+async fn delete_webhook(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<WebhookDelete>,
+) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let store = WebhookStore::new(&state.data_dir);
+    let mut wh = store.load();
+    wh.targets.retain(|t| t.id != req.id);
+    wh.queue.retain(|q| q.target_id != req.id);
+    let _ = store.save(&wh);
+    Json(serde_json::json!({"ok": true})).into_response()
+}
+
 async fn hub_sync(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -815,6 +913,7 @@ async fn main() {
     let watchdog_state = Arc::clone(&state);
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(10));
+        let mut last_cloud_check_ms = 0i64;
         loop {
             ticker.tick().await;
             let now = now_ms();
@@ -912,9 +1011,37 @@ async fn main() {
                     }
                 }
             }
+            // Check cloud storage pool health every 15 minutes on the VPS.
+            if now - last_cloud_check_ms >= 15 * 60_000 {
+                last_cloud_check_ms = now;
+                let bstore = nokcam_core::backup::BackupStore::new(&watchdog_state.data_dir);
+                let mut bstate = bstore.load();
+                for alert in nokcam_core::backup::check_pool_health(&mut bstate, now, 15 * 60_000) {
+                    notices.push(format!("☁️ {}", alert.message));
+                }
+            }
             if !notices.is_empty() {
                 send_owner_telegram(&watchdog_state, &notices.join("\n"));
             }
+            // Deliver pending webhook notifications without blocking the async executor.
+            let wh_dir = watchdog_state.data_dir.clone();
+            let text = notices.join("\n");
+            let _ = tokio::task::spawn_blocking(move || {
+                let store = WebhookStore::new(wh_dir);
+                let mut wh = store.load();
+                if !text.is_empty() && !wh.targets.is_empty() {
+                    enqueue_alert(&mut wh, "nokcam: событие объекта", &text, "urgent", now);
+                }
+                if !wh.queue.is_empty() {
+                    let (rep, err) = process_webhooks(&store, &mut wh, 4, now);
+                    if let Some(e) = err {
+                        eprintln!("Вебхук не доставлен: {e}");
+                    } else if rep.sent > 0 {
+                        println!("Вебхуки: отправлено {}", rep.sent);
+                    }
+                }
+            })
+            .await;
         }
     });
 
@@ -926,6 +1053,10 @@ async fn main() {
         .route("/api/hub/sync", post(hub_sync))
         .route("/api/hub/delegate", post(hub_delegate))
         .route("/api/events", get(recent_events))
+        .route(
+            "/api/webhooks",
+            get(get_webhooks).post(add_webhook).delete(delete_webhook),
+        )
         .route("/pair", post(pair))
         .route("/event", post(post_event))
         .route("/ping", get(ping).post(ping_post))

@@ -2250,6 +2250,23 @@ class MainActivity : FragmentActivity() {
         fun checkBackupHealth(): String = NativeBridge.checkBackupHealth()
 
         @JavascriptInterface
+        fun listWebhooks(): String = NativeBridge.listWebhooks()
+
+        @JavascriptInterface
+        fun addWebhook(name: String, url: String, kind: String, secret: String): String =
+            NativeBridge.addWebhook(name, url, kind, secret)
+
+        @JavascriptInterface
+        fun removeWebhook(id: String): Boolean = NativeBridge.removeWebhook(id)
+
+        @JavascriptInterface
+        fun enqueueWebhooks(title: String, body: String, priority: String): Int =
+            NativeBridge.enqueueWebhooks(title, body, priority)
+
+        @JavascriptInterface
+        fun processWebhooks(maxTasks: Int): String = NativeBridge.processWebhooks(maxTasks)
+
+        @JavascriptInterface
         fun getPeerThumb(deviceId: String): String {
             return try {
                 val file = java.io.File(cacheDir, "peer_${deviceId.hashCode()}.jpg")

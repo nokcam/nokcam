@@ -1213,10 +1213,13 @@ object GuardEngine {
     private var lightSensorListener: android.hardware.SensorEventListener? = null
     @Volatile private var blackSinceMs = 0L
     @Volatile private var lastLensWarnMs = 0L
+    @Volatile private var lastWebhookFlushMs = 0L
+    @Volatile private var lastCloudHealthMs = 0L
 
     /** Отправка сообщения в Telegram: технические уведомления можно сделать тихими (без звука). */
     private fun sendTg(ctx: Context, token: String, chatId: Long, text: String, tech: Boolean = false): Boolean {
         val silent = tech && ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getBoolean("tech_silent", true)
+        try { NativeBridge.enqueueWebhooks("nokcam", text, if (tech) "normal" else "urgent") } catch (_: Exception) {}
         return NativeBridge.sendTelegramMessage(token, chatId, text, silent)
     }
 
@@ -1555,6 +1558,29 @@ object GuardEngine {
             tgExecutor.execute { syncVpsHub(ctx) }
         }
         syncOwnerProfile(ctx)
+        // Очередь вебхуков и проверка здоровья облачного пула (раз в 15 минут).
+        if (System.currentTimeMillis() - lastWebhookFlushMs > 15_000L) {
+            lastWebhookFlushMs = System.currentTimeMillis()
+            ioExecutor.execute {
+                try {
+                    NativeBridge.processWebhooks(4)
+                    if (System.currentTimeMillis() - lastCloudHealthMs > 15 * 60_000L) {
+                        lastCloudHealthMs = System.currentTimeMillis()
+                        val alerts = org.json.JSONObject(NativeBridge.checkBackupHealth()).optJSONArray("alerts")
+                        val tk = SecretStore(ctx).getToken()
+                        val owner = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+                        if (alerts != null && alerts.length() > 0 && tk != null && owner != 0L) {
+                            for (i in 0 until alerts.length()) {
+                                val msg = alerts.optJSONObject(i)?.optString("message") ?: continue
+                                sendTg(ctx, tk, owner, "☁️ $msg", tech = true)
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("nokcam", "Ошибка фоновой обработки вебхуков/облаков: ${e.message}")
+                }
+            }
+        }
 
         val token = SecretStore(ctx).getToken()
         val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)

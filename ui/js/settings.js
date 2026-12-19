@@ -167,6 +167,19 @@
     } catch (e) { return ""; }
   }
 
+  function webhookSectionHtml(lang) {
+    if (!bridge || !bridge.listWebhooks) return "";
+    try {
+      var list = JSON.parse(bridge.listWebhooks()).webhooks || [];
+      var rows = list.map(function (w) {
+        return '<div class="row"><span class="label">' + esc(w.name) + '<span class="sub">' + esc(w.kind) + (w.queue_count ? ' · ' + (lang === "ru" ? "в очереди: " : "queued: ") + w.queue_count : "") + '</span></span>' +
+          '<button class="btn sm ghost" onclick="NokcamUI.removeWebhook(\'' + esc(w.id) + '\')">' + (lang === "ru" ? "Убрать" : "Remove") + '</button></div>';
+      }).join("");
+      return rows + '<div class="row"><span class="label">' + (lang === "ru" ? "Вебхуки (HA, Discord, ntfy)" : "Webhooks (HA, Discord, ntfy)") + '<span class="sub">' + (lang === "ru" ? "Тревоги и сервисные сообщения на ваши эндпоинты" : "Alerts and service notices to your endpoints") + '</span></span>' +
+        '<button class="btn sm secondary" onclick="NokcamUI.openWebhookSheet()">' + (lang === "ru" ? "Настроить" : "Configure") + '</button></div>';
+    } catch (e) { return ""; }
+  }
+
   NK.renderSettings = function (core) {
     var lang = state.lang;
     var st = core.settings || {};
@@ -229,6 +242,7 @@
       '<div class="row"><span class="label">' + (lang === "ru" ? "Копия записей в папку" : "Copy recordings to folder") + '<span class="sub">' + esc((bridge && bridge.getExportFolderName && bridge.getExportFolderName()) || (lang === "ru" ? "По умолчанию — только в приложении" : "Default — inside the app")) + '</span></span>' +
         '<button class="btn sm secondary" onclick="NokcamUI.chooseExportFolder()">' + (lang === "ru" ? "Выбрать" : "Choose") + '</button></div>' +
       backupSectionHtml(lang) +
+      webhookSectionHtml(lang) +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Обновления программы" : "App updates") + '</span><button class="btn sm secondary" onclick="NokcamUI.checkUpdates()">' + (lang === "ru" ? "Проверить" : "Check") + '</button></div>' +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Экономить батарею без розетки" : "Save battery on battery power") + '</span>' + toggleHtml(st.power_saving !== false, "NokcamUI.toggleSetting(\'power_saving\')") + "</div>" +
       '<div class="row"><span class="label">' + (lang === "ru" ? "Режим «Фотоловушка»" : "Camera trap mode") + '<span class="sub">' + (lang === "ru" ? "Глубокий сон между снимками раз в минуту. В Doze пробуждение может задержаться до 5–9 минут." : "Deep sleep between 1-min shots. In Doze, wake-up may be delayed 5–9 min.") + '</span></span>' + toggleHtml(!!state.cameraTrap, "NokcamUI.toggleCameraTrap()") + "</div></div>" +
@@ -1470,6 +1484,41 @@
           NK.render();
         }
       });
+    },
+    openWebhookSheet: function () {
+      var ru = state.lang === "ru";
+      NK.openSheet(
+        '<h2>' + (ru ? "Вебхук для уведомлений" : "Notification webhook") + '</h2>' +
+        '<label class="field-label">' + (ru ? "Название" : "Name") + '</label><input type="text" id="whName" maxlength="40" placeholder="' + (ru ? "Дом / Discord" : "Home / Discord") + '">' +
+        '<label class="field-label">URL</label><input type="url" id="whUrl" placeholder="https://discord.com/api/webhooks/...">' +
+        '<label class="field-label">' + (ru ? "Тип" : "Type") + '</label><select id="whKind" style="width:100%;padding:10px;border-radius:8px;background:var(--surface-container);color:var(--on-surface)">' +
+          '<option value="generic_json">HTTP JSON (Home Assistant)</option><option value="discord">Discord</option><option value="slack">Slack</option>' +
+          '<option value="mattermost">Mattermost</option><option value="ntfy">ntfy</option><option value="apprise">Apprise</option></select>' +
+        '<label class="field-label">HMAC Secret (' + (ru ? "необязательно" : "optional") + ')</label><input type="password" id="whSecret" autocomplete="off">' +
+        '<p class="muted" style="font-size:12px">' + (ru ? "Перед сохранением отправим тестовое уведомление." : "A test notification is sent before saving.") + '</p>' +
+        '<p id="whMsg" class="danger-text" style="font-size:12.5px"></p>' +
+        '<button class="btn" onclick="NokcamUI.saveWebhook()">' + (ru ? "Проверить и подключить" : "Test & connect") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>'
+      );
+    },
+    saveWebhook: function () {
+      var ru = state.lang === "ru";
+      var res = JSON.parse(bridge.addWebhook(
+        document.getElementById("whName").value,
+        document.getElementById("whUrl").value,
+        document.getElementById("whKind").value,
+        document.getElementById("whSecret").value
+      ));
+      if (res.ok) {
+        NK.closeSheet();
+        NK.toast(ru ? "Вебхук подключён: тест доставлен" : "Webhook connected: test delivered");
+        NK.render();
+      } else {
+        document.getElementById("whMsg").textContent = res.error || "Error";
+      }
+    },
+    removeWebhook: function (id) {
+      if (bridge.removeWebhook(id)) NK.render();
     },
     checkUpdates: function () {
       var res = bridge && bridge.checkUpdatesNow ? JSON.parse(bridge.checkUpdatesNow()) : { available: false };
