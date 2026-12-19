@@ -132,6 +132,9 @@
         '<div class="chips">' + presets.map(function (p) { return '<button class="chip" onclick="NokcamUI.pickPlace(\'' + p + '\')">' + p + "</button>"; }).join("") + "</div>" +
         '<label class="field-label">' + (lang === "ru" ? "Название места" : "Place name") + '</label>' +
         '<input type="text" id="placeName" value="' + esc(state.place) + '" maxlength="40">' +
+        '<p class="muted" style="font-size:12.5px;margin-top:8px">' + (lang === "ru"
+          ? "Если камер будет несколько в разных сетях, они соединятся напрямую P2P без сервера: у мобильных операторов с CGNAT возможны паузы при переподключении. Для критичного периметра предусмотрен свой VPS."
+          : "Multiple cameras across different networks connect directly via serverless P2P: mobile CGNAT may cause brief reconnection delays. For critical perimeters you can deploy your own VPS.") + '</p>' +
         '<button class="btn" onclick="NokcamUI.savePlace()">' + t("place_done") + "</button></div>";
     } else if (state.step === "test") {
       h = '<div class="card"><h1>' + t("test_title") + "</h1>" + NK.gridHtml(true) +
