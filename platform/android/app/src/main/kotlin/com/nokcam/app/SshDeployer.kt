@@ -104,15 +104,75 @@ object SshDeployer {
             if (osCode != 0) return JSONObject().put("ok", false).put("step", "ssh").put("error", osOut).toString()
             val (dockerCode, dockerOut) = exec(session, "docker --version && docker compose version")
             if (dockerCode != 0) {
+                // Check whether we can install Docker automatically via the official get.docker.com script.
+                val (privCode, privOut) = exec(session, "id -u; command -v sudo || true; . /etc/os-release 2>/dev/null && echo \"\$ID\" || uname -s")
+                val lines = privOut.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                val isRoot = lines.firstOrNull() == "0"
+                val hasSudo = lines.getOrNull(1).orEmpty().endsWith("sudo")
+                val canInstall = osOut.startsWith("Linux") && (isRoot || hasSudo)
                 return JSONObject().put("ok", false).put("step", "docker")
-                    .put("error", "На VPS не найден Docker с плагином Compose. Установите Docker Engine и повторите проверку.")
-                    .put("os", osOut).toString()
+                    .put("canInstall", canInstall)
+                    .put("os", osOut)
+                    .put("error", if (canInstall) {
+                        "На VPS не найден Docker с плагином Compose — можно установить автоматически одной кнопкой."
+                    } else {
+                        "На VPS не найден Docker и нет root/sudo для автоматической установки. Установите Docker Engine вручную."
+                    }).toString()
             }
             JSONObject().put("ok", true).put("os", osOut).put("docker", dockerOut).toString()
         } catch (e: Exception) {
             Log.w(TAG, "Ошибка проверки SSH: ${e.javaClass.simpleName}: ${e.message}")
             JSONObject().put("ok", false).put("step", "ssh")
                 .put("error", "Не удалось подключиться по SSH: ${e.message}").toString()
+        } finally {
+            session?.disconnect()
+        }
+    }
+
+    /** Installs Docker Engine + Compose via the official get.docker.com script when missing (Amnezia-style). */
+    fun installDocker(
+        host: String,
+        port: Int,
+        user: String,
+        privateKeyPem: String,
+        passphrase: String = "",
+        password: String = "",
+        pinnedHostKey: String? = null,
+    ): String {
+        var session: Session? = null
+        return try {
+            session = openSession(host, port, user, privateKeyPem, passphrase, password, pinnedHostKey)
+            val (existingCode, existingOut) = exec(session, "docker --version && docker compose version")
+            if (existingCode == 0) {
+                return JSONObject().put("ok", true).put("alreadyInstalled", true).put("docker", existingOut).toString()
+            }
+            val isRoot = exec(session, "id -u").second.trim() == "0"
+            val sudo = if (isRoot) "" else if (password.isNotEmpty()) "echo '${password.replace("'", "'\\''")}' | sudo -S" else "sudo -n"
+            if (!isRoot && exec(session, "command -v sudo").first != 0) {
+                return JSONObject().put("ok", false).put("error", "Для установки Docker нужен root или пользователь с sudo").toString()
+            }
+            val script = "curl -fsSL https://get.docker.com -o /tmp/get-docker.sh || wget -qO /tmp/get-docker.sh https://get.docker.com"
+            val (dlCode, dlOut) = exec(session, script, timeoutMs = 60_000)
+            if (dlCode != 0) return JSONObject().put("ok", false).put("error", "Не удалось скачать get.docker.com: $dlOut").toString()
+            val (installCode, installOut) = exec(
+                session,
+                "$sudo sh /tmp/get-docker.sh && rm -f /tmp/get-docker.sh && $sudo systemctl enable --now docker",
+                timeoutMs = 420_000,
+            )
+            if (installCode != 0) {
+                return JSONObject().put("ok", false).put("error", "Ошибка установки Docker: ${installOut.takeLast(600)}").toString()
+            }
+            if (!isRoot) exec(session, "$sudo usermod -aG docker ${session.userName}", timeoutMs = 15_000)
+            val dockerCmd = if (isRoot) "docker" else "sudo -n docker"
+            val (verifyCode, verifyOut) = exec(session, "$dockerCmd --version && $dockerCmd compose version")
+            if (verifyCode != 0) {
+                return JSONObject().put("ok", false).put("error", "Docker установлен, но проверка версии не прошла: $verifyOut").toString()
+            }
+            Log.i(TAG, "Docker успешно установлен на VPS")
+            JSONObject().put("ok", true).put("docker", verifyOut).toString()
+        } catch (e: Exception) {
+            Log.w(TAG, "Ошибка установки Docker: ${e.javaClass.simpleName}: ${e.message}")
+            JSONObject().put("ok", false).put("error", "Сбой установки Docker: ${e.message}").toString()
         } finally {
             session?.disconnect()
         }
@@ -133,11 +193,14 @@ object SshDeployer {
     ): String {
         var session: Session? = null
         var composeStarted = false
+        var docker = "docker"
         return try {
             session = openSession(host, port, user, privateKeyPem, passphrase, password, pinnedHostKey)
             val turnSecret = ByteArray(24).also { SecureRandom().nextBytes(it) }
                 .joinToString("") { "%02x".format(it) }
             val externalIp = host.trim()
+            // A freshly added non-root user may not have the docker group in this SSH session yet.
+            docker = if (exec(session, "docker compose version").first == 0) "docker" else "sudo -n docker"
 
             val (cloneCode, cloneOut) = exec(
                 session,
@@ -154,7 +217,7 @@ object SshDeployer {
             val b64Env = android.util.Base64.encodeToString(envContent.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
             val (envCode, envOut) = exec(
                 session,
-                "cd ~/nokcam/deploy && echo '$b64Env' | base64 -d > .env && chmod 600 .env && docker compose down",
+                "cd ~/nokcam/deploy && echo '$b64Env' | base64 -d > .env && chmod 600 .env && $docker compose down",
                 timeoutMs = 60_000,
             )
             if (envCode != 0) {
@@ -162,9 +225,9 @@ object SshDeployer {
             }
 
             composeStarted = true
-            val (upCode, upOut) = exec(session, "cd ~/nokcam/deploy && docker compose up -d --build", timeoutMs = 600_000)
+            val (upCode, upOut) = exec(session, "cd ~/nokcam/deploy && $docker compose up -d --build", timeoutMs = 600_000)
             if (upCode != 0) {
-                exec(session, "cd ~/nokcam/deploy && docker compose down", timeoutMs = 60_000)
+                exec(session, "cd ~/nokcam/deploy && $docker compose down", timeoutMs = 60_000)
                 composeStarted = false
                 return JSONObject().put("ok", false).put("step", "up")
                     .put("error", "Развёртывание не удалось, выполнен откат: $upOut").toString()
@@ -173,7 +236,7 @@ object SshDeployer {
             Thread.sleep(3_000)
             val (healthCode, healthOut) = exec(session, "curl -fsS --max-time 8 http://127.0.0.1:8080/api/status || wget -qO- http://127.0.0.1:8080/api/status")
             if (healthCode != 0 || !healthOut.contains("\"ok\":true")) {
-                exec(session, "cd ~/nokcam/deploy && docker compose down", timeoutMs = 60_000)
+                exec(session, "cd ~/nokcam/deploy && $docker compose down", timeoutMs = 60_000)
                 composeStarted = false
                 return JSONObject().put("ok", false).put("step", "health")
                     .put("error", "Сервер не ответил на /api/status, выполнен откат: $healthOut").toString()
@@ -184,7 +247,7 @@ object SshDeployer {
         } catch (e: Exception) {
             Log.w(TAG, "Ошибка SSH-развёртывания: ${e.javaClass.simpleName}: ${e.message}")
             if (composeStarted && session?.isConnected == true) {
-                runCatching { exec(session, "cd ~/nokcam/deploy && docker compose down", timeoutMs = 30_000) }
+                runCatching { exec(session, "cd ~/nokcam/deploy && $docker compose down", timeoutMs = 30_000) }
             }
             JSONObject().put("ok", false).put("step", "ssh")
                 .put("error", "Сбой установки: ${e.message}").toString()

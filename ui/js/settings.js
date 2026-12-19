@@ -581,8 +581,25 @@
           document.getElementById("vpsStep2").style.display = "block";
           document.getElementById("vpsDockerInfo").textContent = "✓ " + (res.docker || "Docker OK");
         } else if (msg) {
-          msg.textContent = res.error || "Error";
+          msg.innerHTML = esc(res.error || "Error") +
+            (res.step === "docker" && res.canInstall
+              ? '<br><button class="btn sm secondary" style="margin-top:8px" onclick="NokcamUI.installVpsDocker()">' + (ru ? "Установить Docker автоматически" : "Install Docker automatically") + '</button>'
+              : "");
         }
+      }, 50);
+    },
+    installVpsDocker: function () {
+      var ru = state.lang === "ru";
+      NK.openSheet('<h2>' + (ru ? "Установка Docker…" : "Installing Docker…") + '</h2><p class="muted">' + (ru ? "Скачиваем и запускаем официальный установщик get.docker.com. Это займёт 1–3 минуты." : "Downloading and running the official get.docker.com installer. This takes 1–3 minutes.") + '</p>');
+      setTimeout(function () {
+        var res = JSON.parse(bridge.installVpsDocker());
+        NK.openSheet(
+          '<h2>' + (res.ok ? (ru ? "Docker готов" : "Docker ready") : (ru ? "Ошибка установки Docker" : "Docker install failed")) + '</h2>' +
+          '<p class="' + (res.ok ? "ok-text" : "warn-text") + '">' + esc(res.ok ? (res.docker || "Docker OK") : (res.error || "Error")) + '</p>' +
+          (res.ok
+            ? '<button class="btn" onclick="NokcamUI.openVpsSheet()">' + (ru ? "Перейти к установке nokcam" : "Continue to nokcam deploy") + '</button>'
+            : '<button class="btn ghost" onclick="NokcamUI.openVpsSheet()">' + t("back") + '</button>')
+        );
       }, 50);
     },
     deployVps: function () {

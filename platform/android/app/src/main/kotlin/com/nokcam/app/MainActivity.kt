@@ -579,6 +579,23 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun installVpsDocker(): String {
+            val host = secretStore.getSecret("vps_host").orEmpty()
+            val port = secretStore.getSecret("vps_port")?.toIntOrNull() ?: 22
+            val user = secretStore.getSecret("vps_user").orEmpty()
+            val key = secretStore.getSecret("vps_key").orEmpty()
+            val passphrase = secretStore.getSecret("vps_passphrase").orEmpty()
+            val password = secretStore.getSecret("vps_password").orEmpty()
+            if (host.isEmpty() || user.isEmpty()) {
+                return org.json.JSONObject().put("ok", false).put("error", "Сначала укажите адрес и пользователя VPS").toString()
+            }
+            return SshDeployer.installDocker(
+                host, port, user, key, passphrase, password,
+                pinnedHostKey = secretStore.getSecret("vps_host_key"),
+            )
+        }
+
+        @JavascriptInterface
         fun deployVps(): String {
             val host = secretStore.getSecret("vps_host").orEmpty()
             val port = secretStore.getSecret("vps_port")?.toIntOrNull() ?: 22
