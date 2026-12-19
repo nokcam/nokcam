@@ -20,8 +20,8 @@ use base64::engine::general_purpose::STANDARD as B64;
 use nokcam_core::devices::{DeviceRole, PairingRequest, PeerDevice};
 use nokcam_core::p2p::P2pNode;
 use nokcam_core::runtime::{CoreRuntime, GuardMode};
-use nokcam_core::telegram::HttpTransport;
 use nokcam_core::telegram::hub::{HostMetrics, HubBot, HubSnapshot, import_hub_snapshot};
+use nokcam_core::telegram::{HttpTransport, Transport as _};
 use serde::{Deserialize, Serialize};
 use tower_http::services::ServeDir;
 
@@ -38,6 +38,9 @@ struct AppState {
     seen_events: Mutex<HashSet<String>>,
     pair_failures: Mutex<HashMap<String, (u32, i64)>>,
     p2p: Mutex<Option<Arc<P2pNode>>>,
+    bot_credentials: Mutex<Option<(String, i64)>>,
+    site_offline: Mutex<bool>,
+    health_alerted: Mutex<HashSet<String>>,
 }
 
 #[derive(Serialize)]
@@ -170,9 +173,26 @@ fn err_json(code: StatusCode, msg: &str) -> Response {
     (code, Json(serde_json::json!({"ok": false, "error": msg}))).into_response()
 }
 
+/// Sends a service alert to the owner from the server watchdog (no-op if no bot is configured).
+fn send_owner_telegram(state: &AppState, text: &str) {
+    let creds = state.bot_credentials.lock().ok().and_then(|c| c.clone());
+    if let Some((token, chat_id)) = creds {
+        let transport = HttpTransport::new(token);
+        if let Err(e) = transport.call(
+            "sendMessage",
+            &serde_json::json!({"chat_id": chat_id, "text": text}),
+        ) {
+            eprintln!("Не удалось отправить сервисное уведомление в Telegram: {e}");
+        }
+    }
+}
+
 fn spawn_bot(state: &Arc<AppState>, token: String, owner_chat_id: i64, place: String) -> bool {
     if BOT_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return true;
+    }
+    if let Ok(mut creds) = state.bot_credentials.lock() {
+        *creds = Some((token.clone(), owner_chat_id));
     }
     let rt = Arc::clone(&state.rt);
     let bot_state = Arc::clone(state);
@@ -711,6 +731,9 @@ async fn main() {
         seen_events: Mutex::new(HashSet::new()),
         pair_failures: Mutex::new(HashMap::new()),
         p2p: Mutex::new(None),
+        bot_credentials: Mutex::new(None),
+        site_offline: Mutex::new(false),
+        health_alerted: Mutex::new(HashSet::new()),
     });
 
     // Import the Android head-node snapshot written by SshDeployer into .env over SSH (B7).
@@ -774,35 +797,92 @@ async fn main() {
         }
     });
 
-    // Mark cameras offline when their periodic sync stops for more than 45 s.
+    // Mark cameras offline when their periodic sync stops for more than 45 s,
+    // and watch for site-wide outages (dead man's switch) and camera health.
     let watchdog_state = Arc::clone(&state);
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(10));
         loop {
             ticker.tick().await;
             let now = now_ms();
-            let mut rt = watchdog_state.rt.lock().expect("ядро не отравлено");
-            let stale: Vec<String> = rt
-                .devices
-                .devices
-                .iter()
-                .filter(|d| {
-                    d.online
-                        && d.role != DeviceRole::Console
-                        && d.last_seen_ms > 0
-                        && now - d.last_seen_ms > 45_000
-                })
-                .map(|d| d.id.clone())
-                .collect();
-            if !stale.is_empty() {
-                for id in &stale {
-                    rt.devices.mark_offline(id);
+            let mut notices: Vec<String> = Vec::new();
+            {
+                let mut rt = watchdog_state.rt.lock().expect("ядро не отравлено");
+                let stale: Vec<String> = rt
+                    .devices
+                    .devices
+                    .iter()
+                    .filter(|d| {
+                        d.online
+                            && d.role != DeviceRole::Console
+                            && d.last_seen_ms > 0
+                            && now - d.last_seen_ms > 45_000
+                    })
+                    .map(|d| d.id.clone())
+                    .collect();
+                if !stale.is_empty() {
+                    for id in &stale {
+                        rt.devices.mark_offline(id);
+                    }
+                    let _ = rt.persist();
+                    println!(
+                        "Узлы без связи >45 с переведены в офлайн: {}",
+                        stale.join(", ")
+                    );
                 }
-                let _ = rt.persist();
-                println!(
-                    "Узлы без связи >45 с переведены в офлайн: {}",
-                    stale.join(", ")
-                );
+
+                let peers: Vec<&nokcam_core::devices::PeerDevice> = rt
+                    .devices
+                    .devices
+                    .iter()
+                    .filter(|d| d.role != DeviceRole::Console)
+                    .collect();
+                let all_offline = !peers.is_empty() && peers.iter().all(|d| !d.online);
+                let last_seen = peers.iter().map(|d| d.last_seen_ms).max().unwrap_or(0);
+                if let Ok(mut offline) = watchdog_state.site_offline.lock() {
+                    if all_offline && last_seen > 0 && now - last_seen > 60_000 && !*offline {
+                        *offline = true;
+                        notices.push(
+                            "⚠️ Объект полностью потерял связь с VPS — возможен обрыв питания или интернета у провайдера.".to_string(),
+                        );
+                    } else if !all_offline && *offline {
+                        *offline = false;
+                        notices.push("✅ Связь с объектом восстановлена.".to_string());
+                    }
+                }
+
+                if let Ok(mut alerted) = watchdog_state.health_alerted.lock() {
+                    for d in &peers {
+                        let Some(t) = &d.telemetry else { continue };
+                        let disk_key = format!("disk:{}", d.id);
+                        if d.online && t.free_storage_mb.is_some_and(|mb| mb < 500) {
+                            if alerted.insert(disk_key) {
+                                notices.push(format!(
+                                    "💾 У камеры «{}» заканчивается место: {} МБ",
+                                    d.name,
+                                    t.free_storage_mb.unwrap_or(0)
+                                ));
+                            }
+                        } else {
+                            alerted.remove(&disk_key);
+                        }
+                        let temp_key = format!("temp:{}", d.id);
+                        if d.online && t.temp_c.is_some_and(|c| c >= 45.0) {
+                            if alerted.insert(temp_key) {
+                                notices.push(format!(
+                                    "🌡 Камера «{}» перегревается: {:.1} °C",
+                                    d.name,
+                                    t.temp_c.unwrap_or(0.0)
+                                ));
+                            }
+                        } else if t.temp_c.is_none_or(|c| c < 42.0) {
+                            alerted.remove(&temp_key);
+                        }
+                    }
+                }
+            }
+            if !notices.is_empty() {
+                send_owner_telegram(&watchdog_state, &notices.join("\n"));
             }
         }
     });
