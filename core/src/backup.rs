@@ -24,6 +24,21 @@ pub enum BackupKind {
     S3,
     OAuth2,
     TelegramChannel,
+    VpsBuffer,
+}
+
+/// Пересылка медиа на настраиваемый буфер собственного VPS (`/api/buffer/ingest`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VpsBufferConfig {
+    pub host: String,
+    #[serde(default = "default_vps_port")]
+    pub port: u16,
+    /// Секрет системы (`shared_secret`), передаётся в заголовке `X-Nokcam-Token`.
+    pub token: String,
+}
+
+fn default_vps_port() -> u16 {
+    8080
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +98,7 @@ pub enum BackupTargetConfig {
     S3(S3Config),
     OAuth2(crate::oauth::OAuth2Config),
     TelegramChannel(TelegramChannelConfig),
+    VpsBuffer(VpsBufferConfig),
 }
 
 impl BackupTargetConfig {
@@ -93,6 +109,7 @@ impl BackupTargetConfig {
             Self::S3(_) => BackupKind::S3,
             Self::OAuth2(_) => BackupKind::OAuth2,
             Self::TelegramChannel(_) => BackupKind::TelegramChannel,
+            Self::VpsBuffer(_) => BackupKind::VpsBuffer,
         }
     }
 }
@@ -560,6 +577,15 @@ fn execute_remote(
     now_ms: i64,
 ) -> Result<Vec<u8>, BackupError> {
     match cfg {
+        BackupTargetConfig::VpsBuffer(v) => match op {
+            RemoteOp::Upload { rel, data } => upload_to_vps_buffer(v, rel, data),
+            RemoteOp::UploadFile { rel, path } => {
+                let data = fs::read(path).map_err(|e| BackupError::config(e.to_string()))?;
+                upload_to_vps_buffer(v, rel, &data)
+            }
+            // Очистку и хранение буфера на VPS выполняет сам сервер (режим TransitOnly / квоты).
+            RemoteOp::Read { .. } | RemoteOp::Delete { .. } => Ok(Vec::new()),
+        },
         BackupTargetConfig::WebDav(w) => {
             let base = w.url.trim_end_matches('/');
             let rel = clean_rel_path(&[w.root_path.as_str(), op.rel_name()]);
@@ -820,6 +846,44 @@ fn execute_remote(
     }
 }
 
+fn upload_to_vps_buffer(
+    v: &VpsBufferConfig,
+    rel: &str,
+    data: &[u8],
+) -> Result<Vec<u8>, BackupError> {
+    let filename = rel.rsplit('/').next().unwrap_or("media.bin");
+    let kind = if filename.ends_with(".mp4") || filename.ends_with(".mkv") {
+        "video"
+    } else {
+        "snapshot"
+    };
+    let sha = hex_lower(&Sha256::digest(data));
+    let url = format!("http://{}:{}/api/buffer/ingest", v.host.trim(), v.port);
+    let resp = http_agent()
+        .post(&url)
+        .header("X-Nokcam-Token", &v.token)
+        .header("X-Nokcam-Media-Kind", kind)
+        .header("X-Nokcam-Filename", filename)
+        .header("X-Nokcam-Sha256", &sha)
+        .header("Content-Type", "application/octet-stream")
+        .send(data)
+        .map_err(map_http_err)?;
+    let mut body = resp.into_body();
+    let text = body
+        .read_to_string()
+        .map_err(|e| BackupError::network(e.to_string()))?;
+    let ok = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|val| val.get("ok").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false);
+    if !ok {
+        return Err(BackupError::config(format!(
+            "VPS отклонил приём буфера: {text}"
+        )));
+    }
+    Ok(Vec::new())
+}
+
 enum RemoteOp<'a> {
     Upload { rel: &'a str, data: &'a [u8] },
     UploadFile { rel: &'a str, path: &'a Path },
@@ -879,7 +943,10 @@ pub fn test_target(target: &BackupTarget, now_ms: i64) -> Result<String, BackupE
         return Ok("Зашифровано, записано и прочитано".to_string());
     }
 
-    if matches!(target.config, BackupTargetConfig::TelegramChannel(_)) {
+    if matches!(
+        target.config,
+        BackupTargetConfig::TelegramChannel(_) | BackupTargetConfig::VpsBuffer(_)
+    ) {
         execute_remote(
             &target.config,
             RemoteOp::Upload {
@@ -888,7 +955,7 @@ pub fn test_target(target: &BackupTarget, now_ms: i64) -> Result<String, BackupE
             },
             now_ms,
         )?;
-        return Ok("Записано в Telegram-канал и проверено".to_string());
+        return Ok("Записано и проверено".to_string());
     }
 
     execute_remote(

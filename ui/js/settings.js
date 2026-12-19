@@ -1508,11 +1508,22 @@
         '<label class="field-label">' + (ru ? "Пул для видео (необязательно)" : "Video pool (optional)") + '</label><input type="text" id="bufVidPool" maxlength="40">' +
         '<p id="bufMsg" class="danger-text" style="font-size:12.5px"></p>' +
         '<button class="btn" onclick="NokcamUI.saveVpsBuffer()">' + t("save") + '</button>' +
+        '<button class="btn secondary" onclick="NokcamUI.enableVpsBufferTarget()">' + (ru ? "Добавить VPS-буфер в цели копий" : "Add VPS buffer to copy targets") + '</button>' +
         '<button class="btn ghost" onclick="NokcamUI.openVpsSheet()">' + (ru ? "Назад" : "Back") + '</button>'
       );
       state.vpsBufferEnabled = b.enabled !== false;
     },
     toggleVpsBuffer: function () { state.vpsBufferEnabled = !state.vpsBufferEnabled; },
+    enableVpsBufferTarget: function () {
+      var res = JSON.parse(bridge.enableVpsBufferTarget());
+      if (res.ok) {
+        NK.closeSheet();
+        NK.toast(state.lang === "ru" ? "VPS-буфер добавлен в копии записей" : "VPS buffer added to recording copies");
+        NK.render();
+      } else {
+        document.getElementById("bufMsg").textContent = res.error || "Error";
+      }
+    },
     saveVpsBuffer: function () {
       var res = JSON.parse(bridge.saveVpsBuffer(
         !!state.vpsBufferEnabled,

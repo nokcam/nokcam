@@ -706,6 +706,26 @@ class MainActivity : FragmentActivity() {
             return vpsApi("POST", "/api/buffer/config", body)
         }
 
+        @JavascriptInterface
+        fun enableVpsBufferTarget(): String {
+            val host = secretStore.getSecret("vps_host").orEmpty()
+            val token = secretStore.getSecret("hub_shared_secret").orEmpty()
+            if (host.isBlank() || token.isBlank()) return "{\"ok\":false,\"error\":\"VPS не настроен\"}"
+            val target = org.json.JSONObject()
+                .put("id", "vps-buffer")
+                .put("name", "VPS-буфер")
+                .put("config", org.json.JSONObject()
+                    .put("type", "vps_buffer")
+                    .put("config", org.json.JSONObject().put("host", host).put("port", 8080).put("token", token)))
+                .put("retention_days", 0)
+                .put("copy_videos", true)
+                .put("copy_snapshots", true)
+                .put("wifi_only", false)
+                .put("enabled", true)
+                .put("encrypt", false)
+            return NativeBridge.addBackupTarget(target.toString(), false)
+        }
+
         private fun vpsApi(method: String, path: String, body: org.json.JSONObject?): String {
             val host = secretStore.getSecret("vps_host").orEmpty()
             val token = secretStore.getSecret("hub_shared_secret").orEmpty()
