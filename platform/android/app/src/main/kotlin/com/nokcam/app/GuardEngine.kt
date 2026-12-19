@@ -595,8 +595,12 @@ object GuardEngine {
             val systemId = sync.optString("system_id", "")
             val secret = SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
             if (systemId.isBlank() || secret.isBlank()) return null
-            val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
-            val placeName = org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name", "")
+            val remoteHub = if (ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("local_role", "Hub") != "Hub") {
+                LanCameraClient.fetchHubState(ctx).takeIf { it.optBoolean("ok") }
+            } else null
+            val homeState = remoteHub ?: org.json.JSONObject(NativeBridge.homeStateJson())
+            val devices = homeState.optJSONArray("devices")
+            val placeName = homeState.optString("place_name", "")
             val peers = org.json.JSONArray()
             if (devices != null) {
                 for (i in 0 until devices.length()) {

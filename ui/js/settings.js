@@ -537,7 +537,7 @@
         '</div>' +
         '<div id="vpsStep2" style="display:none">' +
           '<p class="ok-text" id="vpsDockerInfo"></p>' +
-          '<p class="muted">' + (ru ? "Сборка образа на VPS занимает 3–8 минут. Не закрывайте приложение." : "Building the image on the VPS takes 3–8 minutes. Keep the app open.") + '</p>' +
+          '<p class="muted">' + (ru ? "Скачаем готовый образ nokcam-server, перенесём камеры и запустим бота. Обычно занимает 1–3 минуты." : "Pulls the prebuilt nokcam-server image, imports cameras and starts the bot. Usually takes 1–3 minutes.") + '</p>' +
           '<button class="btn" onclick="NokcamUI.deployVps()">' + (ru ? "2. Установить головной узел" : "2. Deploy hub") + '</button>' +
           '<button class="btn ghost" onclick="NokcamUI.openVpsSheet()">' + t("back") + '</button>' +
         '</div>'
