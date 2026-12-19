@@ -32,6 +32,7 @@ static BOT_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 struct AppState {
     rt: Arc<Mutex<CoreRuntime>>,
     data_dir: PathBuf,
+    http_port: u16,
     started_at: Instant,
     seen_events: Mutex<HashSet<String>>,
     pair_failures: Mutex<HashMap<String, (u32, i64)>>,
@@ -253,14 +254,24 @@ async fn create_offer(State(state): State<Arc<AppState>>) -> Response {
         (rt.devices.system_id.clone(), offer)
     };
     persist_rt(&state);
+    let p2p_addr = state
+        .p2p
+        .lock()
+        .ok()
+        .and_then(|slot| {
+            slot.as_ref()
+                .and_then(|node| node.endpoint_addr_json().ok())
+        })
+        .or_else(|| P2P_ADDR_JSON.get().cloned())
+        .unwrap_or_default();
     Json(serde_json::json!({
         "ok": true,
         "v": 1,
         "sys": system_id,
-        "port": 47833,
+        "port": state.http_port,
         "code": offer.code,
         "expires_at_ms": offer.expires_at_ms,
-        "p2p": P2P_ADDR_JSON.get().cloned().unwrap_or_default(),
+        "p2p": p2p_addr,
     }))
     .into_response()
 }
@@ -634,6 +645,7 @@ async fn main() {
     let state = Arc::new(AppState {
         rt: Arc::new(Mutex::new(load_runtime(&data_dir))),
         data_dir: data_dir.clone(),
+        http_port: port,
         started_at: Instant::now(),
         seen_events: Mutex::new(HashSet::new()),
         pair_failures: Mutex::new(HashMap::new()),
