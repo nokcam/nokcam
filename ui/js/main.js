@@ -195,6 +195,9 @@
             : "") +
           '<button class="btn ghost" style="min-height:30px;font-size:12px;margin-top:4px" onclick="NokcamUI.closeSheet();NokcamUI.openHubRestoreSheet()">' + (lang === "ru" ? "Головное устройство заменено?" : "Main device replaced?") + '</button>'
         : qrBlock) +
+      '<p class="muted" style="font-size:12px;margin-top:10px">' + (lang === "ru"
+        ? "Честно о P2P: при 2+ устройствах в разных сетях возможны паузы переподключения у мобильных операторов (CGNAT). Записи не теряются, а для максимальной стабильности можно поднять головной узел на своём VPS."
+        : "About P2P: with 2+ devices on different networks, mobile CGNAT may cause brief reconnection pauses. Recordings stay safe; for maximum stability you can host the hub on your own VPS.") + '</p>' +
       '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (lang === "ru" ? "Закрыть" : "Close") + "</button>");
   }
   NK.openPairSheet = openPairSheet;
