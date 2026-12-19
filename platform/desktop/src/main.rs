@@ -28,6 +28,7 @@ use tower_http::services::ServeDir;
 static P2P_ADDR_JSON: OnceLock<String> = OnceLock::new();
 static TURN_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static BOT_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BOT_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 struct AppState {
     rt: Arc<Mutex<CoreRuntime>>,
@@ -51,6 +52,7 @@ struct StatusResponse {
     p2p_relay_error: Option<String>,
     turn_running: bool,
     bot_running: bool,
+    bot_paused: bool,
 }
 
 #[derive(Deserialize)]
@@ -198,6 +200,11 @@ fn spawn_bot(state: &Arc<AppState>, token: String, owner_chat_id: i64, place: St
             let _ = hub.bot().transport().configure_menu();
             let mut offset = 0i64;
             loop {
+                if BOT_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {
+                    // A newer epoch on the Android head node took over while the VPS was unreachable.
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
                 match hub.bot().transport().get_updates(offset) {
                     Ok(updates) => {
                         if let Some(last) = updates.last() {
@@ -237,6 +244,7 @@ async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> 
         p2p_relay_error: p2p_status.and_then(|s| s.relay_error),
         turn_running: TURN_RUNNING.load(std::sync::atomic::Ordering::Relaxed),
         bot_running: BOT_STARTED.load(std::sync::atomic::Ordering::Relaxed),
+        bot_paused: BOT_PAUSED.load(std::sync::atomic::Ordering::Relaxed),
     })
 }
 
@@ -481,6 +489,10 @@ struct HubSyncRequest {
     peers: Vec<PeerDevice>,
     #[serde(default)]
     guard_armed: Option<bool>,
+    #[serde(default)]
+    leader_epoch: Option<u64>,
+    #[serde(default)]
+    snapshot: Option<HubSnapshot>,
 }
 
 async fn hub_sync(
@@ -497,6 +509,21 @@ async fn hub_sync(
         let mut rt = state.rt.lock().expect("ядро не отравлено");
         if rt.devices.shared_secret.is_empty() || token != rt.devices.shared_secret {
             return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        // If the Android head node reclaimed the bot while this VPS was asleep/unreachable,
+        // its epoch is strictly newer: adopt the fresh snapshot and step down as bot poller.
+        if let (Some(epoch), Some(snap)) = (req.leader_epoch, req.snapshot)
+            && epoch > rt.devices.current_epoch
+        {
+            match import_hub_snapshot(&mut rt, &snap, now) {
+                Ok(count) => {
+                    BOT_PAUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    println!(
+                        "Эпоха Android-хаба новее ({epoch}) — VPS переходит в резерв ({count} камер)"
+                    );
+                }
+                Err(e) => eprintln!("Не удалось принять новую эпоху хаба: {e}"),
+            }
         }
         for peer in req.peers {
             if rt.devices.import_peer_directory(vec![peer.clone()]) > 0 {
@@ -524,6 +551,36 @@ async fn hub_sync(
         let _ = rt.persist();
     }
     Json(serde_json::json!({"ok": true})).into_response()
+}
+
+#[derive(Deserialize)]
+struct HubDelegateRequest {
+    snapshot: HubSnapshot,
+}
+
+/// Hands the bot back to the VPS once it is reachable again (VPS is the senior node in the chain).
+async fn hub_delegate(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<HubDelegateRequest>,
+) -> Response {
+    let token = headers
+        .get("x-nokcam-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let now = now_ms();
+    let mut rt = state.rt.lock().expect("ядро не отравлено");
+    if rt.devices.shared_secret.is_empty() || token != rt.devices.shared_secret {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    match import_hub_snapshot(&mut rt, &req.snapshot, now) {
+        Ok(count) => {
+            BOT_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+            println!("Управление ботом возвращено на VPS ({count} камер)");
+            Json(serde_json::json!({"ok": true})).into_response()
+        }
+        Err(e) => err_json(StatusCode::BAD_REQUEST, &e),
+    }
 }
 
 async fn post_event(
@@ -719,6 +776,7 @@ async fn main() {
         .route("/api/pairing/offer", post(create_offer))
         .route("/api/bot/configure", post(configure_bot))
         .route("/api/hub/sync", post(hub_sync))
+        .route("/api/hub/delegate", post(hub_delegate))
         .route("/api/events", get(recent_events))
         .route("/pair", post(pair))
         .route("/event", post(post_event))
