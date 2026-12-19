@@ -552,6 +552,7 @@
               '<button class="btn sm danger" onclick="NokcamUI.vpsConfirm(\'uninstall\')">' + (ru ? "Удалить nokcam с VPS" : "Uninstall nokcam") + '</button>' +
             '</div>' +
             '<div id="vpsManageMsg" class="muted" style="margin-top:8px;white-space:pre-wrap"></div>' +
+            '<button class="btn secondary" onclick="NokcamUI.openVpsBufferSheet()">' + (ru ? "Буфер медиа на VPS" : "VPS media buffer") + '</button>' +
             '<button class="btn ghost" onclick="NokcamUI.reclaimBot()">' + (ru ? "Вернуть опрос бота на этот телефон" : "Poll bot on this phone again") + '</button>'
           : '<p class="muted">' + (ru ? "Три шага: введите данные → проверим SSH и Docker → установим стек в ~/nokcam с автоматическим откатом при сбое. Данные хранятся в защищённом хранилище Android." : "Three steps: enter credentials → test SSH & Docker → deploy into ~/nokcam with automatic rollback. Credentials stay in Android Keystore.") + '</p>') +
         '<div id="vpsStep1">' +
@@ -1484,6 +1485,48 @@
           NK.render();
         }
       });
+    },
+    openVpsBufferSheet: function () {
+      var ru = state.lang === "ru";
+      var st = JSON.parse(bridge.getVpsBuffer());
+      var b = (st && st.buffer) || {};
+      var mode = b.mode || "transit_only";
+      var opts = [["transit_only", ru ? "Только перевалка (удалять после облака)" : "Transit only (delete after cloud)"],
+                  ["primary_storage", ru ? "Единственное хранилище на VPS" : "Primary storage on VPS"],
+                  ["hybrid", ru ? "Облако + временная копия на VPS" : "Cloud + temporary VPS copy"]].map(function (m) {
+        return '<option value="' + m[0] + '"' + (mode === m[0] ? " selected" : "") + '>' + m[1] + '</option>';
+      }).join("");
+      var usedMb = ((b.used_bytes || 0) / 1048576).toFixed(1);
+      var quotaMb = Math.round((b.quota_bytes || 67108864) / 1048576);
+      NK.openSheet(
+        '<h2>' + (ru ? "Буфер медиа на VPS" : "VPS media buffer") + '</h2>' +
+        '<p class="muted" style="font-size:13px">' + (ru ? "Сейчас: файлов " + (b.item_count || 0) + ", занято " + usedMb + " МБ. В режиме перевалки VPS удаляет файл сразу после подтверждённой доставки в облако." : "Now: " + (b.item_count || 0) + " files, " + usedMb + " MB used. In transit mode VPS deletes files right after confirmed cloud delivery.") + '</p>' +
+        '<div class="row"><span class="label">' + (ru ? "Буфер включён" : "Buffer enabled") + '</span>' + toggleHtml(b.enabled !== false, 'NokcamUI.toggleVpsBuffer()') + '</div>' +
+        '<label class="field-label">' + (ru ? "Режим" : "Mode") + '</label><select id="bufMode" style="width:100%;padding:10px;border-radius:8px;background:var(--surface-container);color:var(--on-surface)">' + opts + '</select>' +
+        '<label class="field-label">' + (ru ? "Квота буфера (МБ)" : "Buffer quota (MB)") + '</label><input type="number" id="bufQuota" min="50" max="20480" value="' + quotaMb + '">' +
+        '<label class="field-label">' + (ru ? "Пул для снимков (необязательно)" : "Snapshot pool (optional)") + '</label><input type="text" id="bufSnapPool" maxlength="40">' +
+        '<label class="field-label">' + (ru ? "Пул для видео (необязательно)" : "Video pool (optional)") + '</label><input type="text" id="bufVidPool" maxlength="40">' +
+        '<p id="bufMsg" class="danger-text" style="font-size:12.5px"></p>' +
+        '<button class="btn" onclick="NokcamUI.saveVpsBuffer()">' + t("save") + '</button>' +
+        '<button class="btn ghost" onclick="NokcamUI.openVpsSheet()">' + (ru ? "Назад" : "Back") + '</button>'
+      );
+      state.vpsBufferEnabled = b.enabled !== false;
+    },
+    toggleVpsBuffer: function () { state.vpsBufferEnabled = !state.vpsBufferEnabled; },
+    saveVpsBuffer: function () {
+      var res = JSON.parse(bridge.saveVpsBuffer(
+        !!state.vpsBufferEnabled,
+        document.getElementById("bufMode").value,
+        parseInt(document.getElementById("bufQuota").value, 10) || 256,
+        document.getElementById("bufSnapPool").value,
+        document.getElementById("bufVidPool").value
+      ));
+      if (res.ok) {
+        NK.toast(state.lang === "ru" ? "Буфер медиа настроен" : "Media buffer saved");
+        NokcamUI.openVpsSheet();
+      } else {
+        document.getElementById("bufMsg").textContent = res.error || "Error";
+      }
     },
     openWebhookSheet: function () {
       var ru = state.lang === "ru";

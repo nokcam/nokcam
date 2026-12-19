@@ -690,6 +690,48 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun getVpsBuffer(): String = vpsApi("GET", "/api/buffer/status", null)
+
+        @JavascriptInterface
+        fun saveVpsBuffer(enabled: Boolean, mode: String, quotaMb: Int, snapshotPool: String, videoPool: String): String {
+            val body = org.json.JSONObject()
+                .put("enabled", enabled)
+                .put("mode", mode)
+                .put("max_buffer_mb", quotaMb.coerceIn(50, 20480))
+                .put("max_disk_pct", 75)
+                .put("retention_days", 0)
+                .put("transit_ttl_hours", 24)
+                .put("snapshot_pool", snapshotPool.trim().takeIf { it.isNotEmpty() } ?: org.json.JSONObject.NULL)
+                .put("video_pool", videoPool.trim().takeIf { it.isNotEmpty() } ?: org.json.JSONObject.NULL)
+            return vpsApi("POST", "/api/buffer/config", body)
+        }
+
+        private fun vpsApi(method: String, path: String, body: org.json.JSONObject?): String {
+            val host = secretStore.getSecret("vps_host").orEmpty()
+            val token = secretStore.getSecret("hub_shared_secret").orEmpty()
+            if (host.isBlank() || token.isBlank()) return "{\"ok\":false,\"error\":\"VPS не настроен\"}"
+            return try {
+                val conn = java.net.URL("http://$host:8080$path").openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = method
+                conn.connectTimeout = 8_000
+                conn.readTimeout = 10_000
+                conn.setRequestProperty("X-Nokcam-Token", token)
+                if (body != null) {
+                    conn.doOutput = true
+                    conn.setRequestProperty("Content-Type", "application/json")
+                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val text = stream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                text
+            } catch (e: Exception) {
+                org.json.JSONObject().put("ok", false).put("error", e.message ?: "network error").toString()
+            }
+        }
+
+        @JavascriptInterface
         fun saveEmergencyConfig(enabled: Boolean, smsNumbers: String, callNumber: String, trustedNumbers: String) {
             getSharedPreferences("nokcam_emergency", Context.MODE_PRIVATE).edit()
                 .putBoolean("enabled", enabled)
