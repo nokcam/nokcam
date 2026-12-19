@@ -255,14 +255,8 @@ async fn get_devices(State(state): State<Arc<AppState>>) -> Json<serde_json::Val
     )
 }
 
-async fn create_offer(State(state): State<Arc<AppState>>) -> Response {
-    let (system_id, offer) = {
-        let mut rt = state.rt.lock().expect("ядро не отравлено");
-        let offer = rt.devices.create_pairing_offer(now_ms());
-        (rt.devices.system_id.clone(), offer)
-    };
-    persist_rt(&state);
-    let p2p_addr = state
+fn live_p2p_addr(state: &AppState) -> String {
+    state
         .p2p
         .lock()
         .ok()
@@ -271,7 +265,17 @@ async fn create_offer(State(state): State<Arc<AppState>>) -> Response {
                 .and_then(|node| node.endpoint_addr_json().ok())
         })
         .or_else(|| P2P_ADDR_JSON.get().cloned())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+async fn create_offer(State(state): State<Arc<AppState>>) -> Response {
+    let (system_id, offer) = {
+        let mut rt = state.rt.lock().expect("ядро не отравлено");
+        let offer = rt.devices.create_pairing_offer(now_ms());
+        (rt.devices.system_id.clone(), offer)
+    };
+    persist_rt(&state);
+    let p2p_addr = live_p2p_addr(&state);
     Json(serde_json::json!({
         "ok": true,
         "v": 1,
@@ -334,7 +338,7 @@ async fn pair(
                 "ok": true,
                 "device": peer,
                 "ticket": ticket,
-                "hub_p2p": P2P_ADDR_JSON.get().cloned().unwrap_or_default(),
+                "hub_p2p": live_p2p_addr(&state),
             }))
             .into_response()
         }
