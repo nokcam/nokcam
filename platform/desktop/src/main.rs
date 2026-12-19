@@ -17,10 +17,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use nokcam_core::devices::{DeviceRole, PairingRequest};
-use nokcam_core::runtime::CoreRuntime;
+use nokcam_core::devices::{DeviceRole, PairingRequest, PeerDevice};
+use nokcam_core::p2p::P2pNode;
+use nokcam_core::runtime::{CoreRuntime, GuardMode};
 use nokcam_core::telegram::HttpTransport;
-use nokcam_core::telegram::hub::{HostMetrics, HubBot};
+use nokcam_core::telegram::hub::{HostMetrics, HubBot, HubSnapshot, import_hub_snapshot};
 use serde::{Deserialize, Serialize};
 use tower_http::services::ServeDir;
 
@@ -34,6 +35,7 @@ struct AppState {
     started_at: Instant,
     seen_events: Mutex<HashSet<String>>,
     pair_failures: Mutex<HashMap<String, (u32, i64)>>,
+    p2p: Mutex<Option<Arc<P2pNode>>>,
 }
 
 #[derive(Serialize)]
@@ -168,6 +170,7 @@ fn spawn_bot(state: &Arc<AppState>, token: String, owner_chat_id: i64, place: St
         return true;
     }
     let rt = Arc::clone(&state.rt);
+    let bot_state = Arc::clone(state);
     let data_dir = state.data_dir.clone();
     let started_at = state.started_at;
     std::thread::Builder::new()
@@ -175,13 +178,20 @@ fn spawn_bot(state: &Arc<AppState>, token: String, owner_chat_id: i64, place: St
         .spawn(move || {
             let metrics_dir = data_dir.clone();
             let metrics = Arc::new(move || host_metrics(&metrics_dir, started_at));
+            let dialer = Arc::new(move |device_id: &str, p2p_addr: &str| {
+                bot_state.p2p.lock().ok().and_then(|slot| {
+                    slot.as_ref()
+                        .and_then(|node| node.dial_peer(device_id, p2p_addr).ok())
+                })
+            });
             let mut hub = HubBot::new(
                 HttpTransport::new(token),
                 rt,
                 owner_chat_id,
                 &place,
                 metrics,
-            );
+            )
+            .with_peer_dialer(dialer);
             let _ = hub.bot().transport().configure_menu();
             let mut offset = 0i64;
             loop {
@@ -442,6 +452,47 @@ async fn configure_bot(
     }
 }
 
+/// Periodic push from the Android head node so the VPS reflects live camera telemetry and guard state.
+#[derive(Deserialize)]
+struct HubSyncRequest {
+    peers: Vec<PeerDevice>,
+    #[serde(default)]
+    guard_armed: Option<bool>,
+}
+
+async fn hub_sync(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<HubSyncRequest>,
+) -> Response {
+    let token = headers
+        .get("x-nokcam-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let now = now_ms();
+    {
+        let mut rt = state.rt.lock().expect("ядро не отравлено");
+        if rt.devices.shared_secret.is_empty() || token != rt.devices.shared_secret {
+            return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        rt.devices.import_peer_directory(req.peers);
+        if let Some(armed) = req.guard_armed {
+            let changed = match (armed, rt.guard) {
+                (true, GuardMode::Off) => rt.arm_now_with_reason(now, "hub_sync").is_ok(),
+                (false, GuardMode::Armed { .. } | GuardMode::Arming { .. }) => {
+                    rt.disarm_with_reason(now, "hub_sync").is_ok()
+                }
+                _ => false,
+            };
+            if changed {
+                rt.devices.guard_intent_armed = armed;
+            }
+        }
+        let _ = rt.persist();
+    }
+    Json(serde_json::json!({"ok": true})).into_response()
+}
+
 async fn post_event(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -564,7 +615,29 @@ async fn main() {
         started_at: Instant::now(),
         seen_events: Mutex::new(HashSet::new()),
         pair_failures: Mutex::new(HashMap::new()),
+        p2p: Mutex::new(None),
     });
+
+    // Import the Android head-node snapshot written by SshDeployer into .env over SSH (B7).
+    if let Ok(raw_b64) = std::env::var("NOKCAM_HUB_IMPORT_B64") {
+        if !raw_b64.trim().is_empty() {
+            match B64.decode(raw_b64.trim()) {
+                Ok(bytes) => match serde_json::from_slice::<HubSnapshot>(&bytes) {
+                    Ok(snap) => {
+                        let mut rt = state.rt.lock().expect("ядро не отравлено");
+                        match import_hub_snapshot(&mut rt, &snap, now_ms()) {
+                            Ok(count) => {
+                                println!("Импортирован реестр головного узла: камер {count}")
+                            }
+                            Err(e) => eprintln!("Не удалось импортировать снимок хаба: {e}"),
+                        }
+                    }
+                    Err(e) => eprintln!("Некорректный JSON снимка хаба: {e}"),
+                },
+                Err(e) => eprintln!("Некорректный Base64 снимка хаба: {e}"),
+            }
+        }
+    }
 
     if let (Ok(tg_token), Ok(owner_id)) = (
         std::env::var("NOKCAM_TG_TOKEN"),
@@ -584,19 +657,23 @@ async fn main() {
 
     let p2p_dir = data_dir.clone();
     let p2p_state = Arc::clone(&state);
+    let allow_state = Arc::clone(&state);
     tokio::task::spawn_blocking(move || {
         let allow: nokcam_core::p2p::PeerAllowlist = Arc::new(move |peer_id| {
-            let rt = p2p_state.rt.lock().expect("ядро не отравлено");
+            let rt = allow_state.rt.lock().expect("ядро не отравлено");
             rt.devices.pairing_active(now_ms())
                 || rt.devices.devices.iter().any(|d| d.public_key == peer_id)
         });
-        match nokcam_core::p2p::P2pNode::start(&p2p_dir, None, 47833, allow) {
+        // Incoming QUIC streams from Android cameras must reach the local HTTP API on `port`.
+        match P2pNode::start(&p2p_dir, None, port, allow) {
             Ok(node) => {
                 if let Ok(addr) = node.endpoint_addr_json() {
                     let _ = P2P_ADDR_JSON.set(addr);
                 }
                 println!("P2P-узел запущен: {}", node.endpoint_id());
-                std::mem::forget(node);
+                if let Ok(mut slot) = p2p_state.p2p.lock() {
+                    *slot = Some(Arc::new(node));
+                }
             }
             Err(e) => eprintln!("P2P-узел не запущен: {e}"),
         }
@@ -607,6 +684,7 @@ async fn main() {
         .route("/api/devices", get(get_devices))
         .route("/api/pairing/offer", post(create_offer))
         .route("/api/bot/configure", post(configure_bot))
+        .route("/api/hub/sync", post(hub_sync))
         .route("/api/events", get(recent_events))
         .route("/pair", post(pair))
         .route("/event", post(post_event))

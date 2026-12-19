@@ -752,6 +752,19 @@ impl CoreRuntime {
         Ok((reasons, warn))
     }
 
+    /// Updates only the place name and persists settings (used when adopting a head-node snapshot).
+    pub fn set_place_name(&mut self, place_name: &str) -> Result<(), String> {
+        let trimmed = place_name.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let mut next = self.settings.clone();
+        next.place_name = trimmed.to_string();
+        self.settings_store.save(&next).map_err(|e| e.to_string())?;
+        self.settings = next;
+        Ok(())
+    }
+
     pub fn enforce_quota(&self) -> io::Result<CleanupReport> {
         self.storage.enforce_quota()
     }

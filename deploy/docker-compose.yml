@@ -9,6 +9,7 @@ services:
     environment:
       NOKCAM_TG_TOKEN: ${NOKCAM_TG_TOKEN:-}
       NOKCAM_TG_OWNER_ID: ${NOKCAM_TG_OWNER_ID:-}
+      NOKCAM_HUB_IMPORT_B64: ${NOKCAM_HUB_IMPORT_B64:-}
     ports:
       - "8080:8080/tcp"
       - "47833:47833/udp"

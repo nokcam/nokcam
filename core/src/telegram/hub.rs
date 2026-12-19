@@ -1,14 +1,59 @@
 //! Головной Telegram-цикл для узла без экрана (VPS / NAS / Docker): статус, охрана, снимок и сирена камер.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::devices::DeviceRole;
+use crate::devices::{DeviceRole, PeerDevice};
 use crate::runtime::{AlertStatus, CoreRuntime, GuardMode};
 use crate::telegram::{
     BotAction, BotConfig, BotEngine, Role, TargetAction, Transport, control_keyboard,
 };
+
+/// Snapshot of the head Android node transferred over SSH during VPS deployment (B7).
+/// Carries the same `system_id` and `shared_secret` so paired cameras do not need to re-pair.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HubSnapshot {
+    pub system_id: String,
+    pub shared_secret: String,
+    #[serde(default)]
+    pub epoch: u64,
+    #[serde(default)]
+    pub successor_order: Vec<String>,
+    #[serde(default)]
+    pub peers: Vec<PeerDevice>,
+    #[serde(default)]
+    pub place_name: String,
+}
+
+/// Adopts the Android head node identity and camera directory on the server node.
+pub fn import_hub_snapshot(
+    rt: &mut CoreRuntime,
+    snap: &HubSnapshot,
+    now_ms: i64,
+) -> Result<usize, String> {
+    if snap.system_id.trim().is_empty() || snap.shared_secret.trim().is_empty() {
+        return Err("Snapshot is missing system_id or shared_secret".to_string());
+    }
+    let epoch = snap.epoch.max(rt.devices.current_epoch);
+    rt.devices.adopt_ticket(
+        DeviceRole::Hub,
+        snap.system_id.clone(),
+        snap.shared_secret.clone(),
+        epoch,
+        snap.successor_order.clone(),
+        now_ms,
+    );
+    let count = rt.devices.import_peer_directory(snap.peers.clone());
+    if !snap.place_name.trim().is_empty() {
+        rt.set_place_name(&snap.place_name)?;
+    }
+    rt.persist()
+        .map_err(|e| format!("Failed to persist imported hub snapshot: {e}"))?;
+    Ok(count)
+}
 
 /// Ресурсы серверного узла, которые показываем владельцу в `/status`.
 #[derive(Debug, Clone)]
@@ -95,12 +140,16 @@ pub fn format_hub_status(rt: &CoreRuntime, host: &HostMetrics) -> String {
     text
 }
 
-/// Выполняет решения `BotEngine` поверх `CoreRuntime` и HTTP-вызовов к камерам.
+/// Opens a local TCP→QUIC tunnel to a camera and returns its loopback port.
+pub type PeerDialer = Arc<dyn Fn(&str, &str) -> Option<u16> + Send + Sync>;
+
+/// Executes `BotEngine` decisions on top of `CoreRuntime` and HTTP calls to cameras.
 pub struct HubBot<T: Transport> {
     bot: BotEngine<T>,
     rt: Arc<Mutex<CoreRuntime>>,
     shared_secret: String,
     host_metrics: Arc<dyn Fn() -> HostMetrics + Send + Sync>,
+    peer_dialer: Option<PeerDialer>,
 }
 
 impl<T: Transport> HubBot<T> {
@@ -127,7 +176,14 @@ impl<T: Transport> HubBot<T> {
             rt,
             shared_secret,
             host_metrics,
+            peer_dialer: None,
         }
+    }
+
+    /// Attaches a P2P dialer so cameras behind mobile CGNAT are reachable by their `p2p_addr`.
+    pub fn with_peer_dialer(mut self, dialer: PeerDialer) -> Self {
+        self.peer_dialer = Some(dialer);
+        self
     }
 
     pub fn bot(&self) -> &BotEngine<T> {
@@ -353,18 +409,38 @@ impl<T: Transport> HubBot<T> {
     }
 
     fn call_camera(&self, device_id: &str, path: &str, body: Value) -> bool {
-        let addr = self.rt.lock().ok().and_then(|rt| {
+        let peer = self.rt.lock().ok().and_then(|rt| {
             rt.devices
                 .devices
                 .iter()
                 .find(|d| d.id == device_id)
-                .and_then(|d| d.address.clone())
+                .map(|d| (d.address.clone(), d.p2p_addr.clone()))
         });
-        let Some(addr) = addr else { return false };
-        let url = format!("http://{addr}:47833{path}");
-        ureq::post(&url)
+        let Some((addr, p2p_addr)) = peer else {
+            return false;
+        };
+        if let Some(addr) = addr.filter(|a| !a.trim().is_empty()) {
+            if self.post_to(&format!("http://{addr}:47833{path}"), &body) {
+                return true;
+            }
+        }
+        // LAN address may be unreachable from a VPS behind mobile CGNAT: fall back to the P2P tunnel.
+        if let (Some(dialer), Some(p2p)) =
+            (&self.peer_dialer, p2p_addr.filter(|p| p.starts_with('{')))
+            && let Some(port) = dialer(device_id, &p2p)
+        {
+            return self.post_to(&format!("http://127.0.0.1:{port}{path}"), &body);
+        }
+        false
+    }
+
+    fn post_to(&self, url: &str, body: &Value) -> bool {
+        ureq::post(url)
             .header("X-Nokcam-Token", &self.shared_secret)
             .header("Content-Type", "application/json")
+            .config()
+            .timeout_global(Some(Duration::from_millis(2_500)))
+            .build()
             .send(body.to_string().as_bytes())
             .map(|mut resp| {
                 resp.body_mut()
@@ -456,5 +532,129 @@ mod tests {
         assert!(text.contains("головной VPS"));
         assert!(text.contains("ОЗУ свободно: 512 МБ"));
         assert!(text.contains("Активна"));
+    }
+
+    #[test]
+    fn import_hub_snapshot_adopts_system_and_peers() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        let original_system = rt.devices.system_id.clone();
+        let peer = PeerDevice {
+            id: "cam-1".into(),
+            name: "Порог".into(),
+            role: DeviceRole::Camera,
+            zone: "Крыльцо".into(),
+            address: Some("192.168.1.50".into()),
+            public_key: "key-1".into(),
+            p2p_addr: Some(r#"{"id":"peer-key"}"#.into()),
+            last_seen_ms: 1_000,
+            online: true,
+            watchdog_alerted: false,
+            guard_armed: true,
+            guard_known: true,
+            manual_disarmed: false,
+            epoch: 2,
+            telemetry: None,
+        };
+        let snap = HubSnapshot {
+            system_id: "sys-from-phone".into(),
+            shared_secret: "secret-from-phone".into(),
+            epoch: 3,
+            successor_order: vec!["cam-1".into()],
+            peers: vec![peer],
+            place_name: "Дом".into(),
+        };
+        let imported = import_hub_snapshot(&mut rt, &snap, 5_000).unwrap();
+        assert_eq!(imported, 1);
+        assert_ne!(rt.devices.system_id, original_system);
+        assert_eq!(rt.devices.system_id, "sys-from-phone");
+        assert_eq!(rt.devices.shared_secret, "secret-from-phone");
+        assert_eq!(rt.devices.current_epoch, 3);
+        assert_eq!(rt.settings.place_name, "Дом");
+        assert_eq!(rt.devices.devices.len(), 1);
+        assert_eq!(rt.devices.devices[0].id, "cam-1");
+
+        // Persisted settings and registry survive a reopen.
+        drop(rt);
+        let reopened = CoreRuntime::open(tmp.path()).unwrap();
+        assert_eq!(reopened.settings.place_name, "Дом");
+        assert_eq!(reopened.devices.devices.len(), 1);
+    }
+
+    #[test]
+    fn call_camera_falls_back_to_p2p_dialer() {
+        use std::io::{Read, Write};
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.devices.shared_secret = "sec".into();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_srv = seen.clone();
+        std::thread::spawn(move || {
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).unwrap_or(0);
+                seen_srv
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                );
+            }
+        });
+        let peer = PeerDevice {
+            id: "cam-cgnat".into(),
+            name: "Улица".into(),
+            role: DeviceRole::Camera,
+            zone: String::new(),
+            // Closed loopback port refuses the LAN attempt immediately, forcing the P2P fallback.
+            address: Some("127.0.0.1".into()),
+            public_key: "pub".into(),
+            p2p_addr: Some(r#"{"id":"cam-cgnat-key"}"#.into()),
+            last_seen_ms: 1_000,
+            online: true,
+            watchdog_alerted: false,
+            guard_armed: false,
+            guard_known: true,
+            manual_disarmed: false,
+            epoch: 1,
+            telemetry: None,
+        };
+        rt.devices.devices.push(peer);
+        let dialed = Arc::new(Mutex::new(Vec::new()));
+        let dialed_cb = dialed.clone();
+        let dialer: PeerDialer = Arc::new(move |id, p2p| {
+            dialed_cb
+                .lock()
+                .unwrap()
+                .push((id.to_string(), p2p.to_string()));
+            Some(port)
+        });
+        let rt = Arc::new(Mutex::new(rt));
+        let hub = HubBot::new(
+            MockTransport {
+                state: Arc::new(Mutex::new(MockState::default())),
+            },
+            rt.clone(),
+            42,
+            "Дом",
+            Arc::new(|| HostMetrics {
+                model: "VPS".into(),
+                uptime_secs: 0,
+                ram_available_mb: 0,
+                disk_free_mb: 0,
+                load_avg: "0".into(),
+            }),
+        )
+        .with_peer_dialer(dialer);
+        // Unreachable TEST-NET-1 address fails fast via connect timeout, then P2P dialer is used.
+        let ok = hub.call_camera("cam-cgnat", "/remote/guard", json!({"armed": true}));
+        assert!(ok);
+        assert_eq!(dialed.lock().unwrap().len(), 1);
+        let reqs = seen.lock().unwrap();
+        assert!(reqs[0].starts_with("POST /remote/guard"));
+        assert!(reqs[0].to_lowercase().contains("x-nokcam-token: sec"));
     }
 }
