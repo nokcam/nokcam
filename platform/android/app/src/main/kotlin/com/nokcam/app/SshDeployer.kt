@@ -129,6 +129,7 @@ object SshDeployer {
         pinnedHostKey: String? = null,
         tgToken: String = "",
         tgOwnerId: Long = 0L,
+        hubSnapshotB64: String = "",
     ): String {
         var session: Session? = null
         var composeStarted = false
@@ -149,7 +150,7 @@ object SshDeployer {
             }
 
             val envContent = "NOKCAM_TURN_USER=nokcam\nNOKCAM_TURN_SECRET=$turnSecret\nNOKCAM_TURN_EXTERNAL_IP=$externalIp\n" +
-                "NOKCAM_TG_TOKEN=$tgToken\nNOKCAM_TG_OWNER_ID=$tgOwnerId\n"
+                "NOKCAM_TG_TOKEN=$tgToken\nNOKCAM_TG_OWNER_ID=$tgOwnerId\nNOKCAM_HUB_IMPORT_B64=$hubSnapshotB64\n"
             val b64Env = android.util.Base64.encodeToString(envContent.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
             val (envCode, envOut) = exec(
                 session,

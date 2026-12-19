@@ -588,6 +588,84 @@ object GuardEngine {
         }
     }
 
+    /** Snapshot of the head node registry handed to the VPS over SSH during deployment (B7). */
+    fun buildHubSnapshot(ctx: Context): org.json.JSONObject? {
+        return try {
+            val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
+            val systemId = sync.optString("system_id", "")
+            val secret = SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
+            if (systemId.isBlank() || secret.isBlank()) return null
+            val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+            val peers = org.json.JSONArray()
+            if (devices != null) {
+                for (i in 0 until devices.length()) {
+                    val d = devices.optJSONObject(i) ?: continue
+                    if (d.optString("role") == "Console") continue
+                    peers.put(d)
+                }
+            }
+            org.json.JSONObject()
+                .put("system_id", systemId)
+                .put("shared_secret", secret)
+                .put("epoch", sync.optLong("epoch", 1L) + 1L)
+                .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray())
+                .put("peers", peers)
+                .put("place_name", sync.optString("place_name", ""))
+        } catch (e: Exception) {
+            Log.w("nokcam", "Failed to build VPS hub snapshot: ${e.message}")
+            null
+        }
+    }
+
+    fun isVpsHubActive(ctx: Context): Boolean =
+        ctx.getSharedPreferences("nokcam_vps", Context.MODE_PRIVATE).getBoolean("hub_active", false)
+
+    fun setVpsHubActive(ctx: Context, active: Boolean, host: String) {
+        ctx.getSharedPreferences("nokcam_vps", Context.MODE_PRIVATE).edit()
+            .putBoolean("hub_active", active)
+            .putString("host", host.trim())
+            .apply()
+        Log.i("nokcam", if (active) "Telegram bot delegated to VPS ($host)" else "Telegram bot polling restored on this device")
+    }
+
+    @Volatile private var lastVpsSyncAtMs = 0L
+
+    /** Pushes live camera states to the VPS and skips local getUpdates while the VPS owns the bot. */
+    private fun syncVpsHub(ctx: Context) {
+        val now = System.currentTimeMillis()
+        if (now - lastVpsSyncAtMs < 15_000L) return
+        lastVpsSyncAtMs = now
+        val prefs = ctx.getSharedPreferences("nokcam_vps", Context.MODE_PRIVATE)
+        val host = prefs.getString("host", "").orEmpty()
+        val secret = SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
+        if (host.isBlank() || secret.isBlank()) return
+        val snapshot = buildHubSnapshot(ctx) ?: return
+        val body = org.json.JSONObject()
+            .put("peers", snapshot.optJSONArray("peers") ?: org.json.JSONArray())
+            .put("guard_armed", org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off") != "off")
+        var conn: java.net.HttpURLConnection? = null
+        try {
+            conn = java.net.URL("http://$host:8080/api/hub/sync").openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 3_000
+            conn.readTimeout = 4_000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("X-Nokcam-Token", secret)
+            conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(body.toString()) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                Log.w("nokcam", "VPS hub sync returned HTTP $code")
+            } else {
+                NativeBridge.setConnectionState(true, readUnsentAlerts(ctx).size)
+            }
+        } catch (e: Exception) {
+            Log.w("nokcam", "VPS hub sync failed: ${e.javaClass.simpleName}: ${e.message}")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun restoreHubFromCode(ctx: Context, rawCode: String): org.json.JSONObject {
         return try {
             val code = rawCode.trim().removePrefix("NOKREC1.")
@@ -1351,6 +1429,12 @@ object GuardEngine {
                         EmergencyCellular.hasInternet(ctx)
                     }
                     NativeBridge.setConnectionState(linked, readUnsentAlerts(ctx).size)
+                    return@execute
+                }
+
+                // While a VPS head node owns the Telegram bot, only the VPS polls getUpdates (avoids 409 Conflict).
+                if (isVpsHubActive(ctx)) {
+                    syncVpsHub(ctx)
                     return@execute
                 }
 

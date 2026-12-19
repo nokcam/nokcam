@@ -589,14 +589,36 @@ class MainActivity : FragmentActivity() {
             if (host.isEmpty() || user.isEmpty() || (key.isEmpty() && password.isEmpty())) {
                 return org.json.JSONObject().put("ok", false).put("error", "Сначала проверьте подключение к VPS").toString()
             }
+            val role = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("local_role", "Hub")
+            if (role != "Hub") {
+                return org.json.JSONObject().put("ok", false).put("error", "Установка VPS доступна только на головном устройстве (Hub)").toString()
+            }
+            val snapshot = GuardEngine.buildHubSnapshot(applicationContext)
+                ?: return org.json.JSONObject().put("ok", false).put("error", "Не удалось подготовить снимок системы для VPS").toString()
+            val snapshotB64 = android.util.Base64.encodeToString(snapshot.toString().toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
             val tgToken = secretStore.getToken().orEmpty()
             val tgOwnerId = getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
-            return SshDeployer.deploy(
+            val result = SshDeployer.deploy(
                 host, port, user, key, passphrase, password,
                 pinnedHostKey = secretStore.getSecret("vps_host_key"),
                 tgToken = tgToken,
                 tgOwnerId = tgOwnerId,
+                hubSnapshotB64 = snapshotB64,
             )
+            if (org.json.JSONObject(result).optBoolean("ok")) {
+                GuardEngine.setVpsHubActive(applicationContext, true, host)
+            }
+            return result
+        }
+
+        @JavascriptInterface
+        fun isVpsHubActive(): Boolean = GuardEngine.isVpsHubActive(applicationContext)
+
+        @JavascriptInterface
+        fun setVpsHubActive(active: Boolean): String {
+            val host = secretStore.getSecret("vps_host").orEmpty()
+            GuardEngine.setVpsHubActive(applicationContext, active, host)
+            return org.json.JSONObject().put("ok", true).toString()
         }
 
         @JavascriptInterface

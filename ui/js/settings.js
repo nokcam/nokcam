@@ -509,9 +509,14 @@
       var ru = state.lang === "ru";
       state.vpsAuthMode = state.vpsAuthMode || "password";
       var byPass = state.vpsAuthMode !== "key";
+      var vpsActive = false;
+      try { vpsActive = !!(bridge && bridge.isVpsHubActive && bridge.isVpsHubActive()); } catch (e) { vpsActive = false; }
       NK.openSheet(
         '<h2>' + (ru ? "Головной узел на своём VPS" : "Hub on your own VPS") + '</h2>' +
-        '<p class="muted">' + (ru ? "Три шага: введите данные → проверим SSH и Docker → установим стек в ~/nokcam с автоматическим откатом при сбое. Данные хранятся в защищённом хранилище Android." : "Three steps: enter credentials → test SSH & Docker → deploy into ~/nokcam with automatic rollback. Credentials stay in Android Keystore.") + '</p>' +
+        (vpsActive
+          ? '<p class="ok-text">' + (ru ? "VPS активен: бот Telegram опрашивается только с VPS, статусы камер синхронизируются сюда каждые 15 с." : "VPS active: Telegram bot is polled on the VPS only; camera states sync every 15 s.") + '</p>' +
+            '<button class="btn ghost" onclick="NokcamUI.reclaimBot()">' + (ru ? "Вернуть опрос бота на этот телефон" : "Poll bot on this phone again") + '</button>'
+          : '<p class="muted">' + (ru ? "Три шага: введите данные → проверим SSH и Docker → установим стек в ~/nokcam с автоматическим откатом при сбое. Данные хранятся в защищённом хранилище Android." : "Three steps: enter credentials → test SSH & Docker → deploy into ~/nokcam with automatic rollback. Credentials stay in Android Keystore.") + '</p>') +
         '<div id="vpsStep1">' +
           '<div class="chips"><button class="chip ' + (byPass ? "active" : "") + '" onclick="NokcamUI.setVpsAuth(\'password\')">' + (ru ? "По паролю" : "Password") + '</button>' +
           '<button class="chip ' + (!byPass ? "active" : "") + '" onclick="NokcamUI.setVpsAuth(\'key\')">' + (ru ? "По ключу" : "SSH key") + '</button>' +
@@ -587,11 +592,17 @@
         var res = JSON.parse(bridge.deployVps());
         NK.openSheet(
           '<h2>' + (res.ok ? (ru ? "Головной узел установлен" : "Hub deployed") : (ru ? "Ошибка установки" : "Deployment failed")) + '</h2>' +
-          '<p class="' + (res.ok ? "ok-text" : "warn-text") + '">' + esc(res.ok ? (ru ? "Сервер отвечает на /api/status. Секрет coturn сохранён на VPS." : "Server responds on /api/status.") : (res.error || "Error")) + '</p>' +
+          '<p class="' + (res.ok ? "ok-text" : "warn-text") + '">' + esc(res.ok ? (ru ? "Сервер отвечает на /api/status. Реестр камер перенесён, бот Telegram теперь опрашивается только с VPS — конфликта 409 не будет." : "Server responds on /api/status. Camera registry imported; Telegram bot now polls only on the VPS.") : (res.error || "Error")) + '</p>' +
           (res.ok ? '<p class="muted">' + esc(res.status || "") + '</p>' : "") +
           '<button class="btn" onclick="NokcamUI.closeSheet()">' + t("save") + '</button>'
         );
       }, 50);
+    },
+    reclaimBot: function () {
+      var ru = state.lang === "ru";
+      if (bridge && bridge.setVpsHubActive) bridge.setVpsHubActive(false);
+      NK.toast(ru ? "Опрос бота возвращён на этот телефон" : "Bot polling returned to this phone");
+      NokcamUI.closeSheet();
     },
     toggleDeviceGuard: function (id, armed) {
       if (!bridge || !bridge.setDeviceGuard) return;
