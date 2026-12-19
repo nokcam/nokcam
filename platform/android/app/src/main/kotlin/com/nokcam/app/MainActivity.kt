@@ -589,7 +589,14 @@ class MainActivity : FragmentActivity() {
             if (host.isEmpty() || user.isEmpty() || (key.isEmpty() && password.isEmpty())) {
                 return org.json.JSONObject().put("ok", false).put("error", "Сначала проверьте подключение к VPS").toString()
             }
-            return SshDeployer.deploy(host, port, user, key, passphrase, password, secretStore.getSecret("vps_host_key"))
+            val tgToken = secretStore.getToken().orEmpty()
+            val tgOwnerId = getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+            return SshDeployer.deploy(
+                host, port, user, key, passphrase, password,
+                pinnedHostKey = secretStore.getSecret("vps_host_key"),
+                tgToken = tgToken,
+                tgOwnerId = tgOwnerId,
+            )
         }
 
         @JavascriptInterface

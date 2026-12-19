@@ -6,6 +6,9 @@ services:
     image: nokcam-server:0.1
     container_name: nokcam-server
     restart: unless-stopped
+    environment:
+      NOKCAM_TG_TOKEN: ${NOKCAM_TG_TOKEN:-}
+      NOKCAM_TG_OWNER_ID: ${NOKCAM_TG_OWNER_ID:-}
     ports:
       - "8080:8080/tcp"
       - "47833:47833/udp"

@@ -2319,6 +2319,7 @@ dependencies = [
  "tokio",
  "tower-http",
  "turn",
+ "ureq",
  "webrtc-util",
 ]
 

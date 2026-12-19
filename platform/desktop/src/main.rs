@@ -1,14 +1,14 @@
 //! Серверный узел nokcam без экрана (VPS / NAS / Docker) и настольный стенд ядра (ТЗ, п. 4.4, 5.2).
-//! Хранит реестр системы, принимает сопряжение и события камер по LAN и P2P, отдаёт веб-интерфейс.
+//! Полноценный головной узел на CoreRuntime: реестр, сопряжение, журнал и Telegram-бот со статусом VPS.
 
 mod turn_server;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -17,16 +17,21 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use nokcam_core::devices::DeviceRegistry;
+use nokcam_core::devices::{DeviceRole, PairingRequest};
+use nokcam_core::runtime::CoreRuntime;
+use nokcam_core::telegram::HttpTransport;
+use nokcam_core::telegram::hub::{HostMetrics, HubBot};
 use serde::{Deserialize, Serialize};
 use tower_http::services::ServeDir;
 
 static P2P_ADDR_JSON: OnceLock<String> = OnceLock::new();
 static TURN_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BOT_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 struct AppState {
-    registry: Mutex<DeviceRegistry>,
+    rt: Arc<Mutex<CoreRuntime>>,
     data_dir: PathBuf,
+    started_at: Instant,
     seen_events: Mutex<HashSet<String>>,
     pair_failures: Mutex<HashMap<String, (u32, i64)>>,
 }
@@ -40,6 +45,7 @@ struct StatusResponse {
     pairing_active: bool,
     p2p_running: bool,
     turn_running: bool,
+    bot_running: bool,
 }
 
 #[derive(Deserialize)]
@@ -50,7 +56,11 @@ struct PairRequest {
     #[serde(default)]
     p2p_addr: Option<String>,
     #[serde(default)]
-    role: Option<nokcam_core::devices::DeviceRole>,
+    role: Option<DeviceRole>,
+    #[serde(default)]
+    zone: Option<String>,
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +73,14 @@ struct EventRequest {
     thumb_b64: String,
 }
 
+#[derive(Deserialize)]
+struct BotConfigRequest {
+    token: String,
+    owner_chat_id: i64,
+    #[serde(default)]
+    place: Option<String>,
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -70,36 +88,123 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn persist_registry(state: &AppState) {
-    let Ok(reg) = state.registry.lock() else {
-        return;
-    };
-    if let Ok(json) = serde_json::to_string_pretty(&*reg) {
-        let path = state.data_dir.join("registry.json");
-        let tmp = state.data_dir.join("registry.json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(tmp, path);
+fn persist_rt(state: &AppState) {
+    if let Ok(rt) = state.rt.lock() {
+        if let Err(e) = rt.persist() {
+            eprintln!("Ошибка сохранения состояния ядра: {e}");
         }
     }
 }
 
-fn load_registry(data_dir: &std::path::Path) -> DeviceRegistry {
-    let path = data_dir.join("registry.json");
-    if let Ok(raw) = std::fs::read_to_string(path) {
-        if let Ok(reg) = serde_json::from_str(&raw) {
-            return reg;
+fn load_runtime(data_dir: &Path) -> CoreRuntime {
+    let root = data_dir.join("events");
+    match CoreRuntime::open(&root) {
+        Ok(mut rt) => {
+            rt.devices.local_model = "VPS (Docker)".to_string();
+            rt.devices.local_free_storage_mb = free_disk_mb(data_dir);
+            let _ = rt.persist();
+            rt
         }
-        eprintln!("Повреждён registry.json — создаём новый реестр");
+        Err(e) => {
+            eprintln!("Не удалось открыть CoreRuntime в {}: {e}", root.display());
+            CoreRuntime::open(&root).expect("каталог данных доступен")
+        }
     }
-    DeviceRegistry::default()
+}
+
+fn free_disk_mb(path: &Path) -> u64 {
+    std::process::Command::new("df")
+        .arg("-k")
+        .arg(path)
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|s| {
+            s.lines()
+                .nth(1)
+                .and_then(|l| l.split_whitespace().nth(3).map(str::to_string))
+        })
+        .and_then(|kb| kb.parse::<u64>().ok())
+        .map(|kb| kb / 1024)
+        .unwrap_or(0)
+}
+
+fn host_metrics(data_dir: &Path, started_at: Instant) -> HostMetrics {
+    let uptime_secs = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().map(str::to_string))
+        .and_then(|v| v.parse::<f64>().ok())
+        .map(|v| v as u64)
+        .unwrap_or_else(|| started_at.elapsed().as_secs());
+    let ram_available_mb = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("MemAvailable:"))
+                .and_then(|l| l.split_whitespace().nth(1).map(str::to_string))
+        })
+        .and_then(|kb| kb.parse::<u64>().ok())
+        .map(|kb| kb / 1024)
+        .unwrap_or(0);
+    let load_avg = std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().map(str::to_string))
+        .unwrap_or_else(|| "—".to_string());
+    HostMetrics {
+        model: "VPS (Docker)".to_string(),
+        uptime_secs,
+        ram_available_mb,
+        disk_free_mb: free_disk_mb(data_dir),
+        load_avg,
+    }
 }
 
 fn err_json(code: StatusCode, msg: &str) -> Response {
     (code, Json(serde_json::json!({"ok": false, "error": msg}))).into_response()
 }
 
+fn spawn_bot(state: &Arc<AppState>, token: String, owner_chat_id: i64, place: String) -> bool {
+    if BOT_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    let rt = Arc::clone(&state.rt);
+    let data_dir = state.data_dir.clone();
+    let started_at = state.started_at;
+    std::thread::Builder::new()
+        .name("nokcam-hub-bot".into())
+        .spawn(move || {
+            let metrics_dir = data_dir.clone();
+            let metrics = Arc::new(move || host_metrics(&metrics_dir, started_at));
+            let mut hub = HubBot::new(
+                HttpTransport::new(token),
+                rt,
+                owner_chat_id,
+                &place,
+                metrics,
+            );
+            let _ = hub.bot().transport().configure_menu();
+            let mut offset = 0i64;
+            loop {
+                match hub.bot().transport().get_updates(offset) {
+                    Ok(updates) => {
+                        if let Some(last) = updates.last() {
+                            offset = last.update_id + 1;
+                        }
+                        hub.handle_updates(&updates, now_ms());
+                    }
+                    Err(e) => {
+                        eprintln!("Ошибка опроса Telegram на VPS: {e}");
+                        std::thread::sleep(Duration::from_secs(5));
+                    }
+                }
+            }
+        })
+        .is_ok()
+}
+
 async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> {
-    let reg = state.registry.lock().expect("реестр не отравлен");
+    let rt = state.rt.lock().expect("ядро не отравлено");
+    let reg = &rt.devices;
     Json(StatusResponse {
         ok: true,
         system_id: reg.system_id.clone(),
@@ -108,20 +213,24 @@ async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> 
         pairing_active: reg.pairing_active(now_ms()),
         p2p_running: P2P_ADDR_JSON.get().is_some(),
         turn_running: TURN_RUNNING.load(std::sync::atomic::Ordering::Relaxed),
+        bot_running: BOT_STARTED.load(std::sync::atomic::Ordering::Relaxed),
     })
 }
 
 async fn get_devices(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let reg = state.registry.lock().expect("реестр не отравлен");
-    Json(serde_json::json!({"ok": true, "devices": reg.devices, "epoch": reg.current_epoch}))
+    let rt = state.rt.lock().expect("ядро не отравлено");
+    Json(
+        serde_json::json!({"ok": true, "devices": rt.devices.devices, "epoch": rt.devices.current_epoch}),
+    )
 }
 
 async fn create_offer(State(state): State<Arc<AppState>>) -> Response {
-    let mut reg = state.registry.lock().expect("реестр не отравлен");
-    let offer = reg.create_pairing_offer(now_ms());
-    let system_id = reg.system_id.clone();
-    drop(reg);
-    persist_registry(&state);
+    let (system_id, offer) = {
+        let mut rt = state.rt.lock().expect("ядро не отравлено");
+        let offer = rt.devices.create_pairing_offer(now_ms());
+        (rt.devices.system_id.clone(), offer)
+    };
+    persist_rt(&state);
     Json(serde_json::json!({
         "ok": true,
         "v": 1,
@@ -159,28 +268,36 @@ async fn pair(
             }
         }
     }
-    let mut reg = state.registry.lock().expect("реестр не отравлен");
-    match reg.accept_pairing(
-        nokcam_core::devices::PairingRequest {
-            code: &req.code,
-            device_name: &req.name,
-            public_key: &req.public_key,
-            address: Some(ip.clone()),
-            p2p_addr: req.p2p_addr,
-            profile: None,
-            role: req.role.unwrap_or_default(),
-            zone: "Основная".to_string(),
-        },
-        now,
-    ) {
+    let zone = req.zone.unwrap_or_else(|| "Основная".to_string());
+    let result = {
+        let mut rt = state.rt.lock().expect("ядро не отравлено");
+        rt.devices.accept_pairing(
+            PairingRequest {
+                code: &req.code,
+                device_name: &req.name,
+                public_key: &req.public_key,
+                address: Some(ip.clone()),
+                p2p_addr: req.p2p_addr,
+                profile: req.profile.and_then(|p| serde_json::from_str(&p).ok()),
+                role: req.role.unwrap_or_default(),
+                zone,
+            },
+            now,
+        )
+    };
+    match result {
         Ok((peer, ticket)) => {
             state.pair_failures.lock().expect("счётчик").remove(&ip);
-            drop(reg);
-            persist_registry(&state);
-            Json(serde_json::json!({"ok": true, "device": peer, "ticket": ticket})).into_response()
+            persist_rt(&state);
+            Json(serde_json::json!({
+                "ok": true,
+                "device": peer,
+                "ticket": ticket,
+                "hub_p2p": P2P_ADDR_JSON.get().cloned().unwrap_or_default(),
+            }))
+            .into_response()
         }
         Err(e) => {
-            drop(reg);
             let mut fails = state.pair_failures.lock().expect("счётчик");
             let entry = fails.entry(ip).or_insert((0, 0));
             entry.0 += 1;
@@ -190,12 +307,139 @@ async fn pair(
 }
 
 async fn ping(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let reg = state.registry.lock().expect("реестр не отравлен");
+    let rt = state.rt.lock().expect("ядро не отравлено");
     Json(serde_json::json!({
         "ok": true,
-        "epoch": reg.current_epoch,
-        "successor_order": reg.successor_order,
+        "epoch": rt.devices.current_epoch,
+        "successor_order": rt.devices.successor_order,
     }))
+}
+
+/// POST /ping от Android-камеры: телеметрия, состояние охраны и P2P-адрес.
+async fn ping_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<serde_json::Value>,
+) -> Response {
+    let token = headers
+        .get("x-nokcam-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let now = now_ms();
+    let mut auto_arm = None;
+    let mut unauthorized_name = None;
+    {
+        let mut rt = state.rt.lock().expect("ядро не отравлено");
+        if rt.devices.shared_secret.is_empty() || token != rt.devices.shared_secret {
+            return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        let dev_id = req.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
+        if dev_id.is_empty() {
+            return err_json(StatusCode::BAD_REQUEST, "device_id обязателен");
+        }
+        if let Some(p2p) = req.get("p2p_addr").and_then(|v| v.as_str()) {
+            rt.devices.update_peer_p2p_addr(dev_id, p2p, now);
+        }
+        if let Some(telemetry) = req.get("telemetry") {
+            if let Ok(t) = serde_json::from_value(telemetry.clone()) {
+                rt.devices.update_peer_telemetry(dev_id, t);
+            }
+        }
+        if let Some(armed) = req.get("guard_armed").and_then(|v| v.as_bool()) {
+            if !armed
+                && req
+                    .get("local_disarm_allowed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            {
+                rt.devices.set_peer_manual_guard(dev_id, true);
+            }
+            let changed = rt.devices.update_peer_guard(dev_id, armed, now);
+            if changed
+                && !armed
+                && rt.devices.guard_intent_armed
+                && matches!(rt.guard, nokcam_core::runtime::GuardMode::Armed { .. })
+            {
+                let manual = rt
+                    .devices
+                    .devices
+                    .iter()
+                    .any(|d| d.id == dev_id && d.manual_disarmed);
+                if !manual {
+                    rt.note_unauthorized_disarm(dev_id, now);
+                    unauthorized_name = rt
+                        .devices
+                        .devices
+                        .iter()
+                        .find(|d| d.id == dev_id)
+                        .map(|d| d.name.clone());
+                }
+            }
+            if !armed && rt.devices.should_auto_arm_peer(dev_id, true) {
+                auto_arm = rt
+                    .devices
+                    .devices
+                    .iter()
+                    .find(|d| d.id == dev_id)
+                    .map(|d| (d.id.clone(), d.address.clone()));
+            }
+        }
+        let _ = rt.persist();
+    }
+    if let Some((dev_id, Some(addr))) = auto_arm {
+        let secret = state
+            .rt
+            .lock()
+            .map(|rt| rt.devices.shared_secret.clone())
+            .unwrap_or_default();
+        std::thread::spawn(move || {
+            let _ = ureq::post(&format!("http://{addr}:47833/remote/guard"))
+                .header("X-Nokcam-Token", &secret)
+                .header("Content-Type", "application/json")
+                .send(
+                    serde_json::json!({"armed": true, "device_id": dev_id})
+                        .to_string()
+                        .as_bytes(),
+                );
+        });
+    }
+    if let Some(name) = unauthorized_name {
+        eprintln!("Предупреждение: камера «{name}» снята с охраны без команды владельца");
+    }
+    ping(State(state)).await.into_response()
+}
+
+async fn configure_bot(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<BotConfigRequest>,
+) -> Response {
+    let token = headers
+        .get("x-nokcam-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let (secret, default_place) = {
+        let rt = state.rt.lock().expect("ядро не отравлено");
+        (
+            rt.devices.shared_secret.clone(),
+            rt.settings.place_name.clone(),
+        )
+    };
+    if secret.is_empty() || token != secret {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if req.token.trim().is_empty() || req.owner_chat_id == 0 {
+        return err_json(StatusCode::BAD_REQUEST, "Нужны token и owner_chat_id");
+    }
+    let place = req.place.unwrap_or(default_place);
+    if spawn_bot(&state, req.token, req.owner_chat_id, place) {
+        Json(serde_json::json!({"ok": true})).into_response()
+    } else {
+        err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Не удалось запустить поток бота",
+        )
+    }
 }
 
 async fn post_event(
@@ -208,13 +452,14 @@ async fn post_event(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     {
-        let reg = state.registry.lock().expect("реестр не отравлен");
-        if reg.shared_secret.is_empty() || token != reg.shared_secret {
+        let mut rt = state.rt.lock().expect("ядро не отравлено");
+        if rt.devices.shared_secret.is_empty() || token != rt.devices.shared_secret {
             return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
         }
-        if !reg.devices.iter().any(|d| d.id == req.device_id) {
+        if !rt.devices.devices.iter().any(|d| d.id == req.device_id) {
             return err_json(StatusCode::FORBIDDEN, "Устройство отвязано от системы");
         }
+        rt.devices.mark_seen(&req.device_id, now_ms());
     }
     if req.event_seq > 0 {
         let key = format!("{}:{}", req.device_id, req.event_seq);
@@ -231,11 +476,7 @@ async fn post_event(
             let _ = std::fs::write(thumbs.join(format!("{}.jpg", req.device_id)), bytes);
         }
     }
-    {
-        let mut reg = state.registry.lock().expect("реестр не отравлен");
-        reg.mark_seen(&req.device_id, now);
-    }
-    persist_registry(&state);
+    persist_rt(&state);
     let line = serde_json::json!({
         "device_id": req.device_id,
         "event_seq": req.event_seq,
@@ -318,18 +559,36 @@ async fn main() {
     };
 
     let state = Arc::new(AppState {
-        registry: Mutex::new(load_registry(&data_dir)),
+        rt: Arc::new(Mutex::new(load_runtime(&data_dir))),
         data_dir: data_dir.clone(),
+        started_at: Instant::now(),
         seen_events: Mutex::new(HashSet::new()),
         pair_failures: Mutex::new(HashMap::new()),
     });
+
+    if let (Ok(tg_token), Ok(owner_id)) = (
+        std::env::var("NOKCAM_TG_TOKEN"),
+        std::env::var("NOKCAM_TG_OWNER_ID"),
+    ) {
+        if !tg_token.trim().is_empty() {
+            if let Ok(owner_chat_id) = owner_id.parse::<i64>() {
+                let place = state
+                    .rt
+                    .lock()
+                    .map(|rt| rt.settings.place_name.clone())
+                    .unwrap_or_default();
+                spawn_bot(&state, tg_token, owner_chat_id, place);
+            }
+        }
+    }
 
     let p2p_dir = data_dir.clone();
     let p2p_state = Arc::clone(&state);
     tokio::task::spawn_blocking(move || {
         let allow: nokcam_core::p2p::PeerAllowlist = Arc::new(move |peer_id| {
-            let reg = p2p_state.registry.lock().expect("реестр не отравлен");
-            reg.pairing_active(now_ms()) || reg.devices.iter().any(|d| d.public_key == peer_id)
+            let rt = p2p_state.rt.lock().expect("ядро не отравлено");
+            rt.devices.pairing_active(now_ms())
+                || rt.devices.devices.iter().any(|d| d.public_key == peer_id)
         });
         match nokcam_core::p2p::P2pNode::start(&p2p_dir, None, 47833, allow) {
             Ok(node) => {
@@ -347,10 +606,11 @@ async fn main() {
         .route("/api/status", get(get_status))
         .route("/api/devices", get(get_devices))
         .route("/api/pairing/offer", post(create_offer))
+        .route("/api/bot/configure", post(configure_bot))
         .route("/api/events", get(recent_events))
         .route("/pair", post(pair))
         .route("/event", post(post_event))
-        .route("/ping", get(ping))
+        .route("/ping", get(ping).post(ping_post))
         .fallback_service(ServeDir::new(ui_dir))
         .with_state(state);
 

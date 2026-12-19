@@ -127,6 +127,8 @@ object SshDeployer {
         passphrase: String = "",
         password: String = "",
         pinnedHostKey: String? = null,
+        tgToken: String = "",
+        tgOwnerId: Long = 0L,
     ): String {
         var session: Session? = null
         var composeStarted = false
@@ -146,7 +148,8 @@ object SshDeployer {
                 return JSONObject().put("ok", false).put("step", "clone").put("error", cloneOut).toString()
             }
 
-            val envContent = "NOKCAM_TURN_USER=nokcam\nNOKCAM_TURN_SECRET=$turnSecret\nNOKCAM_TURN_EXTERNAL_IP=$externalIp\n"
+            val envContent = "NOKCAM_TURN_USER=nokcam\nNOKCAM_TURN_SECRET=$turnSecret\nNOKCAM_TURN_EXTERNAL_IP=$externalIp\n" +
+                "NOKCAM_TG_TOKEN=$tgToken\nNOKCAM_TG_OWNER_ID=$tgOwnerId\n"
             val b64Env = android.util.Base64.encodeToString(envContent.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
             val (envCode, envOut) = exec(
                 session,

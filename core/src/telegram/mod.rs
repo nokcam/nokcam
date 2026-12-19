@@ -1,6 +1,7 @@
 //! Telegram Bot API: роли, приглашения, тревоги с кнопками и простая очередь (ТЗ, п. 5.5).
 //! Ядро общается с Telegram только через трейт `Transport`; в тестах используется локальный сервер.
 
+pub mod hub;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -10,9 +11,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use types::{AlertEvent, EventStatus, Invite, Person, Role};
+pub use types::{AlertEvent, EventStatus, Invite, Person, Role, Update};
 
-use types::{CallbackQuery, Update};
+use types::CallbackQuery;
 
 const CALLBACK_OK: &str = "ok";
 const CALLBACK_CONFIRM: &str = "confirm";
