@@ -152,18 +152,35 @@ object SshDeployer {
             if (!isRoot && exec(session, "command -v sudo").first != 0) {
                 return JSONObject().put("ok", false).put("error", "Для установки Docker нужен root или пользователь с sudo").toString()
             }
-            val script = "curl -fsSL https://get.docker.com -o /tmp/get-docker.sh || wget -qO /tmp/get-docker.sh https://get.docker.com"
-            val (dlCode, dlOut) = exec(session, script, timeoutMs = 60_000)
-            if (dlCode != 0) return JSONObject().put("ok", false).put("error", "Не удалось скачать get.docker.com: $dlOut").toString()
-            val (installCode, installOut) = exec(
-                session,
-                "$sudo sh /tmp/get-docker.sh && rm -f /tmp/get-docker.sh && $sudo systemctl enable --now docker",
-                timeoutMs = 420_000,
-            )
-            if (installCode != 0) {
-                return JSONObject().put("ok", false).put("error", "Ошибка установки Docker: ${installOut.takeLast(600)}").toString()
+            val hasEngine = exec(session, "docker --version").first == 0
+            if (!hasEngine) {
+                val script = "curl -fsSL https://get.docker.com -o /tmp/get-docker.sh || wget -qO /tmp/get-docker.sh https://get.docker.com"
+                val (dlCode, dlOut) = exec(session, script, timeoutMs = 60_000)
+                if (dlCode != 0) return JSONObject().put("ok", false).put("error", "Не удалось скачать get.docker.com: $dlOut").toString()
+                val (installCode, installOut) = exec(
+                    session,
+                    "$sudo sh /tmp/get-docker.sh && rm -f /tmp/get-docker.sh && $sudo systemctl enable --now docker",
+                    timeoutMs = 420_000,
+                )
+                if (installCode != 0) {
+                    return JSONObject().put("ok", false).put("error", "Ошибка установки Docker: ${installOut.takeLast(600)}").toString()
+                }
+                if (!isRoot) exec(session, "$sudo usermod -aG docker ${session.userName}", timeoutMs = 15_000)
             }
-            if (!isRoot) exec(session, "$sudo usermod -aG docker ${session.userName}", timeoutMs = 15_000)
+            // If only the Compose plugin is missing, install the official verified binary without replacing Docker.
+            if (exec(session, "docker compose version").first != 0) {
+                val arch = if (exec(session, "uname -m").second.trim() == "aarch64") "aarch64" else "x86_64"
+                val base = "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-$arch"
+                val installCompose = "$sudo mkdir -p /usr/local/lib/docker/cli-plugins && " +
+                    "(curl -fsSL '$base' -o /tmp/docker-compose && curl -fsSL '$base.sha256' -o /tmp/docker-compose.sha256) && " +
+                    "(cd /tmp && echo \"\$(cat /tmp/docker-compose.sha256 | awk '{print \$1}')  /tmp/docker-compose\" | sha256sum -c -) && " +
+                    "$sudo install -m 0755 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose && " +
+                    "rm -f /tmp/docker-compose /tmp/docker-compose.sha256"
+                val (compCode, compOut) = exec(session, installCompose, timeoutMs = 120_000)
+                if (compCode != 0) {
+                    return JSONObject().put("ok", false).put("error", "Не удалось установить плагин Docker Compose: ${compOut.takeLast(400)}").toString()
+                }
+            }
             val dockerCmd = if (isRoot) "docker" else "sudo -n docker"
             val (verifyCode, verifyOut) = exec(session, "$dockerCmd --version && $dockerCmd compose version")
             if (verifyCode != 0) {
