@@ -55,7 +55,7 @@ object AiModelManager {
         val lite0Ms = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("ai_lite0_ms", 0)
         var reason: String? = null
         if (ram < spec.minRamMb) {
-            reason = "Нужно от ${spec.minRamMb / 1024.0} ГБ ОЗУ, на устройстве ${"%.1f".format(ram / 1024.0)} ГБ"
+            reason = "Нужно от ${"%.1f".format(spec.minRamMb / 1024.0)} ГБ ОЗУ, на устройстве ${"%.1f".format(ram / 1024.0)} ГБ"
         } else if (lite0Ms > 0 && lite0Ms > spec.maxLite0Ms) {
             reason = "Процессор слишком медленный для надёжной работы этой модели (Lite0: $lite0Ms мс)"
         }
