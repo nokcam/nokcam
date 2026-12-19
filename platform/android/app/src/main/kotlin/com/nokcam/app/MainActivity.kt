@@ -1248,11 +1248,13 @@ class MainActivity : FragmentActivity() {
                 .put("detail", when {
                     !ru -> when {
                         hot -> "Device is overheating (${pwr.tempC.toInt()} °C) — move out of direct sunlight"
+                        !pwr.hasBattery -> "External power (no battery installed)"
                         pwr.insufficient -> "Weak cable: battery drains while plugged in (${pwr.levelPct}%). Plug into a wall outlet"
                         pwr.plugged -> "Charging · ${pwr.levelPct}%"
                         else -> "On battery · ${pwr.levelPct}%"
                     }
                     hot -> "Устройство перегревается (${pwr.tempC.toInt()} °C) — уберите с солнца"
+                    !pwr.hasBattery -> "Внешнее питание (аккумулятор извлечён)"
                     pwr.insufficient -> "Кабель даёт мало энергии: заряд падает даже на зарядке (${pwr.levelPct} %). Подключите к розетке"
                     pwr.plugged -> "На зарядке · ${pwr.levelPct} %"
                     else -> "От батареи · ${pwr.levelPct} %"

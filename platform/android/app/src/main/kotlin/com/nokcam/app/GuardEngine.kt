@@ -1051,6 +1051,7 @@ object GuardEngine {
             val pwr = readPowerStatusCached()
             updateLowBatterySleep(ctx, pwr, guardMode)
             val pwrText = when {
+                !pwr.hasBattery -> "Внешнее питание · без аккумулятора"
                 pwr.insufficient -> "⚠️ Кабель не справляется: ${pwr.levelPct} %"
                 pwr.plugged -> "На зарядке · ${pwr.levelPct} %"
                 else -> "От батареи · ${pwr.levelPct} %"
@@ -2013,7 +2014,13 @@ object GuardEngine {
     }
 
     /** Состояние питания: если на кабеле (например, USB ноутбука) заряд падает — кабель не справляется. */
-    data class PowerStatus(val levelPct: Int, val plugged: Boolean, val insufficient: Boolean, val tempC: Float)
+    data class PowerStatus(
+        val levelPct: Int,
+        val plugged: Boolean,
+        val insufficient: Boolean,
+        val tempC: Float,
+        val hasBattery: Boolean = true,
+    )
 
     @Volatile private var lowBatterySleep = false
     fun isLowBatterySleep(): Boolean = lowBatterySleep
@@ -2102,12 +2109,19 @@ object GuardEngine {
         val pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
         val props = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
         val status = props?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val plugged = (props?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        val hasBattery = props?.getBooleanExtra(android.os.BatteryManager.EXTRA_PRESENT, true) ?: true
+        // Devices with a removed battery (powered directly from a USB adapter) may report a stuck low
+        // percentage and plugged=0: treat a missing battery as mains power so it never enters deep sleep.
+        val rawPlugged = (props?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        val plugged = rawPlugged || !hasBattery
         val temp = (props?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
         val prefs = ctx.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         var insufficient = prefs.getBoolean("insufficient", false)
-        if (!plugged || pct >= 95) {
+        if (!hasBattery) {
+            prefs.edit().putLong("plugged_since", 0L).putBoolean("insufficient", false).apply()
+            insufficient = false
+        } else if (!plugged || pct >= 95) {
             prefs.edit().putLong("plugged_since", 0L).putInt("start_level", pct).putBoolean("insufficient", false).apply()
             insufficient = false
         } else if (status == android.os.BatteryManager.BATTERY_STATUS_CHARGING || status == android.os.BatteryManager.BATTERY_STATUS_FULL) {
@@ -2129,7 +2143,7 @@ object GuardEngine {
                 }
             }
         }
-        return PowerStatus(pct, plugged, insufficient, temp)
+        return PowerStatus(pct, plugged, insufficient, temp, hasBattery)
     }
 
     private class ServiceLifecycleOwner : LifecycleOwner {        private val registry = LifecycleRegistry(this)
