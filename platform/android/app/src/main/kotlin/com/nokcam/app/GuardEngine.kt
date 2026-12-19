@@ -1438,6 +1438,13 @@ object GuardEngine {
             Log.w("nokcam", "Ошибка синхронизации состояния ядра", e)
         }
 
+        // VPS hub health sync and senior-node failover run independently of Telegram configuration.
+        val isLocalHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .getString("local_role", "Hub") == "Hub"
+        if (isLocalHub && (isVpsHubActive(ctx) || isVpsFailedOver(ctx))) {
+            tgExecutor.execute { syncVpsHub(ctx) }
+        }
+
         val token = SecretStore(ctx).getToken()
         val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
         val ownerId = prefs.getLong("owner_chat_id", 0L)
@@ -1521,12 +1528,7 @@ object GuardEngine {
 
                 // While a VPS head node owns the Telegram bot, only the VPS polls getUpdates (avoids 409 Conflict).
                 if (isVpsHubActive(ctx)) {
-                    syncVpsHub(ctx)
                     return@execute
-                }
-                if (isVpsFailedOver(ctx)) {
-                    // The VPS is the senior node: probe its recovery once a minute while we poll locally.
-                    syncVpsHub(ctx)
                 }
 
                 val response = org.json.JSONObject(NativeBridge.pollTelegram(token, ownerId, offset))
