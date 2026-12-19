@@ -557,9 +557,9 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
-        fun testVpsSsh(host: String, port: Int, user: String, privateKeyPem: String, passphrase: String): String {
-            if (host.isBlank() || user.isBlank() || !privateKeyPem.contains("PRIVATE KEY")) {
-                return org.json.JSONObject().put("ok", false).put("error", "Укажите адрес, пользователя и приватный ключ PEM/OpenSSH").toString()
+        fun testVpsSsh(host: String, port: Int, user: String, privateKeyPem: String, passphrase: String, password: String): String {
+            if (host.isBlank() || user.isBlank() || (!privateKeyPem.contains("PRIVATE KEY") && password.isEmpty())) {
+                return org.json.JSONObject().put("ok", false).put("error", "Укажите адрес, пользователя и пароль SSH или приватный ключ").toString()
             }
             return try {
                 secretStore.putSecret("vps_host", host.trim())
@@ -567,7 +567,12 @@ class MainActivity : FragmentActivity() {
                 secretStore.putSecret("vps_user", user.trim())
                 secretStore.putSecret("vps_key", privateKeyPem)
                 secretStore.putSecret("vps_passphrase", passphrase)
-                SshDeployer.testConnection(host.trim(), port.coerceIn(1, 65535), user.trim(), privateKeyPem, passphrase)
+                secretStore.putSecret("vps_password", password)
+                SshDeployer.testConnection(
+                    host.trim(), port.coerceIn(1, 65535), user.trim(), privateKeyPem, passphrase, password,
+                    pinnedHostKey = secretStore.getSecret("vps_host_key"),
+                    onHostKey = { fp -> secretStore.putSecret("vps_host_key", fp) },
+                )
             } catch (e: Exception) {
                 org.json.JSONObject().put("ok", false).put("error", e.message ?: "error").toString()
             }
@@ -580,10 +585,29 @@ class MainActivity : FragmentActivity() {
             val user = secretStore.getSecret("vps_user").orEmpty()
             val key = secretStore.getSecret("vps_key").orEmpty()
             val passphrase = secretStore.getSecret("vps_passphrase").orEmpty()
-            if (host.isEmpty() || user.isEmpty() || key.isEmpty()) {
+            val password = secretStore.getSecret("vps_password").orEmpty()
+            if (host.isEmpty() || user.isEmpty() || (key.isEmpty() && password.isEmpty())) {
                 return org.json.JSONObject().put("ok", false).put("error", "Сначала проверьте подключение к VPS").toString()
             }
-            return SshDeployer.deploy(host, port, user, key, passphrase)
+            return SshDeployer.deploy(host, port, user, key, passphrase, password, secretStore.getSecret("vps_host_key"))
+        }
+
+        @JavascriptInterface
+        fun exportVpsToken(): String {
+            val host = secretStore.getSecret("vps_host").orEmpty()
+            if (host.isEmpty()) return ""
+            val payload = org.json.JSONObject()
+                .put("host", host)
+                .put("port", secretStore.getSecret("vps_port")?.toIntOrNull() ?: 22)
+                .put("user", secretStore.getSecret("vps_user").orEmpty())
+                .put("password", secretStore.getSecret("vps_password").orEmpty())
+                .put("key", secretStore.getSecret("vps_key").orEmpty())
+                .put("passphrase", secretStore.getSecret("vps_passphrase").orEmpty())
+                .toString()
+            return "NOKVPS1:" + android.util.Base64.encodeToString(
+                payload.toByteArray(Charsets.UTF_8),
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING,
+            )
         }
 
         @JavascriptInterface

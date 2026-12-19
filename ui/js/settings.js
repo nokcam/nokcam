@@ -507,15 +507,25 @@
     },
     openVpsSheet: function () {
       var ru = state.lang === "ru";
+      state.vpsAuthMode = state.vpsAuthMode || "password";
+      var byPass = state.vpsAuthMode !== "key";
       NK.openSheet(
         '<h2>' + (ru ? "Головной узел на своём VPS" : "Hub on your own VPS") + '</h2>' +
-        '<p class="muted">' + (ru ? "Установим Docker-стек (Rust-головной + coturn) в ~/nokcam. При сбое выполним автоматический откат. Ключ хранится только в защищённом хранилище Android." : "Deploys the Docker stack (Rust hub + coturn) into ~/nokcam with automatic rollback on failure.") + '</p>' +
+        '<p class="muted">' + (ru ? "Три шага: введите данные → проверим SSH и Docker → установим стек в ~/nokcam с автоматическим откатом при сбое. Данные хранятся в защищённом хранилище Android." : "Three steps: enter credentials → test SSH & Docker → deploy into ~/nokcam with automatic rollback. Credentials stay in Android Keystore.") + '</p>' +
         '<div id="vpsStep1">' +
-          '<label class="field-label">' + (ru ? "Адрес VPS (IP или домен)" : "VPS address (IP or domain)") + '</label><input type="text" id="vpsHost" placeholder="203.0.113.10">' +
-          '<label class="field-label">' + (ru ? "SSH-порт" : "SSH port") + '</label><input type="number" id="vpsPort" value="22" min="1" max="65535">' +
-          '<label class="field-label">' + (ru ? "Пользователь" : "User") + '</label><input type="text" id="vpsUser" placeholder="ubuntu">' +
-          '<label class="field-label">' + (ru ? "Приватный ключ (PEM / OpenSSH)" : "Private key (PEM / OpenSSH)") + '</label><textarea id="vpsKey" rows="5" style="width:100%" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>' +
-          '<label class="field-label">' + (ru ? "Парольная фраза ключа (если задана)" : "Key passphrase (if set)") + '</label><input type="password" id="vpsPassphrase" autocomplete="off">' +
+          '<div class="chips"><button class="chip ' + (byPass ? "active" : "") + '" onclick="NokcamUI.setVpsAuth(\'password\')">' + (ru ? "По паролю" : "Password") + '</button>' +
+          '<button class="chip ' + (!byPass ? "active" : "") + '" onclick="NokcamUI.setVpsAuth(\'key\')">' + (ru ? "По ключу" : "SSH key") + '</button>' +
+          '<button class="chip" onclick="NokcamUI.toggleVpsTokenImport()">' + (ru ? "Импорт токеном" : "Import token") + '</button></div>' +
+          (state.vpsTokenImport
+            ? '<label class="field-label">NOKVPS1:…</label><textarea id="vpsToken" rows="3" style="width:100%" placeholder="NOKVPS1:eyJ..."></textarea><button class="btn sm secondary" onclick="NokcamUI.importVpsToken()">' + (ru ? "Заполнить из токена" : "Fill from token") + '</button>'
+            : "") +
+          '<label class="field-label">' + (ru ? "Адрес VPS (IP или домен)" : "VPS address (IP or domain)") + '</label><input type="text" id="vpsHost" placeholder="203.0.113.10" value="' + esc(state.vpsDraft && state.vpsDraft.host || "") + '">' +
+          '<label class="field-label">' + (ru ? "SSH-порт" : "SSH port") + '</label><input type="number" id="vpsPort" value="' + esc(state.vpsDraft && state.vpsDraft.port || "22") + '" min="1" max="65535">' +
+          '<label class="field-label">' + (ru ? "Пользователь" : "User") + '</label><input type="text" id="vpsUser" placeholder="root" value="' + esc(state.vpsDraft && state.vpsDraft.user || "") + '">' +
+          (byPass
+            ? '<label class="field-label">' + (ru ? "Пароль SSH" : "SSH password") + '</label><input type="password" id="vpsPassword" autocomplete="off" value="' + esc(state.vpsDraft && state.vpsDraft.password || "") + '">'
+            : '<label class="field-label">' + (ru ? "Приватный ключ (PEM / OpenSSH)" : "Private key (PEM / OpenSSH)") + '</label><textarea id="vpsKey" rows="5" style="width:100%" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----">' + esc(state.vpsDraft && state.vpsDraft.key || "") + '</textarea>' +
+              '<label class="field-label">' + (ru ? "Парольная фраза ключа (если задана)" : "Key passphrase (if set)") + '</label><input type="password" id="vpsPassphrase" autocomplete="off">') +
           '<p id="vpsMsg" class="muted"></p>' +
           '<button class="btn" onclick="NokcamUI.testVps()">' + (ru ? "1. Проверить SSH и Docker" : "1. Test SSH & Docker") + '</button>' +
           '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>' +
@@ -528,17 +538,39 @@
         '</div>'
       );
     },
+    setVpsAuth: function (mode) { state.vpsAuthMode = mode; NokcamUI.openVpsSheet(); },
+    toggleVpsTokenImport: function () { state.vpsTokenImport = !state.vpsTokenImport; NokcamUI.openVpsSheet(); },
+    importVpsToken: function () {
+      var ru = state.lang === "ru";
+      var raw = ((document.getElementById("vpsToken") || {}).value || "").trim();
+      try {
+        if (raw.indexOf("NOKVPS1:") !== 0) throw new Error("bad prefix");
+        var b64 = raw.substring(8).replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4) b64 += "=";
+        var bin = atob(b64);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        var obj = JSON.parse(new TextDecoder("utf-8").decode(bytes));
+        state.vpsDraft = obj;
+        state.vpsAuthMode = obj.key ? "key" : "password";
+        state.vpsTokenImport = false;
+        NokcamUI.openVpsSheet();
+      } catch (e) { NK.toast(ru ? "Не удалось прочитать токен NOKVPS1" : "Invalid NOKVPS1 token"); }
+    },
     testVps: function () {
       var ru = state.lang === "ru";
       var host = (document.getElementById("vpsHost") || {}).value || "";
       var port = parseInt((document.getElementById("vpsPort") || {}).value || "22", 10);
       var user = (document.getElementById("vpsUser") || {}).value || "";
-      var key = (document.getElementById("vpsKey") || {}).value || "";
+      var keyEl = document.getElementById("vpsKey");
+      var passEl = document.getElementById("vpsPassword");
+      var key = keyEl ? keyEl.value : "";
+      var password = passEl ? passEl.value : "";
       var passphrase = (document.getElementById("vpsPassphrase") || {}).value || "";
       var msg = document.getElementById("vpsMsg");
       if (msg) msg.textContent = ru ? "Подключаемся…" : "Connecting…";
       setTimeout(function () {
-        var res = JSON.parse(bridge.testVpsSsh(host.trim(), port, user.trim(), key, passphrase));
+        var res = JSON.parse(bridge.testVpsSsh(host.trim(), port, user.trim(), key, passphrase, password));
         if (res.ok) {
           document.getElementById("vpsStep1").style.display = "none";
           document.getElementById("vpsStep2").style.display = "block";
