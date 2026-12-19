@@ -100,33 +100,50 @@ object AiModelManager {
         return try {
             val dir = File(ctx.filesDir, "ai_models").apply { mkdirs() }
             val tmp = File(dir, "${spec.id}.part")
-            var conn: HttpURLConnection? = null
-            try {
-                conn = (URL(spec.downloadUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    instanceFollowRedirects = true
-                }
-                val code = conn.responseCode
-                if (code !in 200..299) throw java.io.IOException("HTTP $code при загрузке модели")
-                conn.inputStream.use { input ->
-                    BufferedInputStream(input).use { buffered ->
-                        buffered.mark(4)
-                        val head = ByteArray(2)
-                        buffered.read(head)
-                        buffered.reset()
-                        val stream = if (head[0] == 0x1F.toByte() && head[1] == 0x8B.toByte()) {
-                            GZIPInputStream(buffered)
-                        } else {
-                            buffered
-                        }
-                        FileOutputStream(tmp).use { out -> stream.copyTo(out, 64 * 1024) }
+            // Перебираем независимые зеркала (свой сайт → GitHub Release → Kaggle): блокировка одного региона не ломает установку.
+            var lastError: Exception? = null
+            var downloaded = false
+            for (mirror in spec.downloadUrls) {
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (URL(mirror).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15_000
+                        readTimeout = 30_000
+                        instanceFollowRedirects = true
                     }
+                    val code = conn.responseCode
+                    if (code !in 200..299) throw java.io.IOException("HTTP $code")
+                    conn.inputStream.use { input ->
+                        BufferedInputStream(input).use { buffered ->
+                            buffered.mark(4)
+                            val head = ByteArray(2)
+                            buffered.read(head)
+                            buffered.reset()
+                            val stream = if (head[0] == 0x1F.toByte() && head[1] == 0x8B.toByte()) {
+                                GZIPInputStream(buffered)
+                            } else {
+                                buffered
+                            }
+                            FileOutputStream(tmp).use { out -> stream.copyTo(out, 64 * 1024) }
+                        }
+                    }
+                    downloaded = true
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w(TAG, "Зеркало модели недоступно (${URL(mirror).host}): ${e.message}")
+                } finally {
+                    conn?.disconnect()
                 }
-            } finally {
-                conn?.disconnect()
             }
-            val extracted = extractTfliteFromTar(tmp)
+            if (!downloaded) throw (lastError ?: java.io.IOException("Все зеркала модели недоступны"))
+            // Принимаем как сырой .tflite (зеркало на сайте/GitHub), так и TAR-архив (Kaggle).
+            val rawBytes = tmp.readBytes()
+            val extracted = if (rawBytes.size.toLong() == spec.sizeBytes) {
+                rawBytes
+            } else {
+                extractTfliteFromTar(tmp)
+            }
             if (extracted.size.toLong() != spec.sizeBytes) {
                 throw java.io.IOException("Размер модели ${extracted.size} != ${spec.sizeBytes}")
             }
