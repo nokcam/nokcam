@@ -27,6 +27,7 @@ pub mod tamper;
 pub mod telegram;
 pub mod update;
 pub mod vault;
+pub mod webhook;
 pub mod wizard;
 
 /// Версия ядра, совпадает с версией пакета в Cargo.toml.

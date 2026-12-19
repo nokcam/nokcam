@@ -1384,7 +1384,15 @@ mod tests {
     type MockDavFiles = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 
     /// Минимальный WebDAV-сервер в памяти для проверки реальных HTTP-запросов ядра.
-    fn spawn_webdav_server(password: &'static str) -> (String, MockDavFiles) {
+    fn spawn_webdav_server(
+        password: &'static str,
+    ) -> (
+        String,
+        MockDavFiles,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let full_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let full_clone = full_flag.clone();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let files = Arc::new(Mutex::new(HashMap::new()));
@@ -1395,6 +1403,7 @@ mod tests {
                 let Ok(mut s) = stream else { break };
                 let store = Arc::clone(&store);
                 let expected_auth = expected_auth.clone();
+                let full_flag = full_clone.clone();
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(s.try_clone().unwrap());
                     let mut first = String::new();
@@ -1434,8 +1443,12 @@ mod tests {
                         match method.as_str() {
                             "MKCOL" => "201 Created",
                             "PUT" => {
-                                store.lock().unwrap().insert(path.clone(), body);
-                                "201 Created"
+                                if full_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                                    "507 Insufficient Storage"
+                                } else {
+                                    store.lock().unwrap().insert(path.clone(), body);
+                                    "201 Created"
+                                }
                             }
                             "GET" => {
                                 if store.lock().unwrap().contains_key(&path) {
@@ -1470,7 +1483,7 @@ mod tests {
                 });
             }
         });
-        (format!("http://{addr}"), files)
+        (format!("http://{addr}"), files, full_flag)
     }
 
     fn webdav_target(url: &str, pass: &str) -> BackupTarget {
@@ -1497,7 +1510,10 @@ mod tests {
 
     #[test]
     fn webdav_probe_queue_and_retention_work_end_to_end() {
-        let (url, remote) = spawn_webdav_server("secret");
+        let (url, remote) = {
+            let (u, r, _) = spawn_webdav_server("secret");
+            (u, r)
+        };
         let tmp = TempDir::new().unwrap();
         let store = BackupStore::new(tmp.path());
         let target = webdav_target(&url, "secret");
@@ -1573,7 +1589,10 @@ mod tests {
 
     #[test]
     fn encrypted_copy_uploads_nke_and_restores_via_mnemonic() {
-        let (url, remote) = spawn_webdav_server("secret");
+        let (url, remote) = {
+            let (u, r, _) = spawn_webdav_server("secret");
+            (u, r)
+        };
         let tmp = TempDir::new().unwrap();
         let store = BackupStore::new(tmp.path());
         let mut target = webdav_target(&url, "secret");
@@ -1806,33 +1825,13 @@ mod tests {
         let fallback = select_pool_target(&state, "google", Some("g1"), true).unwrap();
         assert_eq!(fallback.id, "g2");
 
-        // Проверяем сам перелив в process_queue через mock WebDAV с ответом 507.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let hit = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let hit_clone = hit.clone();
-        std::thread::spawn(move || {
-            for _ in 0..3 {
-                if let Ok((mut s, _)) = listener.accept() {
-                    use std::io::{Read, Write};
-                    let mut buf = [0u8; 4096];
-                    let n = s.read(&mut buf).unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    if req.starts_with("PUT") {
-                        hit_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let _ = s.write_all(b"HTTP/1.1 507 Insufficient Storage\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                        break;
-                    }
-                    let _ = s.write_all(
-                        b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
-                }
-            }
-        });
+        // Проверяем сам перелив в process_queue через тестовый WebDAV с ответом 507.
+        let (url507, _, full_flag) = spawn_webdav_server("secret");
+        full_flag.store(true, std::sync::atomic::Ordering::Relaxed);
         state.targets[0].config = BackupTargetConfig::WebDav(WebDavConfig {
-            url: format!("http://{addr}"),
-            username: "u".into(),
-            password: "p".into(),
+            url: url507,
+            username: "user".into(),
+            password: "secret".into(),
             root_path: String::new(),
         });
         state.health.get_mut("g2").unwrap().status = HealthStatus::Healthy;
