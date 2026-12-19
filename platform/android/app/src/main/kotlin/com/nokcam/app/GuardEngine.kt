@@ -596,6 +596,7 @@ object GuardEngine {
             val secret = SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
             if (systemId.isBlank() || secret.isBlank()) return null
             val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+            val placeName = org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name", "")
             val peers = org.json.JSONArray()
             if (devices != null) {
                 for (i in 0 until devices.length()) {
@@ -610,7 +611,7 @@ object GuardEngine {
                 .put("epoch", sync.optLong("epoch", 1L) + 1L)
                 .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray())
                 .put("peers", peers)
-                .put("place_name", sync.optString("place_name", ""))
+                .put("place_name", placeName)
         } catch (e: Exception) {
             Log.w("nokcam", "Failed to build VPS hub snapshot: ${e.message}")
             null
