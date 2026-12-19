@@ -4,8 +4,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY core ./core
 COPY platform/desktop ./platform/desktop
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo build --release -p nokcam-desktop
+RUN cargo build --release -p nokcam-desktop
 
 FROM debian:bookworm-slim
 RUN apt-get update \
