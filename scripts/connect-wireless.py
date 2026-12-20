@@ -29,8 +29,9 @@ def adb(adb_path: str, *args: str, timeout: int = 15) -> str:
     return (proc.stdout + "\n" + proc.stderr).strip()
 
 
-def find_mdns_endpoint(adb_path: str, ip: str | None, serial: str | None) -> str | None:
+def find_mdns_endpoints(adb_path: str, ip: str | None, serial: str | None) -> list[str]:
     output = adb(adb_path, "mdns", "services", timeout=10)
+    endpoints: list[str] = []
     for line in output.splitlines():
         if "_adb-tls-connect._tcp" not in line:
             continue
@@ -41,8 +42,24 @@ def find_mdns_endpoint(adb_path: str, ip: str | None, serial: str | None) -> str
         elif ip and f"{ip}:" not in line:
             continue
         match = re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}:\d+\b", line)
-        if match:
-            return match.group(0)
+        if match and match.group(0) not in endpoints:
+            endpoints.append(match.group(0))
+    return endpoints
+
+
+def connect_first_alive(adb_path: str, endpoints: list[str]) -> str | None:
+    for endpoint in endpoints:
+        state = adb(adb_path, "-s", endpoint, "get-state", timeout=5)
+        if state.strip() == "device":
+            return endpoint
+        # Drop stale/offline mDNS cache entries (HyperOS keeps the previous port in mDNS).
+        adb(adb_path, "disconnect", endpoint, timeout=5)
+        out = adb(adb_path, "connect", endpoint, timeout=8)
+        if "connected to" not in out:
+            continue
+        if adb(adb_path, "-s", endpoint, "get-state", timeout=5).strip() == "device":
+            return endpoint
+        adb(adb_path, "disconnect", endpoint, timeout=5)
     return None
 
 
@@ -55,9 +72,9 @@ def main() -> int:
     parser.add_argument("--no-keep-awake", action="store_true", help="Do not change screen keep-awake settings")
     args = parser.parse_args()
 
-    endpoint = find_mdns_endpoint(args.adb, args.ip, args.serial)
-    if not endpoint:
-        target_desc = args.ip or args.serial
+    endpoints = find_mdns_endpoints(args.adb, args.ip, args.serial)
+    target_desc = args.ip or args.serial
+    if not endpoints:
         print(
             f"_adb-tls-connect port for {target_desc} not found via mDNS. "
             "Unlock the phone screen once and re-run the command.",
@@ -65,8 +82,11 @@ def main() -> int:
         )
         return 1
 
-    print(adb(args.adb, "connect", endpoint))
-    serial = endpoint
+    serial = connect_first_alive(args.adb, endpoints)
+    if not serial:
+        print(f"None of the mDNS endpoints for {target_desc} accepted an ADB connection.", file=sys.stderr)
+        return 1
+    print(f"Connected: {serial}")
     # Wake the screen and dismiss the unsecured keyguard after connecting.
     adb(args.adb, "-s", serial, "shell", "input", "keyevent", "224")
     adb(args.adb, "-s", serial, "shell", "wm", "dismiss-keyguard")
