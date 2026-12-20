@@ -31,6 +31,9 @@ object PerimeterManager {
                 return
             }
             if (HotspotManager.isHosting()) return
+            if (!ctx.getSharedPreferences("nokcam_hotspot", Context.MODE_PRIVATE)
+                    .getBoolean("experimental_enabled", false)
+            ) return
             if (amFirstSuccessor(ctx)) {
                 Log.i(TAG, "Роутер молчит более 10 минут — поднимаем аварийную точку доступа")
                 val sys = runCatching { JSONObject(NativeBridge.getHubSyncJson()).optString("system_id") }.getOrDefault("nokcam")
@@ -39,9 +42,14 @@ object PerimeterManager {
                         SecretStore(ctx).putSecret("perimeter_ap_pass", it)
                     }
                 val ssid = "NOKCAM-" + sys.takeLast(4).uppercase()
-                HotspotManager.startHosting(ctx, ssid, pass) { creds ->
+                HotspotManager.startHosting(ctx, ssid, pass, onCredentials = { creds ->
+                    val p = ctx.getSharedPreferences("nokcam_hotspot", Context.MODE_PRIVATE)
+                    p.edit().putInt("host_started_count", p.getInt("host_started_count", 0) + 1).apply()
                     Log.i(TAG, "Аварийная сеть ${creds.optString("ssid")} готова, ожидаем камеры")
-                }
+                }, onFailed = {
+                    val p = ctx.getSharedPreferences("nokcam_hotspot", Context.MODE_PRIVATE)
+                    p.edit().putInt("host_failed_count", p.getInt("host_failed_count", 0) + 1).apply()
+                })
             } else {
                 Log.i(TAG, "Роутер молчит, но подъём сети закреплён за первым живым преемником")
             }

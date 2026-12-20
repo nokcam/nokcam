@@ -95,6 +95,30 @@
           ? "⚠️ Установлен PIN/биометрия экрана: Android 14+ требует одной разблокировки после перезагрузки. Для стационарной камеры рекомендуем «Свайп без PIN» (внутренний PIN nokcam сохранится)."
           : "⚠️ Screen PIN/biometrics set: Android 14+ requires one unlock after reboot. For a stationary camera, use swipe-only lock.") + '</p>'
         : "";
+      var apBody = "";
+      if (bridge.getOfflinePerimeterConfig) {
+        var ap = JSON.parse(bridge.getOfflinePerimeterConfig());
+        var tierText = {
+          ble_plus_silent_hotspot: ru ? "BLE + автоматическая локальная точка (Android 8–9)" : "BLE + automatic local hotspot (Android 8–9)",
+          ble_plus_preapproved_hotspot: ru ? "BLE + точка доступа после разового согласования (Android 10+)" : "BLE + hotspot after one-time approval (Android 10+)",
+          ble_only: ru ? "Только BLE-координация и локальная запись" : "BLE coordination + local recording only",
+          local_only: ru ? "Только локальная запись с синхронизацией после возврата сети" : "Local recording with deferred sync only"
+        }[ap.tier] || ap.tier;
+        apBody = '<p class="muted" style="margin:0 0 6px">' + esc(tierText) + '</p>' +
+          permItem(ru ? "Bluetooth LE для резервных тревог" : "Bluetooth LE for fallback alerts", !!ap.ble_supported) +
+          permItem(ru ? "Разрешения «Устройства поблизости» / геолокация" : "Nearby devices / location permission", !!ap.permissions_granted) +
+          (ap.needs_location_toggle ? permItem(ru ? "Системная геолокация включена (нужна для точки на Android 8–12)" : "System location enabled (required on Android 8–12)", false, "location", ru ? "Включить" : "Enable") : "") +
+          '<div class="row"><span class="label">' + (ru ? "Включить экспериментальный резерв" : "Enable experimental fallback") + '</span>' +
+          toggleHtml(!!ap.enabled, "NokcamUI.toggleOfflinePerimeter()") + '</div>' +
+          (ap.enabled
+            ? '<div class="row"><span class="label">' + (ru ? "Делиться обезличенной статистикой совместимости" : "Share anonymous compatibility stats") +
+              '<span class="sub">' + (ru ? "Только модель, Android и факт успеха/сбоя. Без имён сетей, паролей и IP." : "Model, Android version and success/failure only. No SSIDs, passwords or IPs.") + '</span></span>' +
+              toggleHtml(!!ap.shareStats, "NokcamUI.toggleOfflineStats()") + '</div>' +
+              '<p class="muted" style="margin:6px 0 0">' + (ru
+                ? "При пропадании роутера более чем на 10 минут старший узел поднимет локальную сеть для связи камер. На Android 10+ система может запросить однократное подтверждение сети."
+                : "After 10 min of router loss, the senior node hosts a local network for the cameras. Android 10+ may ask for one-time network approval.") + '</p>'
+            : "");
+      }
       return '<div class="card"><h2>' + (ru ? "Автономность и фоновая работа" : "Autonomy & background") + '</h2>' +
         '<div class="row"><span class="label">' + statusIcon + ' ' + statusText + '<span class="sub">' + esc(adv.manufacturer + " " + adv.model) +
         (adv.knownModel ? " · " + (ru ? "в базе" : "known") : "") + (adv.rooted ? " · root" : "") + '</span></span></div>' +
@@ -106,7 +130,8 @@
           '<button class="btn sm secondary" onclick="NokcamUI.requestBattery()">' + (ru ? "Без ограничений батареи" : "Unrestricted battery") + '</button>' +
           (adv.autostartRequired ? '<button class="btn sm secondary" onclick="NokcamUI.openOem(\'autostart\')">' + (ru ? "Открыть автозапуск" : "Open autostart") + '</button>' : "") +
           (bridge && bridge.getDiagnosticReport ? '<button class="btn sm ghost" onclick="NokcamUI.previewDiagnostic()">' + (ru ? "Отчёт о совместимости" : "Compatibility report") + '</button>' : "") +
-        '</div>' + accItem("em", ru ? "Резерв без интернета: SMS и звонок" : "Offline fallback: SMS & call", emBody) + '</div>';
+        '</div>' + accItem("em", ru ? "Резерв без интернета: SMS и звонок" : "Offline fallback: SMS & call", emBody) +
+          (apBody ? accItem("offlineAp", ru ? "Локальная точка доступа с интернетом или без него (экспериментально)" : "Local hotspot with or without internet (experimental)", apBody) : "") + '</div>';
     } catch (e) { return ""; }
   }
 
@@ -1884,6 +1909,16 @@
       if (bridge && bridge.saveEmergencyConfig) {
         bridge.saveEmergencyConfig(!em.enabled, em.smsNumbers || "", em.callNumber || "", em.trustedNumbers || "");
       }
+      NK.render();
+    },
+    toggleOfflinePerimeter: function () {
+      var ap = bridge && bridge.getOfflinePerimeterConfig ? JSON.parse(bridge.getOfflinePerimeterConfig()) : {};
+      if (bridge && bridge.setOfflinePerimeterConfig) bridge.setOfflinePerimeterConfig(!ap.enabled, !!ap.shareStats);
+      NK.render();
+    },
+    toggleOfflineStats: function () {
+      var ap = bridge && bridge.getOfflinePerimeterConfig ? JSON.parse(bridge.getOfflinePerimeterConfig()) : {};
+      if (bridge && bridge.setOfflinePerimeterConfig) bridge.setOfflinePerimeterConfig(!!ap.enabled, !ap.shareStats);
       NK.render();
     },
     saveEmergency: function () {

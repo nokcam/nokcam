@@ -34,7 +34,13 @@ object HotspotManager {
 
     /** Starts a local-only hotspot without dialogs. On Android 7 the password is generated from a system key. */
     @SuppressLint("MissingPermission")
-    fun startHosting(ctx: Context, fallbackSsid: String, fallbackPass: String, onCredentials: (JSONObject) -> Unit) {
+    fun startHosting(
+        ctx: Context,
+        fallbackSsid: String,
+        fallbackPass: String,
+        onCredentials: (JSONObject) -> Unit,
+        onFailed: () -> Unit = {},
+    ) {
         synchronized(lock) {
             if (isHosting()) return
             val app = ctx.applicationContext
@@ -72,10 +78,12 @@ object HotspotManager {
                         override fun onFailed(reason: Int) {
                             Log.w(TAG, "Не удалось поднять точку доступа, код $reason")
                             synchronized(lock) { reservation = null }
+                            onFailed()
                         }
                     }, mainHandler)
                 } catch (e: Exception) {
                     Log.w(TAG, "Ошибка запуска LocalOnlyHotspot: ${e.message}", e)
+                    onFailed()
                 }
             } else {
                 startLegacyAp(app, wifi, fallbackSsid, fallbackPass, onCredentials)

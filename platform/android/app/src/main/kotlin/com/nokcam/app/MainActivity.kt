@@ -814,6 +814,27 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun getOfflinePerimeterConfig(): String {
+            val prefs = getSharedPreferences("nokcam_hotspot", Context.MODE_PRIVATE)
+            return DeviceCapabilities.collectOfflinePerimeter(this@MainActivity)
+                .put("enabled", prefs.getBoolean("experimental_enabled", false))
+                .put("shareStats", prefs.getBoolean("share_stats", false))
+                .put("hostStartedCount", prefs.getInt("host_started_count", 0))
+                .put("hostFailedCount", prefs.getInt("host_failed_count", 0))
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun setOfflinePerimeterConfig(enabled: Boolean, shareStats: Boolean): String {
+            getSharedPreferences("nokcam_hotspot", Context.MODE_PRIVATE).edit()
+                .putBoolean("experimental_enabled", enabled)
+                .putBoolean("share_stats", shareStats)
+                .apply()
+            if (!enabled) HotspotManager.stop(applicationContext)
+            return org.json.JSONObject().put("ok", true).toString()
+        }
+
+        @JavascriptInterface
         fun requestBatteryExemption() {
             runOnUiThread {
                 try {
