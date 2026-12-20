@@ -127,7 +127,10 @@ pub fn format_hub_status(rt: &CoreRuntime, host: &HostMetrics) -> String {
             format!(" · {}", d.zone)
         };
         let mut extra = String::new();
-        if let Some(t) = &d.telemetry {
+        // Only show live telemetry for online nodes: a cached battery reading from before a crash is misleading.
+        if d.online
+            && let Some(t) = &d.telemetry
+        {
             if let Some(pct) = t.battery_pct {
                 extra.push_str(&format!(" · 🔋 {pct} %"));
             }
