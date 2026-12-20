@@ -437,4 +437,38 @@ mod tests {
         assert!(!res.illumination_shift);
         assert!(res.prev_mean_luma.unwrap() < 30.0);
     }
+
+    #[test]
+    fn day_night_light_switch_with_exposure_ripple_is_not_motion() {
+        let mut grid = MotionGrid::new(MotionConfig::default());
+        let day = frame(160, 90, 175, None);
+        for _ in 0..20 {
+            assert!(!grid.process_frame(&day, 160, 90).unwrap().is_motion);
+        }
+        // Sudden lights-off: auto-exposure oscillates for 3 frames before settling into darkness.
+        for base in [70u8, 35, 18, 12, 12, 12] {
+            let res = grid
+                .process_frame(&frame(160, 90, base, None), 160, 90)
+                .unwrap();
+            assert!(
+                !res.is_motion,
+                "lights-off frame at luma {base} raised a false alert"
+            );
+        }
+        // Sensor noise in the dark and a real local movement (person with a flashlight).
+        let noisy_dark = frame(160, 90, 12, None);
+        assert!(!grid.process_frame(&noisy_dark, 160, 90).unwrap().is_motion);
+        let person = frame(160, 90, 12, Some((70, 25, 30, 40)));
+        assert!(grid.process_frame(&person, 160, 90).unwrap().is_motion);
+        // Sudden lights-on in the morning: bright frame then slight overexposure ripple.
+        for base in [175u8, 195, 182, 180, 180] {
+            let res = grid
+                .process_frame(&frame(160, 90, base, None), 160, 90)
+                .unwrap();
+            assert!(
+                !res.is_motion,
+                "lights-on frame at luma {base} raised a false alert"
+            );
+        }
+    }
 }
