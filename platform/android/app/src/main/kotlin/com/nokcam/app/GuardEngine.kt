@@ -1185,7 +1185,7 @@ object GuardEngine {
      * Transfers control to the selected camera using the owner's PIN.
      * Must be called from a background thread: the new node takes over at epoch +1 first, then the old one steps down.
      */
-    fun transferHubTo(ctx: Context, targetDeviceId: String): org.json.JSONObject {
+    fun transferHubTo(ctx: Context, targetDeviceId: String, manual: Boolean = true): org.json.JSONObject {
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         val localId = prefs.getString("device_id", "").orEmpty().orEmpty()
         val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
@@ -1242,7 +1242,9 @@ object GuardEngine {
             .putLong("epoch", newEpoch)
             .putString("successor_order", newOrder.toString())
             // Manual owner handover pins the chosen head node while it is online (block Г11).
-            .putString("manual_hub_pin", targetDeviceId)
+            .apply {
+                if (manual) putString("manual_hub_pin", targetDeviceId) else remove("manual_hub_pin")
+            }
             .apply()
         onSteppedDownToCamera(ctx)
         Log.i("nokcam", "Управление передано узлу $targetDeviceId (эпоха $newEpoch)")
@@ -1590,6 +1592,7 @@ object GuardEngine {
         lastAutoRankAtMs = now
         ioExecutor.execute {
             try {
+                buildLocalHealthJson(ctx)?.let { NativeBridge.updateNodeHealth(it.toString()) }
                 val manualPin = prefs.getString("manual_hub_pin", "").orEmpty()
                 val ranked = NativeBridge.autoRankSuccessors(manualPin)
                 val old = prefs.getString("successor_order", "[]")
@@ -2976,32 +2979,51 @@ object GuardEngine {
         val localId = prefs.getString("device_id", "").orEmpty()
         val state = org.json.JSONObject(NativeBridge.homeStateJson())
         val devices = state.optJSONArray("devices") ?: return
-        val orderArr = org.json.JSONObject(NativeBridge.getHubSyncJson()).optJSONArray("successor_order")
-        val order = (0 until (orderArr?.length() ?: 0)).map { orderArr!!.optString(it) }
-        var best: org.json.JSONObject? = null
-        var bestScore = Int.MIN_VALUE
+        val healthArr = org.json.JSONArray(NativeBridge.listPeerHealthJson())
+        val healthById = mutableMapOf<String, org.json.JSONObject>()
+        for (i in 0 until healthArr.length()) {
+            val h = healthArr.optJSONObject(i) ?: continue
+            healthById[h.optString("device_id")] = h
+        }
+        buildLocalHealthJson(ctx)?.let { healthById[localId] = it }
+        val candidates = org.json.JSONArray()
         for (i in 0 until devices.length()) {
             val d = devices.optJSONObject(i) ?: continue
+            if (d.optString("role") == "Console") continue
             val id = d.optString("id")
-            if (id == localId || d.optString("role") != "Camera" || !d.optBoolean("online")) continue
+            val h = healthById[id]
             val tel = d.optJSONObject("telemetry")
-            val plugged = tel?.optBoolean("plugged") == true
-            val batt = tel?.optInt("battery_pct", -1) ?: -1
-            if (!plugged && (batt < 0 || batt < levelPct + 5)) continue
-            // Prefer mains-powered peers, then higher battery, then seniority in successor_order.
-            val rank = order.indexOf(id).let { if (it < 0) 99 else it }
-            val score = (if (plugged) 1_000 else 0) + batt * 2 - rank
-            if (score > bestScore) {
-                bestScore = score
-                best = d
-            }
+            val net = h?.optString("network").orEmpty()
+            val inet = h?.optBoolean("internet_validated", false) == true
+            val ap = h?.optBoolean("hosting_ap", false) == true
+            candidates.put(
+                org.json.JSONObject()
+                    .put("device_id", id)
+                    .put("online", d.optBoolean("online"))
+                    .put("internet_validated", inet)
+                    .put("cellular_backhaul", net == "cellular")
+                    .put("hosting_ap", ap)
+                    .put("on_perimeter", net == "wifi" || net == "ethernet" || ap)
+                    .put("wifi_rssi_dbm", h?.optInt("wifi_rssi_dbm", 0) ?: 0)
+                    .put("ram_mb", h?.optInt("ram_mb", 0) ?: 0)
+                    .put("battery_pct", h?.optInt("level_pct", tel?.optInt("battery_pct", -1) ?: -1) ?: -1)
+                    .put("plugged", h?.optBoolean("plugged", tel?.optBoolean("plugged", false) == true) ?: false)
+                    .put("insufficient", h?.optBoolean("insufficient", false) == true)
+                    .put("manual_pin", prefs.getString("manual_hub_pin", "") == id),
+            )
         }
-        val target = best ?: return
-        val targetId = target.optString("id")
+        val ranked = org.json.JSONArray(NativeBridge.rankSuccessorCandidates(candidates.toString(), localId))
+        if (ranked.length() == 0) return
+        val targetId = ranked.optString(0)
+        // If the core still ranks this hub first, stay in command until the normal 20% sleep handover.
+        if (targetId.isBlank() || targetId == localId) return
+        val target = (0 until devices.length())
+            .mapNotNull { devices.optJSONObject(it) }
+            .firstOrNull { it.optString("id") == targetId } ?: return
         val targetName = target.optString("name", targetId)
         lastProactiveHandoverAtMs = System.currentTimeMillis()
         Log.i("nokcam", "Заряд $levelPct % — упреждающе передаём управление узлу $targetId")
-        val res = transferHubTo(ctx, targetId)
+        val res = transferHubTo(ctx, targetId, manual = false)
         if (res.optBoolean("ok")) {
             val tk = SecretStore(ctx).getToken()
             val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)

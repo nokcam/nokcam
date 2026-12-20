@@ -4131,7 +4131,11 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_autoRankSuccessors(
         .get_string(&manual_hub_id)
         .map(String::from)
         .unwrap_or_default();
-    let manual_ref = if manual.trim().is_empty() { None } else { Some(manual.as_str()) };
+    let manual_ref = if manual.trim().is_empty() {
+        None
+    } else {
+        Some(manual.as_str())
+    };
     if rt.devices.auto_rank_successors(now_ms(), manual_ref) {
         let _ = rt.persist();
     }
@@ -4163,6 +4167,27 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_setSuccessorOrder(
         }
         _ => 0,
     }
+}
+
+/// Rank successor candidates using the core's Г11 scoring (used by proactive power handover).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_rankSuccessorCandidates(
+    mut env: JNIEnv,
+    _class: JClass,
+    candidates_json: JString,
+    incumbent: JString,
+) -> jstring {
+    let (Ok(c), Ok(i)) = (
+        env.get_string(&candidates_json).map(String::from),
+        env.get_string(&incumbent).map(String::from),
+    ) else {
+        return to_jstring(env, "[]".to_string());
+    };
+    let ranked = crate::devices::rank_successor_json(&c, &i);
+    to_jstring(
+        env,
+        serde_json::to_string(&ranked).unwrap_or_else(|_| "[]".into()),
+    )
 }
 
 #[unsafe(no_mangle)]

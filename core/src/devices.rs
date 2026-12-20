@@ -182,6 +182,8 @@ pub struct SuccessorCandidate {
     pub device_id: String,
     pub online: bool,
     pub internet_validated: bool,
+    /// Cellular (4G/5G) backhaul: keeps internet access even if the home router dies.
+    pub cellular_backhaul: bool,
     pub hosting_ap: bool,
     pub on_perimeter: bool,
     pub wifi_rssi_dbm: i32,
@@ -204,22 +206,25 @@ pub fn score_successor(c: &SuccessorCandidate) -> i64 {
     }
     let mut score = 0i64;
     // 1. Internet backhaul and local perimeter reachability.
-    if c.internet_validated {
-        score += 10_000;
+    if c.cellular_backhaul {
+        score += 20_000;
+    } else if c.internet_validated {
+        score += 4_000;
     }
     if c.hosting_ap {
         score += 8_000;
     }
     if c.on_perimeter {
         score += 2_000;
-    } else {
+    } else if !c.cellular_backhaul && !c.internet_validated {
+        // Truly isolated node with neither LAN/AP reachability nor an internet backhaul for P2P.
         score -= 20_000;
     }
     // 2. Wi-Fi radio quality (-90..-30 dBm -> 0..600).
     if c.wifi_rssi_dbm < 0 {
         score += (c.wifi_rssi_dbm.clamp(-90, -30) as i64 + 90) * 10;
     }
-    // 3. Power and hardware capacity.
+    // 3. Power and hardware capacity. A 2 GB tablet should only lead when alone or manually pinned.
     if c.plugged && !c.insufficient {
         score += 400;
     }
@@ -227,12 +232,69 @@ pub fn score_successor(c: &SuccessorCandidate) -> i64 {
         score += (c.battery_pct as i64).min(100) * 3;
     }
     score += match c.ram_mb {
-        6_000.. => 200,
-        3_000..=5_999 => 120,
-        1_500..=2_999 => 30,
+        6_000.. => 800,
+        3_000..=5_999 => 300,
+        1_500..=2_999 => -600,
         _ => 0,
     };
     score
+}
+
+/// JSON bridge for the platform layer so proactive handover uses the exact same ranking as the core.
+pub fn rank_successor_json(candidates_json: &str, incumbent: &str) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct WireCandidate {
+        device_id: String,
+        online: bool,
+        #[serde(default)]
+        internet_validated: bool,
+        #[serde(default)]
+        cellular_backhaul: bool,
+        #[serde(default)]
+        hosting_ap: bool,
+        #[serde(default)]
+        on_perimeter: bool,
+        #[serde(default)]
+        wifi_rssi_dbm: i32,
+        #[serde(default)]
+        ram_mb: u32,
+        #[serde(default)]
+        battery_pct: i32,
+        #[serde(default)]
+        plugged: bool,
+        #[serde(default)]
+        insufficient: bool,
+        #[serde(default)]
+        manual_pin: bool,
+    }
+    let Ok(wire) = serde_json::from_str::<Vec<WireCandidate>>(candidates_json) else {
+        return Vec::new();
+    };
+    let candidates: Vec<SuccessorCandidate> = wire
+        .into_iter()
+        .map(|w| SuccessorCandidate {
+            device_id: w.device_id,
+            online: w.online,
+            internet_validated: w.internet_validated,
+            cellular_backhaul: w.cellular_backhaul,
+            hosting_ap: w.hosting_ap,
+            on_perimeter: w.on_perimeter,
+            wifi_rssi_dbm: w.wifi_rssi_dbm,
+            ram_mb: w.ram_mb,
+            battery_pct: w.battery_pct,
+            plugged: w.plugged,
+            insufficient: w.insufficient,
+            manual_pin: w.manual_pin,
+        })
+        .collect();
+    rank_successor_candidates(
+        &candidates,
+        if incumbent.is_empty() {
+            None
+        } else {
+            Some(incumbent)
+        },
+    )
 }
 
 /// Ranks online candidates by score; keeps `incumbent` unless a challenger clearly beats it
@@ -959,6 +1021,7 @@ impl DeviceRegistry {
                 device_id: self.local_device_id.clone(),
                 online: true,
                 internet_validated: inet || net == "cellular",
+                cellular_backhaul: net == "cellular",
                 hosting_ap: ap,
                 on_perimeter: matches!(net, "wifi" | "ethernet") || ap,
                 wifi_rssi_dbm: rssi,
@@ -996,6 +1059,7 @@ impl DeviceRegistry {
                 device_id: peer.id.clone(),
                 online,
                 internet_validated: inet || net == "cellular",
+                cellular_backhaul: net == "cellular",
                 hosting_ap: ap,
                 on_perimeter: matches!(net, "wifi" | "ethernet") || ap,
                 wifi_rssi_dbm: rssi,
@@ -1853,6 +1917,7 @@ mod tests {
             device_id: id.into(),
             online: true,
             internet_validated: inet,
+            cellular_backhaul: false,
             hosting_ap: ap,
             on_perimeter: true,
             wifi_rssi_dbm: rssi,
@@ -1872,7 +1937,7 @@ mod tests {
         let f3 = cand("f3", false, true, -55, 8_192);
         let ranked =
             rank_successor_candidates(&[tablet.clone(), f5.clone(), f3.clone()], Some("asus"));
-        assert_eq!(ranked, vec!["f5", "f3", "asus"]);
+        assert_eq!(ranked, vec!["f3", "f5", "asus"]);
 
         // Router dies: F5 loses home Wi-Fi (off perimeter) -> F3 hosting the emergency AP leads.
         let mut f5_away = f5.clone();
@@ -1906,5 +1971,47 @@ mod tests {
         let f5 = cand("f5", true, false, -55, 8_192);
         let ranked = rank_successor_candidates(&[f5, pinned], Some("f5"));
         assert_eq!(ranked.first().map(String::as_str), Some("asus"));
+    }
+
+    #[test]
+    fn low_ram_tablet_loses_to_stronger_phone_unless_alone_or_pinned() {
+        // Live bench scenario from diag.jsonl: F3 at 31% on weak USB, F5 at 75% battery, ASUS at 100% wall power.
+        let mut asus = cand("asus", true, false, -55, 2_048);
+        asus.plugged = true;
+        asus.battery_pct = 100;
+        let mut f5 = cand("f5", true, false, -69, 11_160);
+        f5.plugged = false;
+        f5.battery_pct = 75;
+        let mut f3 = cand("f3", true, false, -70, 7_521);
+        f3.insufficient = true;
+        f3.battery_pct = 31;
+
+        let ranked = rank_successor_candidates(&[asus.clone(), f5.clone(), f3.clone()], Some("f3"));
+        assert_ne!(ranked.first().map(String::as_str), Some("asus"));
+        assert!(score_successor(&f5) > score_successor(&asus));
+        assert!(score_successor(&f3) > score_successor(&asus));
+        // Hysteresis keeps the stronger 8 GB incumbent F3 rather than flapping to F5 for a minor gain.
+        assert_eq!(ranked.first().map(String::as_str), Some("f3"));
+
+        // If F5 and F3 are offline, the alive tablet still takes over rather than leaving no hub.
+        let mut asus_only = asus.clone();
+        asus_only.online = true;
+        let mut f5_off = f5.clone();
+        f5_off.online = false;
+        let mut f3_off = f3.clone();
+        f3_off.online = false;
+        assert_eq!(
+            rank_successor_candidates(&[asus_only, f5_off, f3_off], None)
+                .first()
+                .map(String::as_str),
+            Some("asus")
+        );
+
+        // Cellular backhaul outranks every home-Wi-Fi node when the router has internet.
+        let mut f5_4g = f5;
+        f5_4g.cellular_backhaul = true;
+        f5_4g.internet_validated = false;
+        f5_4g.on_perimeter = false;
+        assert!(score_successor(&f5_4g) > score_successor(&asus) + 10_000);
     }
 }

@@ -72,6 +72,9 @@ object NativeBridge {
     external fun setSuccessorOrder(orderJson: String): Boolean
 
     @JvmStatic
+    external fun rankSuccessorCandidates(candidatesJson: String, incumbent: String): String
+
+    @JvmStatic
     external fun pingTelegram(token: String): String
 
     @JvmStatic
