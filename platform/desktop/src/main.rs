@@ -1,5 +1,5 @@
-//! Серверный узел nokcam без экрана (VPS / NAS / Docker) и настольный стенд ядра (ТЗ, п. 4.4, 5.2).
-//! Полноценный головной узел на CoreRuntime: реестр, сопряжение, журнал и Telegram-бот со статусом VPS.
+//! Headless nokcam server node (VPS / NAS / Docker) and desktop core testbed (spec sections 4.4, 5.2).
+//! Full-featured hub node on CoreRuntime: device registry, pairing, event log, and Telegram bot with VPS status.
 
 mod turn_server;
 
@@ -447,7 +447,7 @@ async fn ping(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     }))
 }
 
-/// POST /ping от Android-камеры: телеметрия, состояние охраны и P2P-адрес.
+/// POST /ping from an Android camera: telemetry, guard state, and P2P address.
 async fn ping_post(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -688,7 +688,7 @@ async fn get_buffer_status(State(state): State<Arc<AppState>>, headers: HeaderMa
     let store = MediaBufferStore::new(&state.data_dir);
     let bstate = store.load();
     let status = store.status(&bstate);
-    // Считаем фактический размер файлов на диске (включая недописанные .part).
+    // Calculate the actual size of files on disk (including incomplete .part files).
     let mut disk_bytes = 0u64;
     if let Ok(rd) = std::fs::read_dir(store.files_dir()) {
         for entry in rd.flatten() {
@@ -1212,7 +1212,7 @@ struct GuestRevokeRequest {
     token: String,
 }
 
-/// Выполняет короткий HTTP-запрос к локальному P2P-туннелю камеры и читает ответ целиком.
+/// Sends a short HTTP request to the camera's local P2P tunnel and reads the full response.
 async fn camera_tunnel_request(
     port: u16,
     method: &str,
@@ -1312,7 +1312,7 @@ async fn resolve_camera_tunnel(
         .as_ref()
         .cloned()
         .ok_or_else(|| "P2P-узел VPS ещё не запущен".to_string())?;
-    // dial_peer внутри использует block_on собственного runtime, поэтому вызываем из blocking-пула.
+    // dial_peer internally calls block_on on its own runtime, so invoke it from the blocking pool.
     let device_id = device_id.to_string();
     let port = tokio::task::spawn_blocking(move || node.dial_peer(&device_id, &p2p_addr))
         .await
@@ -1921,7 +1921,7 @@ async fn main() {
             let text = notices.join("\n");
             let digest_state = Arc::clone(&watchdog_state);
             let _ = tokio::task::spawn_blocking(move || {
-                // Store-and-forward буфер медиа: маршрутизация по пулам, догрузка и очистка после подтверждения.
+                // Store-and-forward media buffer: route to pools, resume uploads, and clean up after confirmation.
                 let mstore = MediaBufferStore::new(&wh_dir);
                 let mut mstate = mstore.load();
                 if mstate.config.enabled {
@@ -1953,7 +1953,7 @@ async fn main() {
                     }
                 }
 
-                // Email-уведомления и периодические дайджесты через SMTP.
+                // Email alerts and periodic digests via SMTP.
                 let estore = EmailStore::new(&wh_dir);
                 let mut est = estore.load();
                 if est.config.enabled {

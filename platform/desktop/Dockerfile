@@ -1,4 +1,4 @@
-# Серверный узел nokcam без экрана: сборка ядра и запуск в минимальном Debian (ТЗ, п. 4.4).
+# Headless nokcam server node: builds the core and runs in minimal Debian (spec, section 4.4).
 FROM rust:1-slim-bookworm AS builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./

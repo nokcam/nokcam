@@ -1,4 +1,4 @@
-//! Встроенный STUN/TURN-сервер на чистом Rust (webrtc-rs/turn) для запуска узла на Windows без Docker.
+//! Embedded STUN/TURN server in pure Rust (webrtc-rs/turn) for running a node on Windows without Docker.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -30,8 +30,8 @@ impl AuthHandler for StaticAuth {
     }
 }
 
-/// UDP-сокет, игнорирующий WSAECONNRESET (ICMP «порт недоступен») на Windows,
-/// чтобы одиночный отклик ОС не завершал цикл чтения TURN-сервера.
+/// UDP socket that ignores WSAECONNRESET (ICMP "port unreachable") on Windows,
+/// so a single OS response does not terminate the TURN server read loop.
 struct ResilientUdpConn {
     socket: tokio::net::UdpSocket,
     closed: AtomicBool,
@@ -112,7 +112,7 @@ impl Conn for ResilientUdpConn {
     }
 }
 
-/// Генератор релейных адресов с тем же устойчивым сокетом для каждой аллокации.
+/// Relay address generator using the same resilient socket for each allocation.
 struct ResilientRelayGenerator {
     public_ip: IpAddr,
 }
@@ -145,7 +145,7 @@ impl RelayAddressGenerator for ResilientRelayGenerator {
     }
 }
 
-/// Запускает UDP TURN-сервер. Возвращает дескриптор, который нужно держать открытым.
+/// Starts a UDP TURN server. Returns a handle that must be kept open.
 pub async fn start_turn_server(
     port: u16,
     public_ip: IpAddr,
