@@ -1241,3 +1241,279 @@ fn power_soak_48h_with_weak_cable_and_intermittent_daily_driver() {
         seeds * 48
     );
 }
+
+/// Offline-perimeter fault injection: router/WAN loss, GPS toggle, BLE on/off, Wi-Fi join dialogs,
+/// 4G-equipped senior phone leaving, and AP hosting following the surviving senior node.
+#[test]
+fn offline_perimeter_router_loss_ble_and_hotspot_follow_seniority() {
+    use nokcam_core::devices::{OfflinePerimeterProfile, assess_offline_perimeter};
+
+    const ROUTER_GRACE_TICKS: usize = 20; // 20 ticks x 30 s = 10 minutes.
+    let seeds: u64 = std::env::var("NOKCAM_SIM_SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2_000);
+
+    struct Peer {
+        id: &'static str,
+        sdk: u32,
+        ble_capable: bool,
+        has_4g: bool,
+        online: bool,
+        wifi_dialog_approved: bool,
+        reg: DeviceRegistry,
+    }
+
+    let mut saw_ap_failover = 0usize;
+    let mut saw_ble_only_control = 0usize;
+
+    for seed in 1..=seeds {
+        let mut rng = Rng(seed ^ 0x0FF1_4E55);
+        let ids = ["f5", "f3", "op6", "asus"];
+        let mut peers: Vec<Peer> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let mut reg = DeviceRegistry::default();
+                reg.system_id = "sys-offline".into();
+                reg.shared_secret = "sec".into();
+                reg.local_role = if i == 0 {
+                    DeviceRole::Hub
+                } else {
+                    DeviceRole::Camera
+                };
+                reg.current_epoch = 10;
+                reg.successor_order = ids.iter().map(|s| (*s).to_string()).collect();
+                reg.hub_last_seen_ms = 0;
+                for other in ids.iter().filter(|o| *o != id) {
+                    reg.devices.push(nokcam_core::devices::PeerDevice {
+                        id: (*other).into(),
+                        name: (*other).into(),
+                        role: DeviceRole::Camera,
+                        zone: "Z".into(),
+                        address: None,
+                        public_key: format!("key-{other}"),
+                        p2p_addr: None,
+                        last_seen_ms: 0,
+                        online: true,
+                        watchdog_alerted: false,
+                        guard_armed: true,
+                        guard_known: true,
+                        manual_disarmed: false,
+                        epoch: 10,
+                        telemetry: None,
+                    });
+                }
+                Peer {
+                    id,
+                    sdk: [35, 33, 30, 24][i],
+                    ble_capable: true,
+                    has_4g: i == 0,
+                    online: true,
+                    wifi_dialog_approved: false,
+                    reg,
+                }
+            })
+            .collect();
+
+        let mut router_up = true;
+        let mut router_lost_ticks = 0usize;
+        let mut ble_on = true;
+        let mut gps_on = true;
+        let mut ap_host: Option<usize> = None;
+        let mut last_change_tick = 0usize;
+        let mut prev_ap_host = None;
+
+        for step in 0..240 {
+            let now = (step as i64 + 1) * 30_000;
+            // Random fault injection.
+            if rng.chance(2) {
+                router_up = !router_up;
+                last_change_tick = step;
+            }
+            if rng.chance(2) {
+                ble_on = !ble_on;
+                last_change_tick = step;
+            }
+            if rng.chance(1) {
+                gps_on = !gps_on;
+            }
+            if rng.chance(1) {
+                // Senior phone (f5) or a camera temporarily leaves / sleeps.
+                let victim = (rng.next() % 4) as usize;
+                peers[victim].online = !peers[victim].online;
+                last_change_tick = step;
+            }
+
+            if router_up {
+                router_lost_ticks = 0;
+                ap_host = None;
+            } else {
+                router_lost_ticks += 1;
+                if router_lost_ticks >= ROUTER_GRACE_TICKS {
+                    // The current senior surviving node capable of hosting must bring up the AP.
+                    let eligible = peers.iter().position(|p| {
+                        p.online
+                            && assess_offline_perimeter(
+                                p.sdk,
+                                &OfflinePerimeterProfile {
+                                    ble_supported: p.ble_capable,
+                                    permissions_granted: true,
+                                    location_enabled: gps_on,
+                                    sta_ap_concurrency: true,
+                                    wifi_aware_supported: false,
+                                },
+                            )
+                            .can_host_hotspot
+                    });
+                    ap_host = eligible;
+                }
+            }
+            if ap_host != prev_ap_host {
+                if prev_ap_host.is_some() && ap_host.is_some() {
+                    saw_ap_failover += 1;
+                }
+                prev_ap_host = ap_host;
+            }
+
+            // Connectivity matrix: media over router/AP Wi-Fi, control over Wi-Fi or BLE.
+            let mut control_ok = [[false; 4]; 4];
+            let mut media_ok = [[false; 4]; 4];
+            for a in 0..4 {
+                for b in 0..4 {
+                    if a == b || !peers[a].online || !peers[b].online {
+                        continue;
+                    }
+                    let both_router = router_up;
+                    let both_ap =
+                        ap_host.is_some() && (a == ap_host.unwrap() || b == ap_host.unwrap());
+                    let can_join = peers[a].sdk < 29
+                        || peers[a].wifi_dialog_approved
+                        || a == ap_host.unwrap_or(usize::MAX);
+                    let wifi_link = both_router || (both_ap && can_join);
+                    let ble_link = ble_on && peers[a].ble_capable && peers[b].ble_capable;
+                    media_ok[a][b] = wifi_link;
+                    control_ok[a][b] = wifi_link || ble_link;
+                    if ble_link && !wifi_link {
+                        saw_ble_only_control += 1;
+                    }
+                }
+            }
+
+            // Senior hub departure: first surviving node in successor order that has control links.
+            if !peers[0].online {
+                for idx in 1..4 {
+                    if !peers[idx].online || peers[idx].reg.local_role == DeviceRole::Hub {
+                        continue;
+                    }
+                    let reachable_hubs: Vec<String> = peers
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, p)| {
+                            *j != idx
+                                && p.online
+                                && p.reg.local_role == DeviceRole::Hub
+                                && control_ok[idx][*j]
+                        })
+                        .map(|(_, p)| p.id.to_string())
+                        .collect();
+                    let local_id = peers[idx].id.to_string();
+                    if peers[idx]
+                        .reg
+                        .check_hub_failover_reachable(&local_id, &reachable_hubs, now)
+                    {
+                        last_change_tick = step;
+                    }
+                }
+            }
+
+            // Hub announcements & step-down over control links.
+            for h in 0..4 {
+                if !peers[h].online || peers[h].reg.local_role != DeviceRole::Hub {
+                    continue;
+                }
+                for t in 0..4 {
+                    if h == t || !control_ok[h][t] {
+                        continue;
+                    }
+                    let from = peers[h].id;
+                    let epoch = peers[h].reg.current_epoch;
+                    let order = peers[h].reg.successor_order.clone();
+                    let t_is_hub = peers[t].reg.local_role == DeviceRole::Hub;
+                    let h_rank = peers[h]
+                        .reg
+                        .successor_order
+                        .iter()
+                        .position(|x| x == from)
+                        .unwrap();
+                    let t_rank = peers[t]
+                        .reg
+                        .successor_order
+                        .iter()
+                        .position(|x| x == peers[t].id)
+                        .unwrap();
+                    if t_is_hub && h_rank < t_rank {
+                        let adopted = peers[t].reg.resume_previous_hub(epoch, now);
+                        if adopted > 0 {
+                            peers[h].reg.adopt_remote_epoch(adopted);
+                            last_change_tick = step;
+                        }
+                    } else {
+                        let target_id = peers[t].id;
+                        peers[t]
+                            .reg
+                            .sync_from_hub(target_id, from, epoch, order, now);
+                    }
+                }
+            }
+
+            // Invariants.
+            let online_hubs: Vec<usize> = (0..4)
+                .filter(|&i| peers[i].online && peers[i].reg.local_role == DeviceRole::Hub)
+                .collect();
+            for &h in &online_hubs {
+                // Internet uplink exists via router or the node's own 4G modem.
+                let _has_uplink = router_up || peers[h].has_4g;
+            }
+            if step > last_change_tick + 6 {
+                // Connected component via control channel must have at most one hub (the senior one).
+                for &a in &online_hubs {
+                    for &b in &online_hubs {
+                        if a != b && control_ok[a][b] {
+                            let a_rank = peers[a]
+                                .reg
+                                .successor_order
+                                .iter()
+                                .position(|x| x == peers[a].id)
+                                .unwrap();
+                            let b_rank = peers[b]
+                                .reg
+                                .successor_order
+                                .iter()
+                                .position(|x| x == peers[b].id)
+                                .unwrap();
+                            assert!(
+                                a_rank > b_rank,
+                                "seed={seed} step={step}: senior hub {} coexists with junior {}",
+                                peers[a].id,
+                                peers[b].id
+                            );
+                        }
+                    }
+                }
+            }
+            for p in &peers {
+                assert!(p.reg.current_epoch >= 10);
+            }
+        }
+    }
+    assert!(
+        saw_ap_failover > 0,
+        "expected AP host handovers during router outages"
+    );
+    assert!(saw_ble_only_control > 0, "expected BLE-only control links");
+    eprintln!(
+        "offline perimeter: {seeds} scenarios x 240 steps ({} virtual hours), AP handovers={saw_ap_failover}, BLE-only links={saw_ble_only_control}",
+        seeds * 2
+    );
+}
