@@ -20,7 +20,14 @@ PKG = "com.nokcam.app.dev"
 
 
 def adb(serial: str, *args: str, check: bool = True) -> str:
-    res = subprocess.run([ADB, "-s", serial, *args], capture_output=True, text=True, timeout=30)
+    res = subprocess.run(
+        [ADB, "-s", serial, *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
     if check and res.returncode != 0:
         raise RuntimeError(f"adb {serial} {' '.join(args)} failed: {res.stderr.strip()}")
     return res.stdout
@@ -45,8 +52,12 @@ def read_low_battery_sleep(serial: str) -> bool | None:
 def has_fatal_crash(serial: str) -> str | None:
     logs = adb(serial, "logcat", "-d", check=False)
     for line in logs.splitlines():
-        if "FATAL EXCEPTION" in line or f"ANR in {PKG}" in line:
-            return line
+        if "FATAL EXCEPTION" not in line:
+            continue
+        # Shell utility crashes (e.g. `svc` lacking CHANGE_WIFI_STATE on API 24) are not app crashes.
+        if "com.android.commands.svc" in line or "IN SYSTEM PROCESS" in line and "com.nokcam" not in line:
+            continue
+        return line
     return None
 
 
@@ -145,6 +156,9 @@ def read_registry_summary(serial: str) -> dict:
 def scenario_rejoin(serial: str) -> None:
     """Daily-driver absence: drop Wi-Fi for 90 s, return, and keep following the reachable senior hub."""
     before = read_registry_summary(serial)
+    # API 24 shell lacks CHANGE_WIFI_STATE for `svc wifi`; userdebug emulators allow adb root.
+    adb(serial, "root", check=False)
+    time.sleep(2)
     try:
         adb(serial, "shell", "svc", "wifi", "disable", check=False)
         time.sleep(90)

@@ -24,6 +24,7 @@ Date: 20.12.2026. Goal: prove multi-node stability, power-save sleep/wake, and s
   - `battery`: 80 % → 20 % (asleep) → 30 % (asleep) → 35 % (awake).
   - `power_doze`: 18 % (asleep) → forced Doze → charger at 20 % and 34 % (stays asleep) → 35 % (wakes **inside Doze**, `GuardService` foreground).
   - `rejoin`: junior node drops Wi-Fi for 90 s and returns → service alive, epoch monotonic, no epoch storm, no junior hub takeover while the senior hub is reachable.
+- Result (20.12, HEAD `700551e`): **6/6 PASS, 0 failures** across Android 7 (75 s + 114 s), Android 11 (73 s + 116 s), and Android 13 (74 s + 112 s). On API 24, `svc wifi` requires `adb root` because the shell user lacks `CHANGE_WIFI_STATE`.
 
 ## Stage 3 — Physical 24–48 h bench layout
 
