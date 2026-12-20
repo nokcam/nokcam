@@ -2,11 +2,14 @@ package com.nokcam.app
 
 import android.app.ActivityManager
 import android.content.Context
+import android.location.LocationManager
 import android.media.MediaCodecList
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.webkit.WebView
+import androidx.annotation.RequiresApi
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.TimeZone
@@ -91,7 +94,7 @@ object DeviceCapabilities {
         }
         val locEnabled = try {
             val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
-            if (sdk >= 28) lm.isLocationEnabled
+            if (Build.VERSION.SDK_INT >= 28) isLocationEnabledP(lm)
             else {
                 @Suppress("DEPRECATION")
                 android.provider.Settings.Secure.getInt(ctx.contentResolver, android.provider.Settings.Secure.LOCATION_MODE) !=
@@ -100,8 +103,8 @@ object DeviceCapabilities {
         } catch (e: Exception) {
             false
         }
-        val staAp = sdk >= 30 && try {
-            (ctx.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager).isStaApConcurrencySupported
+        val staAp = Build.VERSION.SDK_INT >= 30 && try {
+            isStaApSupported(ctx)
         } catch (e: Exception) {
             false
         }
@@ -125,4 +128,11 @@ object DeviceCapabilities {
             .put("needs_location_toggle", needsLoc)
             .put("experimental", true)
     }
+
+    @RequiresApi(28)
+    private fun isLocationEnabledP(lm: LocationManager): Boolean = lm.isLocationEnabled
+
+    @RequiresApi(30)
+    private fun isStaApSupported(ctx: Context): Boolean =
+        (ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager).isStaApConcurrencySupported
 }
