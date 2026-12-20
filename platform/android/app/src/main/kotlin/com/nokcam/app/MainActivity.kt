@@ -2308,7 +2308,19 @@ class MainActivity : FragmentActivity() {
         fun deleteSite(siteId: String): Boolean = NativeBridge.deleteSite(siteId)
 
         @JavascriptInterface
-        fun setActiveSite(siteId: String): Boolean = NativeBridge.setActiveSite(siteId)
+        fun setActiveSite(siteId: String): Boolean {
+            val ok = NativeBridge.setActiveSite(siteId)
+            if (ok) GuardEngine.refreshRemoteSite(applicationContext, siteId)
+            return ok
+        }
+
+        @JavascriptInterface
+        fun transferCameraToSite(deviceId: String, fromSiteId: String, toSiteId: String, name: String, zone: String): String {
+            return GuardEngine.transferCameraToSite(applicationContext, deviceId, fromSiteId, toSiteId, name, zone).toString()
+        }
+
+        @JavascriptInterface
+        fun importProfileSites(sitesJson: String): Boolean = NativeBridge.importProfileSites(sitesJson)
 
         @JavascriptInterface
         fun assignUnassigned(deviceId: String, siteId: String, name: String, zone: String): String =

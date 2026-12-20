@@ -85,6 +85,8 @@ pub struct PairingRequest<'a> {
     pub profile: Option<DeviceProfile>,
     pub role: DeviceRole,
     pub zone: String,
+    /// Желаемый ID при переносе между объектами (применяется только если свободен или принадлежит тому же ключу).
+    pub preferred_device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -292,6 +294,19 @@ impl DeviceRegistry {
         };
         let id = existing_idx
             .and_then(|i| self.devices.get(i).map(|d| d.id.clone()))
+            .or_else(|| {
+                let wanted = req.preferred_device_id.as_deref()?.trim();
+                let valid_shape = wanted.len() >= 6
+                    && wanted.len() <= 40
+                    && wanted
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+                if valid_shape && !self.devices.iter().any(|d| d.id == wanted) {
+                    Some(wanted.to_string())
+                } else {
+                    None
+                }
+            })
             .unwrap_or_else(|| {
                 format!(
                     "{}-{}",
@@ -698,7 +713,18 @@ mod tests {
             profile: None,
             role: DeviceRole::Camera,
             zone: "Основная".to_string(),
+            preferred_device_id: None,
         }
+    }
+
+    #[test]
+    fn pairing_respects_preferred_device_id() {
+        let mut reg = DeviceRegistry::default();
+        let offer = reg.create_pairing_offer(1_000);
+        let mut r = req(&offer.code, "Door", "pk-1");
+        r.preferred_device_id = Some("cam-keepme1".into());
+        let (peer, _) = reg.accept_pairing(r, 2_000).unwrap();
+        assert_eq!(peer.id, "cam-keepme1");
     }
 
     #[test]

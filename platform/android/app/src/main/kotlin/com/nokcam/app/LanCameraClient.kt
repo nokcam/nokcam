@@ -26,6 +26,7 @@ object LanCameraClient {
         role: String = "Camera",
         zone: String = "Основная",
         pool: String? = null,
+        preferredDeviceId: String? = null,
     ): JSONObject {
         // Поднимаем P2P-клиент заранее, чтобы передать «мозгу» наш настоящий публичный ключ и p2p_addr.
         // Даже при вводе кода вручную или поиске через NSD камера получает адрес для прямого P2P-эфира.
@@ -51,6 +52,7 @@ object LanCameraClient {
             .put("profile", DeviceCapabilities.collect(ctx).put("role", role).put("zone", zone)
                 .apply {
                     if (pool != null) put("pool", pool)
+                    if (!preferredDeviceId.isNullOrBlank()) put("preferred_device_id", preferredDeviceId)
                     put("network_hint", currentNetworkHint(ctx))
                 }.toString())
 

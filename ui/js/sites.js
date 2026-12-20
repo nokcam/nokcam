@@ -17,7 +17,14 @@
     var sites = p.sites || [];
     var unassigned = p.unassigned || [];
     var siteRows = sites.map(function (s) {
-      return '<div class="row" style="' + (s.is_current ? "background:var(--surface-container);border-radius:10px;padding:8px 10px" : "") + '">' +
+      var cams = (s.peers || []).map(function (c) {
+        return '<div class="row" style="padding:4px 8px;font-size:13px">' +
+          '<span>' + (c.online ? "🟢 " : "⚫ ") + esc(c.name) + ' <span class="muted">· ' + esc(c.zone || "") + '</span></span>' +
+          (sites.length > 1 ? '<button class="btn sm ghost" style="min-height:28px;padding:4px 8px" onclick="event.stopPropagation();NokcamUI.openMoveCameraSheet(\'' + esc(c.id) + '\',\'' + esc(s.id) + '\',\'' + esc(c.name) + '\')">' + tr("Перенести", "Move") + '</button>' : "") +
+          '</div>';
+      }).join("");
+      return '<div class="row" style="flex-direction:column;align-items:stretch;margin-bottom:6px;' + (s.active ? "background:var(--surface-container);border-radius:10px;padding:8px 10px" : "") + '">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
         '<span class="label">' + esc(s.name) +
           '<span class="sub">' + esc(s.place_name || "") + ' · ' + (tr("камер: ", "cameras: ") + s.peer_count) +
           (s.guard_armed ? " · 🛡" : "") + '</span></span>' +
@@ -26,7 +33,7 @@
             ? '<span class="ok-text" style="font-size:12px">' + tr("Текущий", "Current") + '</span>'
             : '<button class="btn sm secondary" onclick="NokcamUI.switchSite(\'' + esc(s.id) + '\')">' + tr("Открыть", "Open") + '</button>') +
           '<button class="btn sm ghost" style="min-height:32px" onclick="NokcamUI.editSiteName(\'' + esc(s.id) + '\',\'' + esc(s.name) + '\')">' + ic("edit", true) + '</button>' +
-        '</div></div>';
+        '</div></div>' + cams + '</div>';
     }).join("");
 
     var unRows = unassigned.map(function (d) {
@@ -118,6 +125,33 @@
       NK.toast(tr("Активный объект переключён", "Active site switched"));
       NK.render();
     }
+  };
+  window.NokcamUI.openMoveCameraSheet = function (deviceId, fromSiteId, camName) {
+    var p = state.profileCache || loadProfile();
+    var opts = (p.sites || []).filter(function (s) { return s.id !== fromSiteId; }).map(function (s) {
+      return '<option value="' + esc(s.id) + '">' + esc(s.name) + '</option>';
+    }).join("");
+    NK.openSheet(
+      '<h2>' + tr("Перенести камеру", "Move camera") + '</h2>' +
+      '<p class="muted">' + esc(camName) + '</p>' +
+      '<label class="field-label">' + tr("Новый объект", "Target site") + '</label>' +
+      '<select id="moveTargetSite" style="width:100%;padding:10px;border-radius:8px;background:var(--surface-container);color:var(--on-surface)">' + opts + '</select>' +
+      '<label class="field-label">' + tr("Зона", "Zone") + '</label><input type="text" id="moveZone" value="' + tr("Основная", "Main") + '">' +
+      '<button class="btn" onclick="NokcamUI.confirmMoveCamera(\'' + esc(deviceId) + '\',\'' + esc(fromSiteId) + '\')">' + tr("Перенести", "Move") + '</button>' +
+      '<button class="btn ghost" onclick="NokcamUI.openSitesSheet()">' + tr("Отмена", "Cancel") + '</button>'
+    );
+  };
+  window.NokcamUI.confirmMoveCamera = function (deviceId, fromSiteId) {
+    var toSite = document.getElementById("moveTargetSite").value;
+    var zone = document.getElementById("moveZone").value.trim() || tr("Основная", "Main");
+    var name = (state.profileCache.sites.filter(function (s) { return s.id === fromSiteId; })[0].peers || [])
+      .filter(function (c) { return c.id === deviceId; })[0];
+    NK.toast(tr("Переношу камеру…", "Moving camera…"));
+    setTimeout(function () {
+      var res = JSON.parse(bridge.transferCameraToSite(deviceId, fromSiteId, toSite, name ? name.name : "Camera", zone));
+      if (res.ok) { NK.toast(tr("Камера перенесена", "Camera moved")); NokcamUI.openSitesSheet(); }
+      else { NK.toast(res.error || "Error"); NokcamUI.openSitesSheet(); }
+    }, 50);
   };
   window.NokcamUI.editSiteName = function (siteId, oldName) {
     NK.openSheet(

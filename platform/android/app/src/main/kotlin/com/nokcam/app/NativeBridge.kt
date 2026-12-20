@@ -137,6 +137,21 @@ object NativeBridge {
     external fun exportArchiveBatch(limit: Int): String
 
     @JvmStatic
+    external fun updateRemoteSitePeers(systemId: String, peersJson: String, placeName: String, guardArmed: Boolean): Boolean
+
+    @JvmStatic
+    external fun movePeerBetweenSites(deviceId: String, fromSiteId: String, toSiteId: String, zone: String): String
+
+    @JvmStatic
+    external fun switchActiveSiteHub(siteId: String): String
+
+    @JvmStatic
+    external fun activeSitePeersJson(): String
+
+    @JvmStatic
+    external fun importProfileSites(sitesJson: String): Boolean
+
+    @JvmStatic
     external fun importHubDevices(peersJson: String): Int
 
     @JvmStatic

@@ -30,6 +30,28 @@
     var lang = state.lang;
     var armed = (core.guard || "off") === "armed";
     var devices = (core.devices || []).filter(function (d) { return d.role !== "Console"; });
+    var remoteSite = null;
+    if (state.role === "Console" && bridge && bridge.getProfileState) {
+      try {
+        var prof = JSON.parse(bridge.getProfileState());
+        var act = (prof.sites || []).filter(function (s) { return s.active; })[0];
+        if (act && !act.is_current && act.system_id && act.system_id.indexOf("pending-") !== 0) {
+          remoteSite = act;
+          devices = (act.peers || []).filter(function (d) { return d.role !== "Console"; });
+        }
+      } catch (e) {}
+    }
+    if (remoteSite) {
+      var fresh = remoteSite.last_seen_ms && Date.now() - remoteSite.last_seen_ms < 90000;
+      return '<div class="card" style="margin-bottom:10px"><div class="row"><span class="label">📍 ' + esc(remoteSite.name) +
+        '<span class="sub">' + (fresh ? (lang === "ru" ? "На связи с хабом объекта" : "Connected to site hub") : (lang === "ru" ? "Показан кэш объекта · " : "Cached site data · ") + fmtAgo(remoteSite.last_seen_ms, lang)) + '</span></span>' +
+        '<button class="btn sm secondary" onclick="NokcamBridge.setActiveSite(\'' + esc(remoteSite.id) + '\');NokcamUI.renderHome()">' + (lang === "ru" ? "Обновить" : "Refresh") + '</button></div></div>' +
+        (devices.length ? '<div class="cam-grid">' + devices.map(function (d) {
+          var isOn = !!d.online && (!d.last_seen_ms || Date.now() - d.last_seen_ms < 90000);
+          return '<div class="cam-tile"><div class="cam-tile-empty">' + ic("camera") + '<span>' + (isOn ? (lang === "ru" ? "Камера на связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + '</span></div>' +
+            '<div class="cam-tile-meta"><b>' + esc(d.name) + '</b><span class="standby-conn ' + (isOn ? "ok" : "err") + '"><i></i>' + esc(d.zone || "") + '</span></div></div>';
+        }).join("") + '</div>' : '<p class="muted">' + (lang === "ru" ? "В этом объекте пока нет камер." : "No cameras in this site yet.") + '</p>');
+    }
     var localZone = state.pairZone || (lang === "ru" ? "Основная" : "Main");
     var groups = {};
     var order = [];

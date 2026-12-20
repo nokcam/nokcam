@@ -490,6 +490,43 @@ object LanHubServer {
                             "/remote/hub_state" -> {
                                 respond(s.getOutputStream(), 200, JSONObject(NativeBridge.homeStateJson()))
                             }
+                            "/remote/pairing_offer" -> {
+                                val offer = JSONObject(NativeBridge.createPairingOffer())
+                                respond(
+                                    s.getOutputStream(),
+                                    200,
+                                    JSONObject()
+                                        .put("ok", true)
+                                        .put("code", offer.optString("code"))
+                                        .put("system_id", offer.optString("system_id"))
+                                        .put("hub_p2p", P2pTransport.peerAddrJson() ?: ""),
+                                )
+                            }
+                            "/remote/site_transfer" -> {
+                                val req = JSONObject(body)
+                                val targetIp = req.optString("hub_ip", "")
+                                val targetP2p = req.optString("hub_p2p", "")
+                                val code = req.optString("code", "")
+                                val zone = req.optString("zone", "Основная")
+                                val name = req.optString("name", android.os.Build.MODEL)
+                                if (code.length != 6 || (targetIp.isBlank() && targetP2p.isBlank())) {
+                                    respond(s.getOutputStream(), 400, JSONObject().put("ok", false).put("error", "Некорректные параметры переноса"))
+                                } else {
+                                    // Сначала отвечаем пульту: пересоздание P2P-туннеля внутри pair() разорвёт текущий сокет.
+                                    respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("accepted", true))
+                                    Thread {
+                                        Thread.sleep(400)
+                                        val pairRes = LanCameraClient.pair(ctx, targetIp, code, name, targetP2p.ifBlank { null }, "Camera", zone, null, req.optString("device_id", "").ifBlank { null })
+                                        if (pairRes.optBoolean("ok")) {
+                                            ctx.getSharedPreferences(P2pTransport.PREFS, android.content.Context.MODE_PRIVATE)
+                                                .edit().putString("hub_ip", targetIp).putString("hub_p2p", targetP2p).putString("local_role", "Camera").apply()
+                                            LanHubServer.setSecret(SecretStore(ctx).getSecret("hub_shared_secret").orEmpty())
+                                        } else {
+                                            Log.w("nokcam", "Перенос камеры в другой объект не удался: ${pairRes.optString("error")}")
+                                        }
+                                    }.start()
+                                }
+                            }
                             "/remote/hub_claim" -> {
                                 val req = JSONObject(body)
                                 val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)

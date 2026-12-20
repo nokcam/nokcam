@@ -409,6 +409,117 @@ impl OwnerProfile {
         true
     }
 
+    /// Импортировать объект из токена профиля (обновляет ключ и адреса хаба без потери кэша камер).
+    pub fn upsert_site_from_ticket(&mut self, entry: &SiteTicketEntry) -> Result<String, String> {
+        if entry.name.trim().is_empty() || entry.system_id.trim().is_empty() {
+            return Err("Некорректная запись объекта в токене".into());
+        }
+        if let Some(site) = self
+            .sites
+            .iter_mut()
+            .find(|s| s.id == entry.site_id || s.system_id == entry.system_id)
+        {
+            site.name = entry.name.trim().to_string();
+            site.system_id = entry.system_id.clone();
+            if !entry.shared_secret.is_empty() {
+                site.shared_secret = entry.shared_secret.clone();
+            }
+            site.epoch = site.epoch.max(entry.epoch);
+            if entry.hub_ip.is_some() {
+                site.hub_ip = entry.hub_ip.clone();
+            }
+            if entry.hub_p2p.is_some() {
+                site.hub_p2p = entry.hub_p2p.clone();
+            }
+            if entry.network_hint.is_some() {
+                site.network_hint = entry.network_hint.clone();
+            }
+            return Ok(site.id.clone());
+        }
+        let site = Site {
+            id: entry.site_id.clone(),
+            name: entry.name.trim().to_string(),
+            system_id: entry.system_id.clone(),
+            shared_secret: entry.shared_secret.clone(),
+            epoch: entry.epoch,
+            successor_order: Vec::new(),
+            peers: Vec::new(),
+            place_name: entry.name.trim().to_string(),
+            network_hint: entry.network_hint.clone(),
+            hub_ip: entry.hub_ip.clone(),
+            hub_p2p: entry.hub_p2p.clone(),
+            vps_host: None,
+            guard_armed: false,
+            last_seen_ms: 0,
+        };
+        self.sites.push(site.clone());
+        Ok(site.id)
+    }
+
+    /// Обновить кэш удалённого объекта по данным его хаба (для пульта владельца).
+    pub fn update_remote_site(
+        &mut self,
+        system_id: &str,
+        peers: Vec<PeerDevice>,
+        place_name: &str,
+        guard_armed: bool,
+        now_ms: i64,
+    ) -> bool {
+        let Some(site) = self.sites.iter_mut().find(|s| s.system_id == system_id) else {
+            return false;
+        };
+        site.peers = peers;
+        if !place_name.trim().is_empty() {
+            site.place_name = place_name.trim().to_string();
+        }
+        site.guard_armed = guard_armed;
+        site.last_seen_ms = now_ms;
+        true
+    }
+
+    /// Перенести назначенную камеру из одного объекта профиля в другой без смены её `device_id`.
+    pub fn move_peer_to_site(
+        &mut self,
+        device_id: &str,
+        from_site_id: &str,
+        to_site_id: &str,
+        zone: &str,
+    ) -> Result<PeerDevice, String> {
+        if from_site_id == to_site_id {
+            return Err("Камера уже находится в этом объекте".into());
+        }
+        if !self.sites.iter().any(|s| s.id == to_site_id) {
+            return Err("Целевой объект не найден".into());
+        }
+        let from = self
+            .sites
+            .iter_mut()
+            .find(|s| s.id == from_site_id)
+            .ok_or_else(|| "Исходный объект не найден".to_string())?;
+        let idx = from
+            .peers
+            .iter()
+            .position(|p| p.id == device_id)
+            .ok_or_else(|| "Камера не найдена в исходном объекте".to_string())?;
+        let mut peer = from.peers.remove(idx);
+        from.successor_order.retain(|id| id != device_id);
+        peer.zone = if zone.trim().is_empty() {
+            "Основная".into()
+        } else {
+            zone.trim().to_string()
+        };
+        peer.epoch = self
+            .sites
+            .iter()
+            .find(|s| s.id == to_site_id)
+            .map(|s| s.epoch)
+            .unwrap_or(1);
+        let target = self.sites.iter_mut().find(|s| s.id == to_site_id).unwrap();
+        target.peers.retain(|p| p.id != peer.id);
+        target.peers.push(peer.clone());
+        Ok(peer)
+    }
+
     /// Сформировать подписанный QR-токен входа в профиль (`NOKACC1.<base64url>`).
     pub fn create_profile_ticket_with_code(
         &self,
@@ -604,6 +715,29 @@ mod tests {
 
         assert!(profile.unassign_from_site("site-dacha", "cam-4g-1", 4_000));
         assert_eq!(profile.unassigned.len(), 1);
+    }
+
+    #[test]
+    fn move_peer_between_sites_preserves_id_and_zone() {
+        let mut p = OwnerProfile::new("Owner", None);
+        let a = p.create_site("Home", "sys-a", "sec-a").unwrap();
+        let b = p.create_site("Shop", "sys-b", "sec-b").unwrap();
+        p.sites[0].peers.push(peer("cam-9", "Door"));
+        p.sites[0].successor_order.push("cam-9".into());
+        let moved = p
+            .move_peer_to_site("cam-9", &a.id, &b.id, "Warehouse")
+            .unwrap();
+        assert_eq!(moved.id, "cam-9");
+        assert_eq!(moved.zone, "Warehouse");
+        assert!(p.sites[0].peers.is_empty());
+        assert!(p.sites[0].successor_order.is_empty());
+        assert_eq!(p.sites[1].peers.len(), 1);
+        assert!(
+            p.move_peer_to_site("cam-9", &a.id, &b.id, "Warehouse")
+                .is_err()
+        );
+        assert!(p.update_remote_site("sys-b", vec![moved], "Shop floor", true, 2_000));
+        assert!(p.sites[1].guard_armed);
     }
 
     #[test]

@@ -670,11 +670,8 @@ object GuardEngine {
                     ticket.optString("display_name", ""),
                     ticket.optString("email", ""),
                 )
-                for (i in 0 until sites.length()) {
-                    val s = sites.optJSONObject(i) ?: continue
-                    if (s.optString("system_id") == site.optString("system_id")) continue
-                    try { NativeBridge.createSite(s.optString("name", "Объект"), s.optString("system_id")) } catch (_: Exception) {}
-                }
+                // Сохраняем все объекты профиля с их ключами и адресами хабов из токена.
+                NativeBridge.importProfileSites(sites.toString())
                 NativeBridge.setActiveSite(site.optString("site_id"))
                 if (!isUnassigned) {
                     NativeBridge.adoptSystemTicket(
@@ -801,6 +798,107 @@ object GuardEngine {
         } finally {
             conn?.disconnect()
         }
+    }
+
+    /** Обновить кэш камер выбранного удалённого объекта на пульте через его хаб (LAN/P2P). */
+    fun refreshRemoteSite(ctx: Context, siteId: String) {
+        ioExecutor.execute {
+            try {
+                val info = org.json.JSONObject(NativeBridge.switchActiveSiteHub(siteId))
+                if (!info.optBoolean("ok") || info.optBoolean("is_local")) return@execute
+                val sysId = info.optString("system_id", "")
+                val secret = info.optString("shared_secret", "")
+                if (sysId.isBlank() || secret.isBlank()) return@execute
+                val hub = org.json.JSONObject()
+                    .put("id", "remote-hub")
+                    .put("address", info.optString("hub_ip", ""))
+                    .put("p2p_addr", info.optString("hub_p2p", ""))
+                if (hub.optString("address").isBlank() && hub.optString("p2p_addr").isBlank()) return@execute
+                val res = callRemoteHub(ctx, hub, "/remote/hub_state", secret)
+                if (res.optBoolean("ok")) {
+                    val devices = res.optJSONArray("devices") ?: org.json.JSONArray()
+                    NativeBridge.updateRemoteSitePeers(sysId, devices.toString(), res.optString("place_name", ""), res.optString("guard", "off") != "off")
+                    webView?.post { webView?.evaluateJavascript("window.NK && NK.render && NK.render()", null) }
+                }
+            } catch (e: Exception) {
+                Log.w("nokcam", "Не удалось обновить удалённый объект: ${e.message}")
+            }
+        }
+    }
+
+    private fun callRemoteHub(ctx: Context, hub: org.json.JSONObject, path: String, secret: String): org.json.JSONObject {
+        val ip = hub.optString("address", "")
+        if (ip.isNotBlank() && ip != "127.0.0.1" && ip != "localhost") {
+            val res = postJsonToHub("http://$ip:${LanHubServer.PORT}$path", secret)
+            if (res.optBoolean("ok")) return res
+        }
+        val p2p = hub.optString("p2p_addr", "")
+        if (p2p.isNotBlank()) {
+            val port = P2pTransport.ensurePeerTunnel("remote-site-hub", p2p)
+            if (port > 0) {
+                val res = postJsonToHub("http://127.0.0.1:$port$path", secret)
+                if (res.optBoolean("ok")) return res
+            }
+        }
+        return org.json.JSONObject().put("ok", false)
+    }
+
+    private fun postJsonToHub(url: String, secret: String): org.json.JSONObject {
+        var conn: java.net.HttpURLConnection? = null
+        return try {
+            conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 2_500
+            conn.readTimeout = 5_000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("X-Nokcam-Token", secret)
+            conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write("{}") }
+            if (conn.responseCode != 200) return org.json.JSONObject().put("ok", false)
+            org.json.JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+        } catch (e: Exception) {
+            org.json.JSONObject().put("ok", false)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /** Перенести назначенную камеру из одного объекта профиля в другой. */
+    fun transferCameraToSite(ctx: Context, deviceId: String, fromSiteId: String, toSiteId: String, name: String, zone: String): org.json.JSONObject {
+        val fromInfo = org.json.JSONObject(NativeBridge.switchActiveSiteHub(fromSiteId))
+        val toInfo = org.json.JSONObject(NativeBridge.switchActiveSiteHub(toSiteId))
+        if (!toInfo.optBoolean("ok")) return org.json.JSONObject().put("ok", false).put("error", "Целевой объект не найден")
+        val localSys = org.json.JSONObject(NativeBridge.getHubSyncJson()).optString("system_id")
+        val toSecret = toInfo.optString("shared_secret", "")
+        if (toSecret.isBlank()) return org.json.JSONObject().put("ok", false).put("error", "У целевого объекта не задан ключ хаба — войдите в него по QR")
+        val toHub = org.json.JSONObject().put("id", "target-hub").put("address", toInfo.optString("hub_ip", "")).put("p2p_addr", toInfo.optString("hub_p2p", ""))
+        val offer = callRemoteHub(ctx, toHub, "/remote/pairing_offer", toSecret)
+        if (!offer.optBoolean("ok")) return org.json.JSONObject().put("ok", false).put("error", "Целевой хаб недоступен по LAN/P2P")
+
+        val fromPeers = fromInfo.optJSONArray("peers")
+        val fromPeer = fromPeers?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.firstOrNull { it.optString("id") == deviceId }
+        }
+        if (toInfo.optString("system_id") == localSys) {
+            if (fromPeer != null) {
+                LanCameraClient.callCamera(ctx, fromPeer, "/remote/assign", org.json.JSONObject().put("zone", zone).put("name", name), LanHubServer.sharedSecret)
+            }
+        } else {
+            if (fromPeer == null) return org.json.JSONObject().put("ok", false).put("error", "Камера не найдена в текущем объекте")
+            val transfer = org.json.JSONObject()
+                .put("hub_ip", toInfo.optString("hub_ip", ""))
+                .put("hub_p2p", offer.optString("hub_p2p", toInfo.optString("hub_p2p", "")))
+                .put("code", offer.optString("code"))
+                .put("zone", zone)
+                .put("name", name)
+                .put("device_id", deviceId)
+            val res = LanCameraClient.callCamera(ctx, fromPeer, "/remote/site_transfer", transfer, fromInfo.optString("shared_secret", LanHubServer.sharedSecret))
+            if (!res.optBoolean("ok")) return org.json.JSONObject().put("ok", false).put("error", res.optString("error", "Камера не приняла перенос"))
+            NativeBridge.removeDevice(deviceId)
+        }
+        val moved = org.json.JSONObject(NativeBridge.movePeerBetweenSites(deviceId, fromSiteId, toSiteId, zone))
+        if (moved.optBoolean("ok")) NativeBridge.setActiveSite(fromSiteId)
+        return moved
     }
 
     @Volatile private var lastArchiveSyncAtMs = 0L

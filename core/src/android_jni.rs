@@ -984,6 +984,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_profileStateJson(
                 "active": rt.profile.active_site_id.as_deref() == Some(s.id.as_str()),
                 "last_seen_ms": s.last_seen_ms,
                 "vps_host": s.vps_host,
+                "peers": s.peers,
             })
         })
         .collect();
@@ -1092,6 +1093,163 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_syncProfileSite(
         let _ = rt.persist();
     }
     if changed { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_updateRemoteSitePeers(
+    mut env: JNIEnv,
+    _class: JClass,
+    system_id: JString,
+    peers_json: JString,
+    place_name: JString,
+    guard_armed: jboolean,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let sys: String = env
+        .get_string(&system_id)
+        .map(String::from)
+        .unwrap_or_default();
+    let peers_raw: String = env
+        .get_string(&peers_json)
+        .map(String::from)
+        .unwrap_or_default();
+    let place: String = env
+        .get_string(&place_name)
+        .map(String::from)
+        .unwrap_or_default();
+    let Ok(peers) = serde_json::from_str::<Vec<crate::devices::PeerDevice>>(&peers_raw) else {
+        return 0;
+    };
+    if !rt
+        .profile
+        .update_remote_site(&sys, peers, &place, guard_armed != 0, now_ms())
+    {
+        return 0;
+    }
+    let _ = rt.persist();
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_movePeerBetweenSites(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+    from_site_id: JString,
+    to_site_id: JString,
+    zone: JString,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(did) = env.get_string(&device_id).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(from) = env.get_string(&from_site_id).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(to) = env.get_string(&to_site_id).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let zone_str: String = env.get_string(&zone).map(String::from).unwrap_or_default();
+    match rt.profile.move_peer_to_site(&did, &from, &to, &zone_str) {
+        Ok(peer) => {
+            let _ = rt.persist();
+            to_jstring(
+                env,
+                serde_json::json!({"ok": true, "peer": peer}).to_string(),
+            )
+        }
+        Err(e) => to_jstring(
+            env,
+            serde_json::json!({"ok": false, "error": e}).to_string(),
+        ),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_importProfileSites(
+    mut env: JNIEnv,
+    _class: JClass,
+    sites_json: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let Ok(raw) = env.get_string(&sites_json).map(String::from) else {
+        return 0;
+    };
+    let Ok(entries) = serde_json::from_str::<Vec<crate::sites::SiteTicketEntry>>(&raw) else {
+        return 0;
+    };
+    for entry in &entries {
+        let _ = rt.profile.upsert_site_from_ticket(entry);
+    }
+    let _ = rt.persist();
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_switchActiveSiteHub(
+    mut env: JNIEnv,
+    _class: JClass,
+    site_id: JString,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(sid) = env.get_string(&site_id).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    if !rt.profile.set_active_site(&sid) {
+        return to_jstring(env, r#"{"ok":false,"error":"Объект не найден"}"#.into());
+    }
+    let local_sys = rt.devices.system_id.clone();
+    let Some(site) = rt.profile.active_site().cloned() else {
+        return to_jstring(env, r#"{"ok":false,"error":"Объект не найден"}"#.into());
+    };
+    let _ = rt.persist();
+    to_jstring(
+        env,
+        serde_json::json!({
+            "ok": true,
+            "is_local": site.system_id == local_sys,
+            "system_id": site.system_id,
+            "shared_secret": site.shared_secret,
+            "hub_ip": site.hub_ip,
+            "hub_p2p": site.hub_p2p,
+            "peers": site.peers,
+        })
+        .to_string(),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_activeSitePeersJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return to_jstring(env, "[]".into());
+    };
+    let Ok(rt) = cell.lock() else {
+        return to_jstring(env, "[]".into());
+    };
+    let peers = rt.profile.active_site().map(|s| &s.peers);
+    to_jstring(
+        env,
+        serde_json::to_string(&peers).unwrap_or_else(|_| "[]".into()),
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -2283,6 +2441,12 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_acceptPairing(
             profile,
             role,
             zone,
+            preferred_device_id: profile_val
+                .as_ref()
+                .and_then(|v| v.get("preferred_device_id"))
+                .and_then(|p| p.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned),
         },
         now_ms(),
     );

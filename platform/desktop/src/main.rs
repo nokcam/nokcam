@@ -115,6 +115,8 @@ struct PairRequest {
     zone: Option<String>,
     #[serde(default)]
     profile: Option<String>,
+    #[serde(default)]
+    preferred_device_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -379,6 +381,18 @@ async fn pair(
         }
     }
     let zone = req.zone.unwrap_or_else(|| "Основная".to_string());
+    let parsed_profile = req
+        .profile
+        .as_deref()
+        .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok());
+    let preferred_id = req.preferred_device_id.clone().or_else(|| {
+        parsed_profile
+            .as_ref()
+            .and_then(|v| v.get("preferred_device_id"))
+            .and_then(|p| p.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+    });
     let result = {
         let mut rt = state.rt.lock().expect("ядро не отравлено");
         rt.devices
@@ -392,6 +406,7 @@ async fn pair(
                     profile: req.profile.and_then(|p| serde_json::from_str(&p).ok()),
                     role: req.role.unwrap_or_default(),
                     zone,
+                    preferred_device_id: preferred_id,
                 },
                 now,
             )
@@ -1603,6 +1618,43 @@ async fn guest_proxy_post(
     }
 }
 
+async fn remote_pairing_offer(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let (system_id, offer) = {
+        let mut rt = state.rt.lock().expect("ядро не отравлено");
+        let offer = rt.devices.create_pairing_offer(now_ms());
+        (rt.devices.system_id.clone(), offer)
+    };
+    persist_rt(&state);
+    Json(serde_json::json!({
+        "ok": true,
+        "code": offer.code,
+        "system_id": system_id,
+        "hub_p2p": live_p2p_addr(&state),
+    }))
+    .into_response()
+}
+
+async fn remote_hub_state(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_token(&state, &headers) {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let rt = state.rt.lock().expect("ядро не отравлено");
+    Json(serde_json::json!({
+        "ok": true,
+        "place_name": rt.settings.place_name,
+        "devices": rt.devices.devices,
+        "guard": match rt.guard {
+            GuardMode::Off => "off",
+            _ => "armed",
+        },
+        "epoch": rt.devices.current_epoch,
+    }))
+    .into_response()
+}
+
 #[tokio::main]
 async fn main() {
     let _ = env_logger::try_init();
@@ -1963,6 +2015,8 @@ async fn main() {
         .route("/guest/{token}/torch", post(guest_live_torch))
         .route("/guest/{token}/zoom", post(guest_live_zoom))
         .route("/pair", post(pair))
+        .route("/remote/pairing_offer", post(remote_pairing_offer))
+        .route("/remote/hub_state", post(remote_hub_state))
         .route("/event", post(post_event))
         .route("/ping", get(ping).post(ping_post))
         .fallback_service(ServeDir::new(ui_dir))
