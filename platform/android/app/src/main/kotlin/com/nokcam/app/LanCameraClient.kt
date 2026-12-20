@@ -548,9 +548,12 @@ object LanCameraClient {
         val found = discoverHubIp(ctx, 1_500L) ?: probeSubnetForHub(ctx) ?: return false
         val ok = pingBasePublic("http://$found:${LanHubServer.PORT}", 1_800)
         if (ok) {
+            val res = pingUrl("http://$found:${LanHubServer.PORT}/ping", 1_800)
+            val ep = res?.optString("hub_endpoint_id", "").orEmpty()
             ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
                 .putString("hub_ip", found)
                 .putLong("hub_last_seen_ms", System.currentTimeMillis())
+                .apply { if (ep.length == 64) putString("hub_endpoint_id", ep) }
                 .apply()
         }
         return ok
@@ -583,7 +586,8 @@ object LanCameraClient {
                     if (!res.optBoolean("ok")) return@submit null
                     if (expectedSystem.isNotEmpty() && res.optString("system_id") != expectedSystem) return@submit null
                     val remoteEp = res.optString("hub_endpoint_id", "")
-                    if (expectedEndpoint.isNotEmpty() && remoteEp != expectedEndpoint) return@submit null
+                    val selfEp = runCatching { P2pTransport.status().optString("endpoint_id") }.getOrDefault("")
+                    if (selfEp.isNotBlank() && remoteEp == selfEp) return@submit null
                     val order = res.optJSONArray("successor_order")
                     if (order != null && order.length() > 0 && order.optString(0) == localId) return@submit null
                     "$prefix.$host"
