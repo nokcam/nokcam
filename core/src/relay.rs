@@ -189,4 +189,22 @@ mod tests {
         let too_far = seal(&registry, "cam-1", 8, "motion", "", MAX_HOPS + 1, 1_000);
         assert!(too_far.is_err());
     }
+
+    #[test]
+    fn forwarded_packet_keeps_origin_and_seq_across_hops() {
+        let secret = "sec-test-128bit";
+        let mut registry = crate::devices::DeviceRegistry::default();
+        registry.system_id = "sys-1".into();
+        registry.shared_secret = secret.into();
+        let cfg = B64.encode(br#"{"ssid":"NOKCAM-ABCD","password":"secret-pass-123"}"#);
+        let original = seal(&registry, "cam-hub", 99, "hotspot_cfg", &cfg, 0, 1_000).unwrap();
+        let hop1 = seal(&registry, "cam-hub", 99, "hotspot_cfg", &cfg, 1, 1_000).unwrap();
+        let decoded = verify_and_decode(secret, "sys-1", &hop1).unwrap();
+        let first = verify_and_decode(secret, "sys-1", &original).unwrap();
+        assert_eq!(decoded.hop, 1);
+        assert_eq!(decoded.origin, first.origin);
+        assert_eq!(decoded.seq, first.seq);
+        assert!(seal(&registry, "cam-hub", 99, "hotspot_cfg", &cfg, MAX_HOPS, 1_000).is_ok());
+        assert!(seal(&registry, "cam-hub", 99, "hotspot_cfg", &cfg, MAX_HOPS + 1, 1_000).is_err());
+    }
 }

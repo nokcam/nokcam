@@ -246,7 +246,7 @@ object NativeBridge {
     external fun renameDevice(deviceId: String, name: String, zone: String): Boolean
 
     @JvmStatic
-    external fun sealRelayPacket(origin: String, seq: Long, kind: String, thumbB64: String): String
+    external fun sealRelayPacket(origin: String, seq: Long, kind: String, thumbB64: String, hop: Int = 0): String
 
     @JvmStatic
     external fun verifyRelayPacket(raw: String): String

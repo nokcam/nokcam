@@ -48,6 +48,7 @@ object PerimeterManager {
                     val p = ctx.getSharedPreferences("nokcam_hotspot", Context.MODE_PRIVATE)
                     p.edit().putInt("host_started_count", p.getInt("host_started_count", 0) + 1).apply()
                     DiagLog.event("ap_host_start", JSONObject().put("ssid_hash", DiagLog.hashIdentifier(creds.optString("ssid"))))
+                    BluetoothRelay.broadcastHotspotConfig(ctx, creds)
                     Log.i(TAG, "Аварийная сеть ${creds.optString("ssid")} готова, ожидаем камеры")
                 }, onFailed = {
                     val p = ctx.getSharedPreferences("nokcam_hotspot", Context.MODE_PRIVATE)

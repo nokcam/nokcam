@@ -2695,6 +2695,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sealRelayPacket(
     seq: jlong,
     kind: JString,
     thumb_b64: JString,
+    hop: jint,
 ) -> jstring {
     let Some(cell) = runtime().get() else {
         return std::ptr::null_mut();
@@ -2716,7 +2717,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sealRelayPacket(
         seq.max(0) as u64,
         &kind,
         &thumb,
-        0,
+        hop.clamp(0, crate::relay::MAX_HOPS as i32) as u8,
         now_ms(),
     ) {
         Ok(json) => to_jstring(env, json),
