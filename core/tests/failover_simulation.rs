@@ -5,6 +5,7 @@
 //! after every virtual tick.
 
 use nokcam_core::devices::{DeviceRegistry, DeviceRole, HUB_SILENCE_TIMEOUT_MS};
+use nokcam_core::power::evaluate_low_battery_sleep;
 use std::collections::BTreeSet;
 
 const VPS: usize = 0;
@@ -35,6 +36,16 @@ impl Rng {
     }
 }
 
+#[derive(Clone, Default)]
+struct PowerState {
+    has_battery: bool,
+    level_pct: u8,
+    plugged: bool,
+    insufficient: bool,
+    sleeping: bool,
+    away_until_ms: i64,
+}
+
 #[derive(Clone)]
 struct SimNode {
     id: String,
@@ -42,6 +53,7 @@ struct SimNode {
     alive: bool,
     down_until_ms: i64,
     registry: DeviceRegistry,
+    power: PowerState,
     // VPS bot-poller state (mirrors platform/desktop/src/main.rs).
     bot_paused: bool,
     last_hub_sync_ms: i64,
@@ -65,8 +77,20 @@ impl SimNode {
             .unwrap_or(usize::MAX)
     }
 
-    fn reachable(&self, other: &SimNode, partition: Partition, now: i64) -> bool {
-        self.alive && other.alive && !partition.blocks(self.id.as_str(), other.id.as_str(), now)
+    fn is_online(&self, now: i64, power_aware: bool) -> bool {
+        self.alive && (!power_aware || (!self.power.sleeping && now >= self.power.away_until_ms))
+    }
+
+    fn reachable(
+        &self,
+        other: &SimNode,
+        partition: Partition,
+        now: i64,
+        power_aware: bool,
+    ) -> bool {
+        self.is_online(now, power_aware)
+            && other.is_online(now, power_aware)
+            && !partition.blocks(self.id.as_str(), other.id.as_str(), now)
     }
 }
 
@@ -107,6 +131,7 @@ struct Sim {
     partition: Partition,
     last_topology_change_ms: i64,
     trace: bool,
+    power_aware: bool,
 }
 
 impl Sim {
@@ -166,6 +191,14 @@ impl Sim {
                 alive: true,
                 down_until_ms: 0,
                 registry: reg,
+                power: PowerState {
+                    has_battery: idx != VPS,
+                    level_pct: 80,
+                    plugged: idx == VPS,
+                    insufficient: false,
+                    sleeping: false,
+                    away_until_ms: 0,
+                },
                 bot_paused: false,
                 last_hub_sync_ms: 0,
                 vps_failures: 0,
@@ -183,7 +216,17 @@ impl Sim {
             last_topology_change_ms: 0,
             trace: std::env::var("NOKCAM_SIM_TRACE").ok().as_deref()
                 == Some(seed.to_string().as_str()),
+            power_aware: false,
         }
+    }
+
+    fn reachable(&self, a: usize, b: usize) -> bool {
+        self.nodes[a].reachable(
+            &self.nodes[b],
+            self.partition,
+            self.now_ms,
+            self.power_aware,
+        )
     }
 
     fn step(&mut self) {
@@ -234,7 +277,7 @@ impl Sim {
 
         // 4. Camera pings to current hub & failover check.
         for cam in [CAM1, CAM2] {
-            if !self.nodes[cam].alive {
+            if !self.nodes[cam].is_online(step_now, self.power_aware) {
                 continue;
             }
             // Find whoever the camera currently treats as hub (Android LAN/P2P coordinator).
@@ -243,7 +286,7 @@ impl Sim {
                 if hub_idx == cam || !self.nodes[hub_idx].is_hub() {
                     continue;
                 }
-                if self.nodes[cam].reachable(&self.nodes[hub_idx], self.partition, step_now) {
+                if self.reachable(cam, hub_idx) {
                     let hub_epoch = self.nodes[hub_idx].registry.current_epoch;
                     let order = self.nodes[hub_idx].registry.successor_order.clone();
                     self.nodes[cam].registry.note_hub_alive(hub_epoch, step_now);
@@ -266,7 +309,12 @@ impl Sim {
                         break;
                     }
                     if let Some(peer) = self.nodes.iter().find(|n| &n.id == pred)
-                        && self.nodes[cam].reachable(peer, self.partition, step_now)
+                        && peer.reachable(
+                            &self.nodes[cam],
+                            self.partition,
+                            step_now,
+                            self.power_aware,
+                        )
                         && peer.is_hub()
                     {
                         reachable.push(pred.clone());
@@ -289,7 +337,9 @@ impl Sim {
 
         // 5. Android hub -> VPS sync, bot takeover, and delegation.
         for hub_idx in [HUB, CAM1, CAM2] {
-            if !self.nodes[hub_idx].alive || !self.nodes[hub_idx].is_hub() {
+            if !self.nodes[hub_idx].is_online(step_now, self.power_aware)
+                || !self.nodes[hub_idx].is_hub()
+            {
                 continue;
             }
             let interval = if self.nodes[hub_idx].vps_failed_over {
@@ -302,7 +352,7 @@ impl Sim {
             }
             self.nodes[hub_idx].last_vps_sync_ms = step_now;
 
-            if self.nodes[hub_idx].reachable(&self.nodes[VPS], self.partition, step_now) {
+            if self.reachable(hub_idx, VPS) {
                 // VPS reachable: sync succeeds.
                 let incoming_epoch = self.nodes[hub_idx].registry.current_epoch;
                 let claim_bot = self.nodes[hub_idx].vps_failed_over;
@@ -354,7 +404,7 @@ impl Sim {
         }
 
         // 6. VPS watchdog for orphaned bot.
-        if self.nodes[VPS].alive
+        if self.nodes[VPS].is_online(step_now, self.power_aware)
             && self.nodes[VPS].bot_paused
             && self.nodes[VPS].last_hub_sync_ms > 0
             && step_now - self.nodes[VPS].last_hub_sync_ms > BOT_SYNC_TIMEOUT_MS
@@ -367,7 +417,9 @@ impl Sim {
         // (VPS only speaks HTTP /api/hub/sync and /api/hub/delegate; it never joins LAN hub_claim.)
         let mut deliveries = Vec::new();
         for hub_idx in [HUB, CAM1, CAM2] {
-            if !self.nodes[hub_idx].alive || !self.nodes[hub_idx].is_hub() {
+            if !self.nodes[hub_idx].is_online(step_now, self.power_aware)
+                || !self.nodes[hub_idx].is_hub()
+            {
                 continue;
             }
             let from_id = self.nodes[hub_idx].id.clone();
@@ -375,10 +427,10 @@ impl Sim {
             let from_epoch = self.nodes[hub_idx].registry.current_epoch;
             let order = self.nodes[hub_idx].registry.successor_order.clone();
             for target in [HUB, CAM1, CAM2] {
-                if target == hub_idx || !self.nodes[target].alive {
+                if target == hub_idx || !self.nodes[target].is_online(step_now, self.power_aware) {
                     continue;
                 }
-                if !self.nodes[hub_idx].reachable(&self.nodes[target], self.partition, step_now) {
+                if !self.reachable(hub_idx, target) {
                     continue;
                 }
                 let is_prev = self.nodes[target]
@@ -540,7 +592,9 @@ impl Sim {
         // I1 & I2: In a stable topology (no recent crash/partition/merge for >150 s),
         // at most one reachable Hub per connected component, and it must be the senior reachable node.
         if topology_quiet {
-            let alive: Vec<usize> = (1..NODE_COUNT).filter(|&i| self.nodes[i].alive).collect();
+            let alive: Vec<usize> = (1..NODE_COUNT)
+                .filter(|&i| self.nodes[i].is_online(now, self.power_aware))
+                .collect();
             let mut hubs = Vec::new();
             for &i in &alive {
                 if self.nodes[i].is_hub() {
@@ -549,14 +603,9 @@ impl Sim {
             }
             if hubs.len() > 1 {
                 // If all alive Android nodes are mutually reachable, there must be only one Hub.
-                let all_connected = alive.iter().all(|&a| {
-                    alive.iter().all(|&b| {
-                        a == b
-                            || !self
-                                .partition
-                                .blocks(&self.nodes[a].id, &self.nodes[b].id, now)
-                    })
-                });
+                let all_connected = alive
+                    .iter()
+                    .all(|&a| alive.iter().all(|&b| a == b || self.reachable(a, b)));
                 if all_connected {
                     let detail = hubs
                         .iter()
@@ -583,11 +632,7 @@ impl Sim {
                         for &junior in &hubs {
                             if senior != junior
                                 && self.nodes[senior].rank() < self.nodes[junior].rank()
-                                && self.nodes[senior].reachable(
-                                    &self.nodes[junior],
-                                    self.partition,
-                                    now,
-                                )
+                                && self.reachable(senior, junior)
                             {
                                 out.push(Violation {
                                     seed: self.seed,
@@ -616,10 +661,9 @@ impl Sim {
                 let senior_is_hub = hubs
                     .iter()
                     .any(|&h| self.nodes[h].rank() < self.nodes[i].rank());
-                let reachable_junior_hub = hubs.iter().any(|&h| {
-                    self.nodes[h].rank() > self.nodes[i].rank()
-                        && self.nodes[i].reachable(&self.nodes[h], self.partition, now)
-                });
+                let reachable_junior_hub = hubs
+                    .iter()
+                    .any(|&h| self.nodes[h].rank() > self.nodes[i].rank() && self.reachable(i, h));
                 if !senior_is_hub && reachable_junior_hub {
                     out.push(Violation {
                         seed: self.seed,
@@ -647,19 +691,21 @@ impl Sim {
         // 5-minute anti-flapping cooldown (+60 s sync margin), the bot must not remain orphaned.
         let bot_window_quiet =
             now - self.last_topology_change_ms > (BOT_FAILOVER_COOLDOWN_MS + 60_000);
-        if bot_window_quiet && self.nodes[VPS].alive {
+        if bot_window_quiet && self.nodes[VPS].is_online(now, self.power_aware) {
             let all_reach_vps = (0..NODE_COUNT).all(|i| {
-                !self.nodes[i].alive
+                !self.nodes[i].is_online(now, self.power_aware)
                     || i == VPS
-                    || self.nodes[VPS].reachable(&self.nodes[i], self.partition, now)
+                    || self.reachable(VPS, i)
             });
             if all_reach_vps {
                 let android_polling = (1..NODE_COUNT).any(|i| {
-                    self.nodes[i].alive && self.nodes[i].is_hub() && self.nodes[i].vps_failed_over
+                    self.nodes[i].is_online(now, self.power_aware)
+                        && self.nodes[i].is_hub()
+                        && self.nodes[i].vps_failed_over
                 });
                 let multi_bot_owner = (1..NODE_COUNT)
                     .filter(|&i| {
-                        self.nodes[i].alive
+                        self.nodes[i].is_online(now, self.power_aware)
                             && self.nodes[i].is_hub()
                             && self.nodes[i].vps_failed_over
                     })
@@ -1081,4 +1127,117 @@ fn chaos_emergency_cascade_and_health_replication() {
             "seed={seed}: no node replicated any health state"
         );
     }
+}
+
+/// 48-hour power and presence soak: 5 minutes of battery drain/charge per 5-second network tick.
+/// Models weak laptop USB cables, deep sleep at <=20%, wake at >=35%, and a daily-driver phone
+/// (CAM2) repeatedly leaving the home network for 1..8 hours and returning with a stale epoch.
+#[test]
+fn power_soak_48h_with_weak_cable_and_intermittent_daily_driver() {
+    const BATTERY_STEP_MS: i64 = 300_000;
+    let steps: usize = std::env::var("NOKCAM_SIM_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(48 * 12);
+    let seeds: u64 = std::env::var("NOKCAM_SIM_SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2_000);
+    let mut total_slept = 0usize;
+    let mut total_woke = 0usize;
+
+    for seed in 1..=seeds {
+        let mut sim = Sim::new(seed);
+        sim.power_aware = true;
+        sim.nodes[HUB].power.plugged = true;
+        sim.nodes[HUB].power.insufficient = true;
+        sim.nodes[HUB].power.level_pct = 30;
+        sim.nodes[CAM1].power.level_pct = 60;
+        sim.nodes[CAM2].power.level_pct = 75;
+        let mut scenario_slept = 0usize;
+        let mut scenario_woke = 0usize;
+
+        for step in 0..steps {
+            let now = sim.now_ms + BATTERY_STEP_MS;
+            for i in [HUB, CAM1, CAM2] {
+                let was_sleeping = sim.nodes[i].power.sleeping;
+                let was_online = sim.nodes[i].is_online(now, true);
+                let toggle_plug = sim.rng.chance(4);
+                let toggle_weak = sim.rng.chance(5);
+                let drain_roll = sim.rng.next();
+                let charge_roll = sim.rng.next();
+                let away_roll = sim.rng.next();
+
+                {
+                    let p = &mut sim.nodes[i].power;
+                    if toggle_plug {
+                        p.plugged = !p.plugged;
+                    }
+                    if p.plugged && toggle_weak {
+                        p.insufficient = !p.insufficient;
+                    }
+                    if !p.plugged {
+                        p.insufficient = false;
+                    }
+                    if p.plugged && !p.insufficient {
+                        p.level_pct = (p.level_pct + (2 + charge_roll % 7) as u8).min(100);
+                    } else {
+                        let drain = if p.sleeping {
+                            1
+                        } else {
+                            1 + (drain_roll % 5) as u8
+                        };
+                        p.level_pct = p.level_pct.saturating_sub(drain);
+                    }
+                    if i == CAM2 && now >= p.away_until_ms && away_roll % 100 < 2 {
+                        p.away_until_ms =
+                            now + (12 + (away_roll >> 8) % 84) as i64 * BATTERY_STEP_MS;
+                    }
+                    p.sleeping = evaluate_low_battery_sleep(
+                        p.has_battery,
+                        p.level_pct,
+                        p.plugged,
+                        p.insufficient,
+                        p.sleeping,
+                    );
+                    assert!(
+                        p.has_battery || !p.sleeping,
+                        "battery-less node {} must never sleep",
+                        sim.nodes[i].id
+                    );
+                    if p.sleeping && !was_sleeping {
+                        scenario_slept += 1;
+                    }
+                    if !p.sleeping && was_sleeping {
+                        scenario_woke += 1;
+                    }
+                }
+                let is_online = sim.nodes[i].is_online(now, true);
+                if was_online != is_online || was_sleeping != sim.nodes[i].power.sleeping {
+                    sim.last_topology_change_ms = sim.now_ms;
+                }
+            }
+            sim.step();
+            let violations = sim.check_invariants(step);
+            assert!(
+                violations.is_empty(),
+                "48h power soak failed on seed={seed} step={step}:\n{}",
+                violations
+                    .iter()
+                    .map(|v| format!("  {}: {}", v.rule, v.detail))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
+        assert!(
+            scenario_slept > 0 && scenario_woke > 0,
+            "seed={seed}: expected at least one sleep/wake cycle, got slept={scenario_slept} woke={scenario_woke}"
+        );
+        total_slept += scenario_slept;
+        total_woke += scenario_woke;
+    }
+    eprintln!(
+        "48h power soak: {seeds} scenarios x {steps} steps ({} virtual hours), sleep cycles={total_slept}, wake cycles={total_woke}",
+        seeds * 48
+    );
 }
