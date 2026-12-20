@@ -435,10 +435,14 @@ object GuardEngine {
             localIpsReadAtMs = now
         }
         val localIps = cachedLocalIps
-        if (currentIp.isNotEmpty() && currentIp !in localIps) return
+        val localId = prefs.getString("device_id", "").orEmpty()
+        val seniorId = runCatching {
+            org.json.JSONObject(NativeBridge.getHubSyncJson()).optJSONArray("successor_order")?.optString(0).orEmpty()
+        }.getOrDefault("")
+        val staleSelfOrder = seniorId.isNotEmpty() && seniorId == localId
+        if (!staleSelfOrder && currentIp.isNotEmpty() && currentIp !in localIps) return
         try {
             val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
-            val seniorId = sync.optJSONArray("successor_order")?.optString(0).orEmpty()
             val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
             for (i in 0 until devices.length()) {
                 val d = devices.optJSONObject(i) ?: continue

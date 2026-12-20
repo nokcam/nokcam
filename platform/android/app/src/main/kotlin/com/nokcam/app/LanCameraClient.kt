@@ -557,7 +557,12 @@ object LanCameraClient {
     }
 
     private fun pingBasePublic(base: String, timeoutMs: Int): Boolean {
-        return pingUrl("$base/ping", timeoutMs)?.optBoolean("ok") == true
+        val res = pingUrl("$base/ping", timeoutMs) ?: return false
+        if (!res.optBoolean("ok")) return false
+        // Reject our own local HTTP server answering the NSD probe.
+        val selfEndpoint = runCatching { P2pTransport.status().optString("endpoint_id") }.getOrDefault("")
+        val remoteEndpoint = res.optString("hub_endpoint_id", "")
+        return !(selfEndpoint.isNotBlank() && remoteEndpoint == selfEndpoint)
     }
 
     /** Discovers the hub on the local Wi-Fi network via the system NsdManager (API 24+). */
@@ -583,12 +588,13 @@ object LanCameraClient {
                                     val host = serviceInfo.host?.hostAddress
                                     if (host.isNullOrBlank()) return
                                     // Ignore our own NSD advertisement: a camera must never elect itself as the hub.
-                                    val isSelf = runCatching {
-                                        java.net.NetworkInterface.getNetworkInterfaces().toList()
-                                            .flatMap { it.inetAddresses.toList() }
-                                            .any { !it.isLoopbackAddress && it.hostAddress == host }
-                                    }.getOrDefault(false)
-                                    if (!isSelf) found.offer(host)
+                                    val ownWifiIp = runCatching {
+                                        @Suppress("DEPRECATION")
+                                        val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+                                        val raw = wm.connectionInfo.ipAddress
+                                        if (raw == 0) "" else "${raw and 0xFF}.${(raw shr 8) and 0xFF}.${(raw shr 16) and 0xFF}.${(raw shr 24) and 0xFF}"
+                                    }.getOrDefault("")
+                                    if (host != ownWifiIp) found.offer(host)
                                 }
                             })
                         } catch (e: Exception) {
