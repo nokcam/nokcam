@@ -30,10 +30,10 @@ class HotspotManagerTest {
 
         val latch = CountDownLatch(1)
         var creds: JSONObject? = null
-        HotspotManager.startHosting(ctx, "NOKCAM-TEST", "nokcamtest123") { info ->
+        HotspotManager.startHosting(ctx, "NOKCAM-TEST", "nokcamtest123", onCredentials = { info ->
             creds = info
             latch.countDown()
-        }
+        })
         assertTrue("Точка доступа не поднялась за 15 с", latch.await(15, TimeUnit.SECONDS))
         val result = creds
         assertNotNull("Параметры точки доступа не получены", result)
