@@ -216,6 +216,9 @@ object GuardEngine {
         if (started) return
         val app = context.applicationContext
         appContext = app
+        // Restore persisted deep-sleep state before GuardService acquires locks or starts the camera.
+        lowBatterySleep = app.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
+            .getBoolean("low_battery_sleep", false)
         val am = app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
         val memInfo = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
         lowPowerTier = am.isLowRamDevice || memInfo.totalMem < 3_000_000_000L
@@ -342,6 +345,7 @@ object GuardEngine {
     fun startCamera() {
         initRequired()
         mainHandler.post {
+            if (lowBatterySleep) return@post
             if (cameraController?.selectedCameraId == null) {
                 try {
                     val settings = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONObject("settings")
@@ -1798,7 +1802,7 @@ object GuardEngine {
             if (!hasEmergencyAlert && cameraController?.isEmergencyRecording() == true) {
                 cameraController?.setEmergencyRecording(false)
             }
-            if (guardMode != "off" && !cameraRunning && !thermalStoppedCamera && hasCameraPermission()) {
+            if (guardMode != "off" && !cameraRunning && !lowBatterySleep && !thermalStoppedCamera && hasCameraPermission()) {
                 mainHandler.post { startCamera() }
             } else if (guardMode == "off" && cameraRunning && webView == null) {
                 // Disarmed guard with no open window must not keep the camera and service running in the background.
@@ -2867,6 +2871,8 @@ object GuardEngine {
         }
         val since = prefs.getLong("outage_started_ms", 0L)
         prefs.edit().putBoolean("low_battery_sleep", false).apply()
+        // Re-acquire the CPU/Wi-Fi locks immediately instead of waiting up to 15 min for the watchdog.
+        GuardService.start(ctx)
         val armed = ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("guard_armed", false)
         if (armed) startCamera()
         val token = SecretStore(ctx).getToken()
