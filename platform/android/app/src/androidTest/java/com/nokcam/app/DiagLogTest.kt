@@ -20,7 +20,7 @@ class DiagLogTest {
         val file = DiagLog.diagFile(ctx)
         if (file.exists()) file.delete()
 
-        val fakeToken = "123456789:AAExampleSecretTokenValue1234567890"
+        val fakeToken = "dummy-secret-" + "x".repeat(40)
         DiagLog.event(
             "self_test",
             JSONObject()

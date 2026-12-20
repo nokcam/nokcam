@@ -161,6 +161,7 @@ object DiagLog {
     private fun sanitizeValue(raw: String): String {
         var out = raw
         out = out.replace(Regex("\\b\\d{6,12}:[A-Za-z0-9_-]{30,}\\b"), "[redacted_token]")
+        out = out.replace(Regex("(?i)(token|password|passwd|secret)=[^\\s,;]+"), "$1=[redacted]")
         out = out.replace(Regex("(?i)https?://\\S+"), "[redacted_url]")
         out = out.replace(Regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d+)?\\b"), "[redacted_ip]")
         out = out.replace(Regex("\\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\\b"), "[redacted_mac]")
