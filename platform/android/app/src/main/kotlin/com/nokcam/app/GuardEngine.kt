@@ -441,6 +441,16 @@ object GuardEngine {
         }.getOrDefault("")
         val staleSelfOrder = seniorId.isNotEmpty() && seniorId == localId
         if (!staleSelfOrder && currentIp.isNotEmpty() && currentIp !in localIps) return
+        if (staleSelfOrder) {
+            // This camera still lists itself as rank 0 from a previous temporary-hub stint: rediscover the real hub.
+            if (now - lastNsdRepairAtMs > 30_000L) {
+                lastNsdRepairAtMs = now
+                if (LanCameraClient.rediscoverHubOnLan(ctx)) {
+                    DiagLog.event("hub_addr_repaired", org.json.JSONObject().put("via", "nsd"))
+                }
+            }
+            return
+        }
         try {
             val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
             val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
