@@ -353,6 +353,9 @@ object GuardEngine {
     fun detachUi(web: WebView) {
         if (webView === web) webView = null
         cameraController?.previewEnabled = false
+        // Detach the Activity's TextureView before it is destroyed so CameraX's GL thread never
+        // double-releases the SurfaceTexture while the service keeps running.
+        cameraController?.setPreviewStreamEnabled(false)
     }
 
     fun startCamera() {
@@ -1771,7 +1774,14 @@ object GuardEngine {
             blackSinceMs = 0L
             return
         }
-        val meanLuma = runCatching { org.json.JSONObject(NativeBridge.statusJson()).optDouble("mean_luma", 255.0) }.getOrDefault(255.0)
+        val meanLuma = runCatching { org.json.JSONObject(NativeBridge.statusJson()).optDouble("mean_luma", -1.0) }.getOrDefault(-1.0)
+        val lastFrameAt = cameraController?.lastAnalysisAtMs ?: 0L
+        val framesFlowing = lastFrameAt > 0L && System.currentTimeMillis() - lastFrameAt < 15_000L
+        if (meanLuma < 0.0 || !framesFlowing) {
+            // No frames yet or the stream is stalled/rebinding: that is a camera recovery issue, not a covered lens.
+            blackSinceMs = 0L
+            return
+        }
         if (meanLuma in 0.0..3.0) {
             val now = System.currentTimeMillis()
             if (blackSinceMs == 0L) blackSinceMs = now

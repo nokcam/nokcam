@@ -154,7 +154,7 @@ impl Default for CoreState {
             last_frame_at_ms: 0,
             motion_active: false,
             last_changed_ratio: 0.0,
-            last_mean_luma: 0.0,
+            last_mean_luma: -1.0,
             last_changed_map: "0".repeat(144),
         }
     }
@@ -5006,7 +5006,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_statusJson(
             last_frame_at_ms: 0,
             motion_active: false,
             changed_ratio: 0.0,
-            mean_luma: 0.0,
+            mean_luma: -1.0,
             changed_map: "0".repeat(144),
         },
     };
