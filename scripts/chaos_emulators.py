@@ -8,6 +8,7 @@ against Android emulators only (refuses physical serials unless explicitly allow
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -101,11 +102,72 @@ def scenario_rapid_restart(serial: str) -> None:
         raise AssertionError("GuardService not running after rapid restarts")
 
 
+def scenario_power_doze(serial: str) -> None:
+    """Sleep at 18%, plug into Doze at 20% and 34% (must stay asleep), wake at 35% inside Doze."""
+    try:
+        adb(serial, "emu", "power", "ac", "off", check=False)
+        adb(serial, "emu", "power", "capacity", "18", check=False)
+        time.sleep(18)
+        if read_low_battery_sleep(serial) is not True:
+            raise AssertionError("expected low_battery_sleep=true at 18%")
+        adb(serial, "shell", "dumpsys", "deviceidle", "force-idle", check=False)
+        adb(serial, "emu", "power", "ac", "on", check=False)
+        adb(serial, "emu", "power", "capacity", "20", check=False)
+        time.sleep(18)
+        if read_low_battery_sleep(serial) is not True:
+            raise AssertionError("expected to stay asleep at 20% even on charger")
+        adb(serial, "emu", "power", "capacity", "34", check=False)
+        time.sleep(18)
+        if read_low_battery_sleep(serial) is not True:
+            raise AssertionError("expected to stay asleep at 34%")
+        adb(serial, "emu", "power", "capacity", "35", check=False)
+        time.sleep(18)
+        if read_low_battery_sleep(serial) is not False:
+            raise AssertionError("expected wake at 35% inside Doze")
+        if not is_service_running(serial):
+            raise AssertionError("GuardService not foreground after waking inside Doze")
+    finally:
+        adb(serial, "shell", "dumpsys", "deviceidle", "unforce", check=False)
+        adb(serial, "emu", "power", "capacity", "80", check=False)
+        adb(serial, "emu", "power", "ac", "on", check=False)
+
+
+def read_registry_summary(serial: str) -> dict:
+    raw = subprocess.run(
+        [ADB, "-s", serial, "exec-out", "run-as", PKG, "cat", "files/events/runtime_state.json"],
+        capture_output=True, timeout=15,
+    ).stdout
+    data = json.loads(raw.decode("utf-8"))
+    devs = data.get("devices", {})
+    return {"epoch": devs.get("current_epoch"), "role": devs.get("local_role")}
+
+
+def scenario_rejoin(serial: str) -> None:
+    """Daily-driver absence: drop Wi-Fi for 90 s, return, and keep following the reachable senior hub."""
+    before = read_registry_summary(serial)
+    try:
+        adb(serial, "shell", "svc", "wifi", "disable", check=False)
+        time.sleep(90)
+    finally:
+        adb(serial, "shell", "svc", "wifi", "enable", check=False)
+    launch_app(serial)
+    time.sleep(15)
+    after = read_registry_summary(serial)
+    if not is_service_running(serial):
+        raise AssertionError("GuardService not running after Wi-Fi rejoin")
+    if after["epoch"] is None or after["epoch"] < before["epoch"]:
+        raise AssertionError(f"epoch regressed across Wi-Fi rejoin: {before} -> {after}")
+    if after["epoch"] > before["epoch"] + 2:
+        raise AssertionError(f"epoch storm across Wi-Fi rejoin: {before} -> {after}")
+
+
 SCENARIOS = {
     "kill": scenario_process_kill,
     "doze": scenario_doze,
     "battery": scenario_battery_cycle,
     "restart": scenario_rapid_restart,
+    "power_doze": scenario_power_doze,
+    "rejoin": scenario_rejoin,
 }
 
 
