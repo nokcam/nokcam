@@ -34,3 +34,10 @@ Research note (20.12.2026) on surviving a router/power outage with or without a 
 2. **Pre-approve / pre-provision the emergency network during onboarding** while the user is present with the phone, so subsequent reconnects on Android 10+ do not require an unattended tap.
 3. **Use SoftAP immediately on Android 8–9** and for high-bandwidth sync (clips, snapshots, local live view) on newer devices once the network is approved.
 4. **4G-equipped hub as perimeter uplink:** if the host has a SIM, route its own outbound traffic via 4G while serving local HTTP on the emergency AP; resync with the router when WAN recovers.
+
+## Hotspot follows seniority (owner requirement, 20.12)
+
+- The emergency hotspot must always be hosted by the **current senior surviving node** in `successor_order`, not started independently by every device.
+- Example (F5 → F3 → OnePlus 6 → ASUS): while F5 has 4G and stays awake, F5 can host the AP and forward alerts. If F5 sleeps or leaves, **F3** takes over the hub role and brings up the AP; OnePlus 6 and ASUS must follow F3.
+- **BLE carries control + AP credentials:** even if a peer (e.g. OnePlus 6 on Android 11) hits the system `WifiNetworkSpecifier` approval dialog, it still receives signed guard/alarm state and the new hub's AP credentials over BLE until Wi-Fi joins.
+- When the senior node returns or WAN recovers, local state merges via the existing epoch-fenced handover (`docs/LEADER_ELECTION_RESEARCH.md`).
