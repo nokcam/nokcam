@@ -489,6 +489,7 @@ async fn ping(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
         "ok": true,
         "epoch": rt.devices.current_epoch,
         "successor_order": rt.devices.successor_order,
+        "peer_health": rt.devices.peer_health,
     }))
 }
 
@@ -520,6 +521,22 @@ async fn ping_post(
         if let Some(telemetry) = req.get("telemetry") {
             if let Ok(t) = serde_json::from_value(telemetry.clone()) {
                 rt.devices.update_peer_telemetry(dev_id, t);
+            }
+        }
+        if let Some(health) = req.get("health") {
+            if let Ok(h) =
+                serde_json::from_value::<nokcam_core::devices::NodeHealth>(health.clone())
+            {
+                rt.devices.update_node_health(h);
+            }
+        }
+        if let Some(health_list) = req.get("peer_health") {
+            if let Ok(list) =
+                serde_json::from_value::<Vec<nokcam_core::devices::NodeHealth>>(health_list.clone())
+            {
+                for h in list {
+                    rt.devices.update_node_health(h);
+                }
             }
         }
         if let Some(armed) = req.get("guard_armed").and_then(|v| v.as_bool()) {
@@ -632,6 +649,8 @@ struct HubSyncRequest {
     claim_bot: bool,
     #[serde(default)]
     snapshot: Option<HubSnapshot>,
+    #[serde(default)]
+    peer_health: Vec<nokcam_core::devices::NodeHealth>,
 }
 
 /// Only an explicit bot takeover with a strictly newer epoch pauses the VPS poller.
@@ -1147,6 +1166,9 @@ async fn hub_sync(
                 }
             }
         }
+        for h in req.peer_health {
+            rt.devices.update_node_health(h);
+        }
         if let Some(armed) = req.guard_armed {
             let changed = match (armed, rt.guard) {
                 (true, GuardMode::Off) => rt.arm_now_with_reason(now, "hub_sync").is_ok(),
@@ -1162,11 +1184,17 @@ async fn hub_sync(
         let _ = rt.persist();
     }
     let relay = vps_relay_options();
+    let peer_health = state
+        .rt
+        .lock()
+        .map(|rt| rt.devices.peer_health.clone())
+        .unwrap_or_default();
     Json(serde_json::json!({
         "ok": true,
         "relay_url": relay.relay_url,
         "relay_token": relay.relay_token,
         "ice_servers": vps_ice_servers(),
+        "peer_health": peer_health,
     }))
     .into_response()
 }

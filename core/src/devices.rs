@@ -107,6 +107,9 @@ pub struct DeviceRegistry {
     pub system_id: String,
     pub shared_secret: String,
     pub local_role: DeviceRole,
+    /// Stable ID of this node in the perimeter (set from the platform layer after pairing).
+    #[serde(default)]
+    pub local_device_id: String,
     pub devices: Vec<PeerDevice>,
     pub successor_order: Vec<String>,
     pub current_epoch: u64,
@@ -124,6 +127,111 @@ pub struct DeviceRegistry {
     /// Free space on the local device in MB.
     #[serde(default)]
     pub local_free_storage_mb: u64,
+    /// Last known health of every node in the perimeter (shared with peers on /ping and hub_sync).
+    #[serde(default)]
+    pub peer_health: Vec<NodeHealth>,
+}
+
+/// A short entry in a node's recent activity tail (e.g. power_lost, tamper_impact).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthEvent {
+    pub kind: String,
+    pub timestamp_ms: i64,
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// Collective health snapshot of one node, replicated between hub, cameras, and VPS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeHealth {
+    pub device_id: String,
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub level_pct: i32,
+    #[serde(default)]
+    pub plugged: bool,
+    #[serde(default)]
+    pub insufficient: bool,
+    /// "wifi", "cellular", "ethernet", "offline", or "unknown".
+    #[serde(default)]
+    pub network: String,
+    #[serde(default)]
+    pub guard_armed: bool,
+    #[serde(default)]
+    pub camera_ok: bool,
+    #[serde(default)]
+    pub recent_events: Vec<HealthEvent>,
+}
+
+impl DeviceRegistry {
+    /// Upsert a node's health snapshot, keeping at most 5 recent events per node.
+    pub fn update_node_health(&mut self, mut health: NodeHealth) {
+        if health.device_id.trim().is_empty() {
+            return;
+        }
+        health.recent_events.sort_by_key(|e| e.timestamp_ms);
+        if health.recent_events.len() > 5 {
+            let drop = health.recent_events.len() - 5;
+            health.recent_events.drain(..drop);
+        }
+        if let Some(existing) = self
+            .peer_health
+            .iter_mut()
+            .find(|h| h.device_id == health.device_id)
+        {
+            if health.updated_at_ms >= existing.updated_at_ms {
+                *existing = health;
+            }
+        } else {
+            self.peer_health.push(health);
+        }
+        let cutoff = self
+            .peer_health
+            .iter()
+            .map(|h| h.updated_at_ms)
+            .max()
+            .unwrap_or(0)
+            - 7 * 24 * 3_600_000;
+        self.peer_health.retain(|h| h.updated_at_ms >= cutoff);
+    }
+
+    /// Append an event to this node's own health tail (used for the tamper dying gasp).
+    pub fn record_local_health_event(
+        &mut self,
+        local_device_id: &str,
+        kind: &str,
+        detail: &str,
+        now_ms: i64,
+    ) {
+        let local_id = if local_device_id.trim().is_empty() {
+            "hub"
+        } else {
+            local_device_id
+        };
+        let mut health = self
+            .peer_health
+            .iter()
+            .find(|h| h.device_id == local_id)
+            .cloned()
+            .unwrap_or(NodeHealth {
+                device_id: local_id.to_string(),
+                updated_at_ms: now_ms,
+                level_pct: -1,
+                plugged: false,
+                insufficient: false,
+                network: "unknown".to_string(),
+                guard_armed: self.guard_intent_armed,
+                camera_ok: true,
+                recent_events: Vec::new(),
+            });
+        health.updated_at_ms = now_ms;
+        health.recent_events.push(HealthEvent {
+            kind: kind.to_string(),
+            timestamp_ms: now_ms,
+            detail: detail.to_string(),
+        });
+        self.update_node_health(health);
+    }
 }
 
 /// Capability profile of the device scanning the QR code (audit items 5 and 11).
@@ -252,6 +360,7 @@ impl Default for DeviceRegistry {
             system_id: format!("sys-{}", random_hex(8)),
             shared_secret: format!("sec-{}", random_hex(16)),
             local_role: DeviceRole::Hub,
+            local_device_id: String::new(),
             devices: Vec::new(),
             successor_order: Vec::new(),
             current_epoch: 1,
@@ -261,6 +370,7 @@ impl Default for DeviceRegistry {
             resumable_hub_until_ms: 0,
             local_model: String::new(),
             local_free_storage_mb: 0,
+            peer_health: Vec::new(),
         }
     }
 }
@@ -1334,5 +1444,39 @@ mod tests {
         let addr = format!("{{\"id\":\"{live_key}\",\"addrs\":[]}}");
         assert!(reg.update_peer_p2p_addr("cam-1", &addr, 2_000));
         assert_eq!(reg.devices[0].public_key, live_key);
+    }
+
+    #[test]
+    fn node_health_replicates_and_caps_recent_events() {
+        // Legacy JSON without peer_health and local_device_id still deserializes.
+        let legacy = r#"{"system_id":"s","shared_secret":"x","local_role":"Hub","devices":[],"successor_order":[],"current_epoch":1,"pairing":null,"hub_last_seen_ms":0}"#;
+        let mut restored: DeviceRegistry = serde_json::from_str(legacy).unwrap();
+        assert!(restored.peer_health.is_empty());
+
+        for i in 0..7 {
+            restored.record_local_health_event("cam-a", "motion", "zone 1", 1_000 + i * 10);
+        }
+        let h = restored
+            .peer_health
+            .iter()
+            .find(|h| h.device_id == "cam-a")
+            .unwrap();
+        assert_eq!(h.recent_events.len(), 5);
+        assert_eq!(h.recent_events.first().unwrap().timestamp_ms, 1_020);
+
+        // An older snapshot never overwrites a newer one.
+        let stale = NodeHealth {
+            device_id: "cam-a".into(),
+            updated_at_ms: 500,
+            level_pct: 10,
+            plugged: false,
+            insufficient: false,
+            network: "wifi".into(),
+            guard_armed: true,
+            camera_ok: true,
+            recent_events: vec![],
+        };
+        restored.update_node_health(stale);
+        assert_eq!(restored.peer_health[0].updated_at_ms, 1_060);
     }
 }

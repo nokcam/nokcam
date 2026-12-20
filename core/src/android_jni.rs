@@ -9,10 +9,12 @@ use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};
 use serde::Serialize;
 
+use crate::devices::NodeHealth;
 use crate::motion::{MotionConfig, MotionGrid};
 use crate::power;
 use crate::runtime::{AlertStatus, CoreRuntime, GuardMode, PinAttempt};
 use crate::sites::{OwnerProfile, SiteNetworkHint, UnassignedDevice};
+use crate::tamper::TamperProfile;
 use crate::telegram::{BotConfig, BotEngine, HttpTransport, Transport};
 
 /// IPv4 address of api.telegram.org resolved via the Android system resolver (updated on network changes).
@@ -3962,6 +3964,152 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processSoundLevel(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_configureTamperProfile(
+    _env: JNIEnv,
+    _class: JClass,
+    profile: jint,
+) {
+    let Some(cell) = runtime().get() else { return };
+    let Ok(mut rt) = cell.lock() else { return };
+    let p = match profile {
+        1 => TamperProfile::RigidMount,
+        2 => TamperProfile::VibratingSurface,
+        _ => TamperProfile::Standard,
+    };
+    rt.tamper.set_profile(p);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_updateLocalHealth(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+    level_pct: jint,
+    plugged: jboolean,
+    insufficient: jboolean,
+    network: JString,
+    guard_armed: jboolean,
+    camera_ok: jboolean,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return to_jstring(env, "[]".to_string());
+    };
+    let Ok(id) = env.get_string(&device_id).map(String::from) else {
+        return to_jstring(env, "[]".to_string());
+    };
+    let Ok(net) = env.get_string(&network).map(String::from) else {
+        return to_jstring(env, "[]".to_string());
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return to_jstring(env, "[]".to_string());
+    };
+    let now = now_ms();
+    if !id.trim().is_empty() {
+        rt.devices.local_device_id = id.clone();
+    }
+    let local_id = if rt.devices.local_device_id.is_empty() {
+        "hub".to_string()
+    } else {
+        rt.devices.local_device_id.clone()
+    };
+    let mut health = rt
+        .devices
+        .peer_health
+        .iter()
+        .find(|h| h.device_id == local_id)
+        .cloned()
+        .unwrap_or(NodeHealth {
+            device_id: local_id,
+            updated_at_ms: now,
+            level_pct,
+            plugged: plugged != 0,
+            insufficient: insufficient != 0,
+            network: net.clone(),
+            guard_armed: guard_armed != 0,
+            camera_ok: camera_ok != 0,
+            recent_events: Vec::new(),
+        });
+    health.updated_at_ms = now;
+    health.level_pct = level_pct;
+    health.plugged = plugged != 0;
+    health.insufficient = insufficient != 0;
+    health.network = net;
+    health.guard_armed = guard_armed != 0;
+    health.camera_ok = camera_ok != 0;
+    rt.devices.update_node_health(health);
+    let json = serde_json::to_string(&rt.devices.peer_health).unwrap_or_else(|_| "[]".into());
+    to_jstring(env, json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_updateNodeHealth(
+    mut env: JNIEnv,
+    _class: JClass,
+    health_json: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let Ok(raw) = env.get_string(&health_json).map(String::from) else {
+        return 0;
+    };
+    match serde_json::from_str::<NodeHealth>(&raw) {
+        Ok(health) => {
+            rt.devices.update_node_health(health);
+            let _ = rt.persist();
+            1
+        }
+        Err(e) => {
+            eprintln!("Invalid node health payload: {e}");
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_recordPeerHealth(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_health_json: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else { return 0 };
+    let Ok(raw) = env.get_string(&peer_health_json).map(String::from) else {
+        return 0;
+    };
+    match serde_json::from_str::<Vec<NodeHealth>>(&raw) {
+        Ok(list) => {
+            for h in list {
+                rt.devices.update_node_health(h);
+            }
+            1
+        }
+        Err(e) => {
+            eprintln!("Invalid peer health list: {e}");
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_listPeerHealthJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return to_jstring(env, "[]".to_string());
+    };
+    let Ok(rt) = cell.lock() else {
+        return to_jstring(env, "[]".to_string());
+    };
+    let json = serde_json::to_string(&rt.devices.peer_health).unwrap_or_else(|_| "[]".into());
+    to_jstring(env, json)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_processMotionSensor(
     _env: JNIEnv,
     _class: JClass,
@@ -3979,7 +4127,11 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processMotionSensor(
     if let Some(a) = alert {
         if rt.alerts.len() > before {
             LAST_ALERT_ID.with(|slot| *slot.borrow_mut() = Some(a.id));
-            return 2;
+            return match a.kind.as_str() {
+                "tamper_freefall" => 3,
+                "tamper_moved" => 4,
+                _ => 2,
+            };
         }
         return 1;
     }

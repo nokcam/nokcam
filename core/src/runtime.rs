@@ -483,8 +483,16 @@ impl CoreRuntime {
             a.kind = match kind {
                 crate::tamper::TamperKind::Moved => "tamper_moved".to_string(),
                 crate::tamper::TamperKind::Impact => "tamper_impact".to_string(),
+                crate::tamper::TamperKind::FreeFall => "tamper_freefall".to_string(),
             };
             let updated = a.clone();
+            let local_id = self.devices.local_device_id.clone();
+            self.devices.record_local_health_event(
+                &local_id,
+                &updated.kind,
+                "accelerometer",
+                now_ms,
+            );
             let _ = self.persist();
             return Some(updated);
         }
