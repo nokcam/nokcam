@@ -266,7 +266,11 @@ class CameraController(
     private fun scheduleCameraRecovery(reason: String) {
         lastCameraErrorCode = reason
         if (cameraRetryRunnable != null) return
-        val delays = longArrayOf(2_000L, 5_000L, 15_000L, 30_000L)
+        val delays = if (reason == "camera_disabled" || reason == "camera_in_use") {
+            longArrayOf(15_000L, 30_000L, 60_000L, 120_000L)
+        } else {
+            longArrayOf(2_000L, 5_000L, 15_000L, 30_000L)
+        }
         val delay = delays[cameraErrorAttempts.coerceAtMost(delays.lastIndex)]
         cameraErrorAttempts++
         Log.w("nokcam", "Сбой камеры ($reason) — повторная привязка через ${delay} мс (попытка $cameraErrorAttempts)")

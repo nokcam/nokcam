@@ -2026,7 +2026,11 @@ object GuardEngine {
                     cameraStallCount++
                     cameraController?.lastAnalysisAtMs = now
                     cameraStartedAtMs = now
-                    if (cameraStallCount <= 2) {
+                    if (cameraController?.lastCameraErrorCode == "camera_disabled") {
+                        // OEM background-camera policy already closed the device; force-stopping/reopening
+                        // in a tight loop only guarantees another rejection. Let the backoff retry quietly.
+                        Log.w("nokcam", "CAM-01: камера заблокирована политикой системы — ждём фоновый повтор без stop/start")
+                    } else if (cameraStallCount <= 2) {
                         Log.w("nokcam", "CAM-01: камера не выдаёт кадры (${if (noFramesEver) "нет первого кадра" else "поток завис"}) — перезапуск потока (#$cameraStallCount)")
                         stopCamera()
                         startCamera()
