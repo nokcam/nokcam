@@ -254,12 +254,17 @@ class CameraController(
             } else if (state.type == CameraState.Type.OPEN && cameraErrorNotified) {
                 cameraErrorAttempts = 0
                 cameraErrorNotified = false
+                lastCameraErrorCode = null
                 onCameraError?.invoke(null)
             }
         }
     }
 
+    @Volatile var lastCameraErrorCode: String? = null
+        private set
+
     private fun scheduleCameraRecovery(reason: String) {
+        lastCameraErrorCode = reason
         if (cameraRetryRunnable != null) return
         val delays = longArrayOf(2_000L, 5_000L, 15_000L, 30_000L)
         val delay = delays[cameraErrorAttempts.coerceAtMost(delays.lastIndex)]
@@ -394,6 +399,7 @@ class CameraController(
 
     fun stop() {
         DiagLog.event("camera_stop")
+        lastCameraErrorCode = null
         synchronized(pendingRunnables) {
             pendingRunnables.forEach { mainHandler.removeCallbacks(it) }
             pendingRunnables.clear()

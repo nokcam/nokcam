@@ -2034,7 +2034,11 @@ object GuardEngine {
                         cameraStallCount = 0
                         val cams = cameraController?.listCameras().orEmpty()
                         // Do not cycle lenses in a loop: switch at most once every 15 minutes.
-                        if (cams.size > 1 && now - lastLensSwitchAtMs > 15 * 60_000L) {
+                        // Switching lenses only helps a stalled/config-broken stream — never a system policy block
+                        // (camera_disabled / in_use), where the second lens is usually blocked too.
+                        val errCode = cameraController?.lastCameraErrorCode
+                        val canSwitchLens = errCode == null || errCode == "stream_config_error" || errCode == "recoverable_error"
+                        if (canSwitchLens && cams.size > 1 && now - lastLensSwitchAtMs > 15 * 60_000L) {
                             lastLensSwitchAtMs = now
                             Log.w("nokcam", "CAM-01: перезапуск не помог — переключаемся на вторую камеру")
                             val cur = cameraController?.selectedCameraId
