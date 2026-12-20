@@ -574,6 +574,13 @@ impl DeviceRegistry {
                 if peer.last_seen_ms >= existing.last_seen_ms {
                     existing.online = peer.online;
                     existing.last_seen_ms = peer.last_seen_ms;
+                    if peer.guard_known {
+                        existing.guard_armed = peer.guard_armed;
+                        existing.guard_known = true;
+                    }
+                    if peer.telemetry.is_some() {
+                        existing.telemetry = peer.telemetry;
+                    }
                 }
                 if peer.p2p_addr.is_some() {
                     existing.p2p_addr = peer.p2p_addr;
@@ -1220,5 +1227,67 @@ mod tests {
         assert!(!legacy.vps_active);
         assert_eq!(legacy.bot_token, None);
         assert_eq!(legacy.owner_chat_id, None);
+    }
+
+    #[test]
+    fn handover_merges_statuses_without_losing_existing_cameras() {
+        let mut senior = DeviceRegistry {
+            local_role: DeviceRole::Hub,
+            current_epoch: 101,
+            devices: vec![
+                PeerDevice {
+                    id: "cam-1".into(),
+                    name: "Door".into(),
+                    role: DeviceRole::Camera,
+                    zone: "Main".into(),
+                    address: None,
+                    public_key: "pk1".into(),
+                    p2p_addr: None,
+                    last_seen_ms: 1_000,
+                    online: true,
+                    watchdog_alerted: false,
+                    guard_armed: false,
+                    guard_known: false,
+                    manual_disarmed: false,
+                    epoch: 101,
+                    telemetry: None,
+                },
+                PeerDevice {
+                    id: "cam-2".into(),
+                    name: "Yard".into(),
+                    role: DeviceRole::Camera,
+                    zone: "Main".into(),
+                    address: None,
+                    public_key: "pk2".into(),
+                    p2p_addr: None,
+                    last_seen_ms: 1_000,
+                    online: true,
+                    watchdog_alerted: false,
+                    guard_armed: false,
+                    guard_known: false,
+                    manual_disarmed: false,
+                    epoch: 101,
+                    telemetry: None,
+                },
+            ],
+            ..DeviceRegistry::default()
+        };
+        // Temporary hub hands over fresher status for cam-1 and a newly discovered cam-3.
+        let mut fresh = senior.devices[0].clone();
+        fresh.last_seen_ms = 5_000;
+        fresh.guard_armed = true;
+        fresh.guard_known = true;
+        let mut newcomer = fresh.clone();
+        newcomer.id = "cam-3".into();
+        newcomer.name = "Porch".into();
+        newcomer.public_key = "pk3".into();
+
+        let count = senior.import_peer_directory(vec![fresh, newcomer]);
+        assert_eq!(count, 2);
+        assert_eq!(senior.devices.len(), 3);
+        assert!(senior.devices[0].guard_armed && senior.devices[0].guard_known);
+        // An empty handover never wipes out the senior registry.
+        assert_eq!(senior.import_peer_directory(Vec::new()), 0);
+        assert_eq!(senior.devices.len(), 3);
     }
 }

@@ -1202,15 +1202,24 @@ object GuardEngine {
                     Log.w("nokcam", "Камера ${d.optString("id")} не приняла hub_claim: ${resp.optString("error", "нет ответа")}")
                 }
                 if (resp.optBoolean("ok") && resp.optBoolean("stepped_down") && resp.has("adopted_epoch")) {
-                    // The temporary hub camera handed back the role on session resume — adopt its epoch.
+                    // Merge the temporary hub's logbook (camera statuses) before adopting its epoch.
+                    resp.optJSONArray("handover_peers")?.let { peers ->
+                        if (peers.length() > 0) {
+                            NativeBridge.importHubDevices(peers.toString())
+                            Log.i("nokcam", "Принят журнал камер от временного хаба: ${peers.length()} записей")
+                        }
+                    }
                     val adopted = resp.optLong("adopted_epoch", 0L)
                     if (NativeBridge.adoptRemoteEpoch(adopted)) {
                         prefs.edit().putLong("epoch", adopted).apply()
                         Log.i("nokcam", "Временный хаб вернул управление — принята эпоха $adopted")
                     }
                 }
-                // If a successor already took over as hub at a higher epoch — return control to it.
+                // If a successor already took over as hub at a higher epoch — merge its logbook and return control to it.
                 if (resp.optBoolean("ok") && !resp.optBoolean("stepped_down") && resp.optBoolean("is_hub")) {
+                    resp.optJSONArray("handover_peers")?.let { peers ->
+                        if (peers.length() > 0) NativeBridge.importHubDevices(peers.toString())
+                    }
                     val peerEpoch = resp.optLong("current_epoch", 0L)
                     val orderArr = resp.optJSONArray("successor_order") ?: org.json.JSONArray()
                     val localId = prefs.getString("device_id", "").orEmpty().orEmpty()

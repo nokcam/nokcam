@@ -577,10 +577,13 @@ object LanHubServer {
                                             .putString("hub_p2p", req.optString("hub_p2p", ""))
                                             .apply()
                                         Log.i("nokcam", "Старший узел вернулся — уступаем командование с эпохой $adoptedEpoch")
+                                        val handoverState = JSONObject(NativeBridge.homeStateJson())
                                         respond(
                                             s.getOutputStream(), 200,
                                             JSONObject().put("ok", true).put("stepped_down", true)
-                                                .put("adopted_epoch", adoptedEpoch),
+                                                .put("adopted_epoch", adoptedEpoch)
+                                                .put("handover_peers", handoverState.optJSONArray("devices") ?: org.json.JSONArray())
+                                                .put("handover_guard", handoverState.optString("guard", "off")),
                                         )
                                         Thread {
                                             Thread.sleep(400)
@@ -631,9 +634,12 @@ object LanHubServer {
                                         .getString("local_role", "Hub") == "Hub"
                                 ) {
                                     val sync = JSONObject(NativeBridge.getHubSyncJson())
+                                    val handoverState = JSONObject(NativeBridge.homeStateJson())
                                     resp.put("is_hub", true)
                                         .put("current_epoch", sync.optLong("epoch", 1L))
                                         .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray())
+                                        .put("handover_peers", handoverState.optJSONArray("devices") ?: org.json.JSONArray())
+                                        .put("handover_guard", handoverState.optString("guard", "off"))
                                 }
                                 respond(s.getOutputStream(), 200, resp)
                                 if (steppedDown) {
