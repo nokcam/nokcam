@@ -188,20 +188,12 @@ class GuardService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, GuardService::class.java).setAction(ACTION_STOP)
+            // stopService() works from both foreground and background and never triggers
+            // ForegroundServiceDidNotStartInTimeException (Android 12–15) that startForegroundService(ACTION_STOP) caused.
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            } catch (e: IllegalStateException) {
-                // Background FGS start blocked on Android 12+: stop the service directly.
-                android.util.Log.w("nokcam", "Фоновая остановка GuardService ограничена — останавливаем напрямую", e)
-                context.stopService(intent)
-            } catch (e: SecurityException) {
-                android.util.Log.w("nokcam", "Нет права на остановку GuardService из фона — останавливаем напрямую", e)
-                context.stopService(intent)
+                context.stopService(Intent(context, GuardService::class.java))
+            } catch (e: RuntimeException) {
+                android.util.Log.w("nokcam", "Не удалось остановить GuardService: ${e.message}", e)
             }
         }
     }
