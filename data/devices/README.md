@@ -1,14 +1,14 @@
-# Профили устройств сообщества
+# Community Device Profiles
 
-Каждый файл — профиль конкретной модели устройства (JSON, схема версии 1). Энтузиасты могут присылать профили через Pull Request без изменения кода ядра.
+Each file is a profile for a specific device model (JSON, schema version 1). Contributors can submit profiles via a Pull Request without modifying the core code.
 
-Поля профиля (черновик схемы):
+Profile fields (draft schema):
 
-- `schema_version` — целое число, `1`.
-- `manufacturer`, `model` — производитель и модель, как сообщает ОС.
-- `android_min`, `android_max` — проверенный диапазон версий Android.
-- `quirks` — список особенностей (`autostart_required`, `aggressive_doze`, `no_torch`, `mic_busy_on_call`).
-- `settings_intents` — проверенные системные экраны автозапуска и экономии батареи.
-- `verified_on` — список подтверждений: `{ "os_build": "...", "date": "YYYY-MM-DD", "result": "pass|partial|fail", "notes": "..." }`.
+- `schema_version` — integer, `1`.
+- `manufacturer`, `model` — manufacturer and model as reported by the OS.
+- `android_min`, `android_max` — verified range of Android versions.
+- `quirks` — list of quirks (`autostart_required`, `aggressive_doze`, `no_torch`, `mic_busy_on_call`).
+- `settings_intents` — verified system screens for autostart and battery optimization.
+- `verified_on` — list of verification records: `{ "os_build": "...", "date": "YYYY-MM-DD", "result": "pass|partial|fail", "notes": "..." }`.
 
-Профили распространяются под лицензией CC BY 4.0 (ТЗ, п. 4.8) и попадают на устройства только в подписанных пакетах RAM (ТЗ, п. 4.7).
+Profiles are distributed under the CC BY 4.0 license (spec, section 4.8) and are delivered to devices only inside signed RAM packages (spec, section 4.7).
