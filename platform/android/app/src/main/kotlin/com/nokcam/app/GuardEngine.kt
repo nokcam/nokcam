@@ -415,6 +415,48 @@ object GuardEngine {
     }
 
     /** Successor stepped down to a senior hub: update settings and restore the client tunnel. */
+    @Volatile private var cachedLocalIps: List<String> = emptyList()
+    @Volatile private var localIpsReadAtMs = 0L
+
+    /** Self-heal a camera's hub address if it still points to a former hub (e.g. its own IP). */
+    fun repairStaleHubAddress(ctx: Context) {
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString("local_role", "Hub") != "Camera") return
+        val currentIp = prefs.getString("hub_ip", "").orEmpty()
+        val now = System.currentTimeMillis()
+        if (now - localIpsReadAtMs > 30_000L) {
+            cachedLocalIps = runCatching {
+                java.net.NetworkInterface.getNetworkInterfaces().toList()
+                    .flatMap { it.inetAddresses.toList() }
+                    .filter { !it.isLoopbackAddress && it is java.net.Inet4Address }
+                    .mapNotNull { it.hostAddress }
+            }.getOrDefault(emptyList())
+            localIpsReadAtMs = now
+        }
+        val localIps = cachedLocalIps
+        if (currentIp.isNotEmpty() && currentIp !in localIps) return
+        try {
+            val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
+            val seniorId = sync.optJSONArray("successor_order")?.optString(0).orEmpty()
+            val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
+            for (i in 0 until devices.length()) {
+                val d = devices.optJSONObject(i) ?: continue
+                if (d.optString("id") != seniorId) continue
+                val newIp = d.optString("address", "").takeIf { it.isNotBlank() && it != "null" && it !in localIps }
+                if (newIp != null) {
+                    prefs.edit().putString("hub_ip", newIp).apply()
+                    DiagLog.event("hub_addr_repaired", org.json.JSONObject().put("senior", seniorId))
+                    Log.i("nokcam", "Восстановлен адрес старшего хаба после смены роли")
+                } else if (currentIp.isNotEmpty()) {
+                    prefs.edit().remove("hub_ip").apply()
+                }
+                break
+            }
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось проверить актуальность адреса хаба: ${e.message}")
+        }
+    }
+
     fun onSteppedDownToCamera(ctx: Context) {
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         val editor = prefs.edit().putString("local_role", "Camera").putLong("hub_last_seen_ms", System.currentTimeMillis())

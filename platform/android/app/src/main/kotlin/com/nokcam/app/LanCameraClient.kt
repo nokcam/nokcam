@@ -374,6 +374,7 @@ object LanCameraClient {
         val app = ctx.applicationContext
         val prefs = app.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         if (!isPaired(app)) return false
+        GuardEngine.repairStaleHubAddress(app)
         // During an active live stream, the video stream itself proves the channel is alive — do not interfere with extra pings.
         if (H264StreamSession.active) {
             prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
