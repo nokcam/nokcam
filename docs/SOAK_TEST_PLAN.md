@@ -26,22 +26,41 @@ Date: 20.12.2026. Goal: prove multi-node stability, power-save sleep/wake, and s
   - `rejoin`: junior node drops Wi-Fi for 90 s and returns → service alive, epoch monotonic, no epoch storm, no junior hub takeover while the senior hub is reachable.
 - Result (20.12, HEAD `700551e`): **6/6 PASS, 0 failures** across Android 7 (75 s + 114 s), Android 11 (73 s + 116 s), and Android 13 (74 s + 112 s). On API 24, `svc wifi` requires `adb root` because the shell user lacks `CHANGE_WIFI_STATE`.
 
-## Stage 3 — Physical 24–48 h bench layout
+## Stage 3 — Physical 48 h active fault-injection marathon (Block A3)
 
-Devices may stay in one room, but placement and power determine what the test actually proves:
+A passive 48 h run (all devices on chargers, same router, VPS reachable) hides the weak spots. Instead, the devices sit next to the dev PC and undergo **scheduled fault injection** over 48 h, with bugs fixed and hot-fixed in place **without resetting the 48 h marathon clock**.
+
+### Active fault schedule (repeating every ~6 h, automated over Wi-Fi/USB ADB + `svc` / `emu`)
+
+1. **Hour 0–6 — Baseline + Wi-Fi flapping:** each node (one at a time) loses Wi-Fi for 2 min and returns; check seniority, epoch monotonicity, and camera stream recovery.
+2. **Hour 6–12 — Router outage + dual-channel fallback:** disable router WAN/Wi-Fi (or block LAN) → verify the senior surviving node raises the 2.4 GHz hotspot, peers follow it, **BLE carries control/alarms** when Android 10+ Wi-Fi join needs a dialog, and media flows once Wi-Fi joins. Restore router → verify merge back.
+3. **Hour 12–18 — Bluetooth + Wi-Fi kill:** toggle Bluetooth off/on across the perimeter (hotspot stays up → control must fall back to Wi-Fi), then toggle Wi-Fi off while BLE stays on (control must survive on BLE alone).
+4. **Hour 18–24 — Battery & weak-power drill:** on OnePlus 6 (or emulator `power_doze`), run battery-only drain → sleep ≤20 % → recharge ≥35 % → wake; on F5 (Android 15), test 4G ↔ Wi-Fi handover and CGNAT direct→relay transitions.
+5. **Hour 24–30 — Process & Doze kill chain:** `kill -9` / force-stop / forced Doze on the hub and on one camera every 30 min; verify `GuardService` recovery and no ANR.
+6. **Hour 30–36 — Senior departure:** F5 leaves home Wi-Fi / sleeps → F3 takes command (and hotspot if active) → OnePlus 6 and ASUS follow F3 → F5 returns and either reclaims seniority per rank or stays in its assigned order without epoch flapping.
+7. **Hour 36–48 — Soak + light switches:** lights on/off and sudden night darkness (must not trigger false motion alerts); daily-driver F5 natural comings/goings; deferred event outbox flush after network restoration.
+
+### Monitoring and exit criteria
+
+- **Passive monitor:** `soak_monitor.py` (`run-as` reads `runtime_state.json` every 30 s without waking screens) + logcat crash/ANR scan + VPS `/api/status` (`epoch`, `bot_paused`, `device_count`).
+- **Bug-fix loop:** anomalies are diagnosed and fixed in batches during the 48 h window; the marathon clock keeps running.
+- **Final clean verification (optional, 12–24 h):** if the active marathon surfaced bugs that were fixed near the end, run a shorter unattended confirmation window with zero interventions and zero crashes/ANRs/split-brains before tagging the release.
+
+### Physical bench layout (front cameras, screen-up)
 
 | Node | Physical placement | Power | Purpose |
 |---|---|---|---|
-| **POCO F3** (senior Android hub) | Lies flat on its back, screen up, using the **front camera** so the owner can read status and tap without moving the phone. (Back camera remains the default for new users; front/back selection persists per device.) | Wall charger or laptop USB; no forced pre-charging. | Hub duties, HAL recovery, thermal watch, UI taps. |
+| **POCO F3** (senior Android hub) | Lies flat on its back, screen up, using the **front camera** so the owner can read status and tap without moving the phone. (Back camera remains the default for new users; front/back selection persists per device.) | USB / wall charger; battery allowed to drain in scheduled drills. | Hub duties, HAL recovery, thermal watch, UI taps. |
 | **ASUS tablet** (Android 7 camera) | Lies screen-up using the **front camera**; room lights turning on/off and sudden night darkness must not raise false motion alerts (`illumination_shift` covers uniform luma jumps). | Wall charger or laptop USB. | Android 7 WebView/camera stability, `/ping` + `NodeHealth` replication, light-switch rejection. |
-| **OnePlus 6** (junior camera) | Lies screen-up using the **front camera**, within Wi-Fi coverage. | **Intentionally weak/insufficient charger** via charge-only USB cable (no data); managed over **Wi-Fi ADB**. Expected to drain under load, sleep at ≤20 %, recharge while asleep, and wake at ≥35 %. | Real weak-power sleep/wake cycles, OxygenOS background survival. |
-| **POCO F5** (owner's daily phone) | Does **not** stay on the bench; carries on normal daily use. | Normal daily use; deliberately switches between **4G and Wi-Fi**. | Senior-node departure over CGNAT/4G ↔ Wi-Fi, temporary hub takeover, handover on return. |
-| **PC emulators + VPS** | Headless on the dev PC; VPS in Amsterdam. | Uninterrupted. | High-frequency chaos rounds, bot arbitration, epoch referee. |
+| **OnePlus 6** (junior camera) | Lies screen-up using the **front camera**, within Wi-Fi coverage. | Connected to its original working wall charger (worn USB port); power can be unplugged manually for battery drills. Managed over **Wi-Fi ADB** (`192.168.31.105:42213`). | Non-USB node, OxygenOS background survival, Wi-Fi reconnection. |
+| **POCO F5** (owner's daily phone) | Does **not** stay on the bench; carries on normal daily use. | Normal daily use; deliberately switches between **4G and Wi-Fi**. Wireless debugging on port `37777` (mDNS discovery via `connect-wireless.py`). | Senior-node departure over CGNAT/4G ↔ Wi-Fi, temporary hub takeover, handover on return. |
+| **PC emulators + VPS** | Headless on the dev PC (API 24, 30, 33); VPS in Amsterdam. | Uninterrupted. | High-frequency chaos rounds, bot arbitration, epoch referee. |
 
 ### Bench operating rules
 
 1. **After every `adb install -r`**, open the app once on the device (or reboot): Android puts reinstalled packages into a stopped state where manifest watchdog alarms do not fire.
 2. **Do not siren at night**; test motion and tamper events with sound off or during agreed hours.
-3. **Low battery is part of the test:** devices are not pre-charged; discharging to ≤20 %, sleeping, and waking at ≥35 % on a weak charger is expected behavior (verify via `soak_monitor.py` rather than pausing).
+3. **Low battery is part of the test:** devices are not pre-charged; discharging to ≤20 %, sleeping, and waking at ≥35 % is expected behavior (verify via `soak_monitor.py` rather than pausing).
 4. **Monitor passively** with `soak_monitor.py` (`run-as` reads `runtime_state.json` every 30 s without waking screens or WebView).
-5. **Failure criteria (reset the 24–48 h counter):** any FATAL crash, ANR, split-brain hub lasting >3 min, bot double-polling (Telegram 409), or a node failing to wake at ≥35 % charge.
+5. **Failure criteria:** any FATAL crash, ANR, split-brain hub lasting >3 min, bot double-polling (Telegram 409), failure to wake at ≥35 % charge, or loss of BLE-only control when Wi-Fi drops. During the 48 h marathon these trigger a fix and continue; the final clean run must have zero of them.
+
