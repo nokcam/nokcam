@@ -1772,6 +1772,7 @@ object GuardEngine {
             // armNow(), /remote/guard, or Telegram without the Activity's onResume() being called.
             ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
                 .edit().putBoolean("guard_armed", guardMode != "off").apply()
+            GuardFlags.setArmed(ctx, guardMode != "off")
             if (settings != null) {
                 cameraController?.recordAudioEnabled = settings.optBoolean("record_audio", false)
                 recordAudioWanted = settings.optBoolean("record_audio", false)

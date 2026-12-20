@@ -49,7 +49,19 @@ class CameraController(
     @Volatile private var previewStreamBound = true
     private var lastBoundSelector: CameraSelector? = null
     private var torchOffRunnable: Runnable? = null
+    private val pendingRunnables = mutableListOf<Runnable>()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun postTracked(delayMs: Long, block: () -> Unit) {
+        val task = object : Runnable {
+            override fun run() {
+                synchronized(pendingRunnables) { pendingRunnables.remove(this) }
+                block()
+            }
+        }
+        synchronized(pendingRunnables) { pendingRunnables.add(task) }
+        mainHandler.postDelayed(task, delayMs)
+    }
     private val videoRecorder = VideoRecorder(context, File(context.filesDir, "events/videos"))
     private var motionLatched = false
     @Volatile var previewEnabled = false
@@ -328,7 +340,7 @@ class CameraController(
             // Do not unbind Preview on screen-off during event recording: on some HALs
             // recreating the session at this point truncates Recorder segments (empty 2-second files).
             if (!previewStreamEnabled && videoRecorder.hasActiveEvent()) {
-                mainHandler.postDelayed({ setPreviewStreamEnabled(previewStreamEnabled) }, 2_000L)
+                postTracked(2_000L) { setPreviewStreamEnabled(previewStreamEnabled) }
                 return@post
             }
             applyPreviewBinding(provider, lastBoundSelector ?: selectorFor(provider))
@@ -377,6 +389,12 @@ class CameraController(
 
     fun stop() {
         DiagLog.event("camera_stop")
+        synchronized(pendingRunnables) {
+            pendingRunnables.forEach { mainHandler.removeCallbacks(it) }
+            pendingRunnables.clear()
+        }
+        torchOffRunnable?.let { mainHandler.removeCallbacks(it) }
+        torchOffRunnable = null
         cameraRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         cameraRetryRunnable = null
         observedCamera?.cameraInfo?.cameraState?.removeObservers(lifecycleOwner)
@@ -445,18 +463,18 @@ class CameraController(
                 if (isDark && flashInDark && activeCamera?.cameraInfo?.hasFlashUnit() == true) {
                     // Illuminate the scene for 400 ms first so the snapshot and clip are visible (spec, sec. 5.4).
                     setTorch(true, torchDurationMs)
-                    mainHandler.postDelayed({
+                    postTracked(400L) {
                         captureSnapshot(alertId)
                         startAlertRecording(alertId)
                         onNewAlert(alertId)
-                    }, 400)
+                    }
                 } else {
                     // Wait 2.5 s so a burst of motion enters the frame (the detector may trigger on
                     // the first edge of a hand seconds before the main motion), and pick the peak-change frame.
-                    mainHandler.postDelayed({
+                    postTracked(2_500L) {
                         captureSnapshotFromBuffer(alertId)
                         onNewAlert(alertId)
-                    }, 2_500L)
+                    }
                     startAlertRecording(alertId)
                 }
             } else if (motion == 1) {
@@ -595,7 +613,7 @@ class CameraController(
             onMotionSnapshot(alertId, file, thumb)
             // A full-resolution takePicture during recording forces Xiaomi HALs to rebuild the session
             // and drops video segments to empty files — run it after the event clip finishes.
-            mainHandler.postDelayed({ captureHiResSnapshot(alertId) }, eventClipSecs * 1_000L + 2_000L)
+            postTracked(eventClipSecs * 1_000L + 2_000L) { captureHiResSnapshot(alertId) }
         } catch (e: Exception) {
             Log.w("nokcam", "Ошибка сохранения кадра из буфера: ${e.message}")
             captureSnapshot(alertId)
