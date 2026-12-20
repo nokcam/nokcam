@@ -15,7 +15,7 @@ local.properties
 **/jniLibs/
 captures/
 
-# Ключи подписи и секреты — никогда не коммитим
+# Signing keys and secrets — never commit
 *.keystore
 *.jks
 *.p12
@@ -36,14 +36,14 @@ google-services.json
 !.env.example
 secrets/
 
-# Временные файлы, логи и ОС
+# Temporary files, logs, and OS metadata
 *.tmp
 *.log
 logs/
 Thumbs.db
 .DS_Store
 
-# Диагностический стенд и браузерные проверки
+# Local test bench and browser checks
 __pycache__/
 *.pyc
 .playwright-mcp/

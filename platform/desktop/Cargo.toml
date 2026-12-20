@@ -1,6 +1,6 @@
 [package]
 name = "nokcam-desktop"
-description = "Настольный испытательный стенд ядра nokcam (ТЗ, п. 5.2)"
+description = "nokcam head-node server for VPS and desktop (HTTP API, P2P, Telegram bot)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
