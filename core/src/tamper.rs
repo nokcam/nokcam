@@ -2,28 +2,73 @@
 //! All calculations are strictly local: no GPS or network used.
 
 const GRAVITY: f32 = 9.81;
-const IMPACT_THRESHOLD: f32 = 14.0;
-const MOVE_ANGLE_COS: f32 = 0.82; // ~35° from the initial orientation
-const MOVE_HOLD_MS: i64 = 1_500;
+const FREEFALL_THRESHOLD: f32 = 3.0; // ~0.3 g: weightlessness of a falling device
+const FREEFALL_HOLD_MS: i64 = 250;
 const COOLDOWN_MS: i64 = 300_000;
+
+/// Sensitivity profile matched to how the camera is mounted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TamperProfile {
+    /// Desk stand or shelf: balanced thresholds.
+    #[default]
+    Standard,
+    /// Rigid wall bracket: reacts to lighter knocks and smaller tilts.
+    RigidMount,
+    /// Vibrating surface (washer, fan, busy street): ignores small shakes.
+    VibratingSurface,
+}
+
+impl TamperProfile {
+    fn impact_threshold(self) -> f32 {
+        match self {
+            Self::Standard => 14.0,
+            Self::RigidMount => 10.0,
+            Self::VibratingSurface => 22.0,
+        }
+    }
+
+    fn move_angle_cos(self) -> f32 {
+        match self {
+            Self::Standard => 0.82,         // ~35°
+            Self::RigidMount => 0.90,       // ~25°
+            Self::VibratingSurface => 0.70, // ~45°
+        }
+    }
+
+    fn move_hold_ms(self) -> i64 {
+        match self {
+            Self::VibratingSurface => 2_500,
+            _ => 1_500,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TamperKind {
     Moved,
     Impact,
+    FreeFall,
 }
 
 #[derive(Debug, Default)]
 pub struct TamperDetector {
     baseline: Option<(f32, f32, f32)>,
     tilt_since_ms: Option<i64>,
+    freefall_since_ms: Option<i64>,
     last_event_ms: Option<i64>,
+    profile: TamperProfile,
 }
 
 impl TamperDetector {
+    pub fn set_profile(&mut self, profile: TamperProfile) {
+        self.profile = profile;
+        self.reset();
+    }
+
     pub fn reset(&mut self) {
         self.baseline = None;
         self.tilt_since_ms = None;
+        self.freefall_since_ms = None;
     }
 
     fn cooled_down(&self, now_ms: i64) -> bool {
@@ -38,6 +83,17 @@ impl TamperDetector {
             return None;
         }
         let mag = (x * x + y * y + z * z).sqrt();
+        if self.baseline.is_some() && mag < FREEFALL_THRESHOLD {
+            let since = self.freefall_since_ms.get_or_insert(now_ms);
+            if now_ms - *since >= FREEFALL_HOLD_MS && self.cooled_down(now_ms) {
+                self.last_event_ms = Some(now_ms);
+                self.freefall_since_ms = None;
+                self.tilt_since_ms = None;
+                return Some(TamperKind::FreeFall);
+            }
+        } else {
+            self.freefall_since_ms = None;
+        }
         if mag < 0.5 {
             return None;
         }
@@ -50,16 +106,16 @@ impl TamperDetector {
         let deviation =
             ((x - bx * GRAVITY).powi(2) + (y - by * GRAVITY).powi(2) + (z - bz * GRAVITY).powi(2))
                 .sqrt();
-        if deviation >= IMPACT_THRESHOLD && self.cooled_down(now_ms) {
+        if deviation >= self.profile.impact_threshold() && self.cooled_down(now_ms) {
             self.last_event_ms = Some(now_ms);
             self.tilt_since_ms = None;
             return Some(TamperKind::Impact);
         }
 
         let cos_angle = ((x * bx + y * by + z * bz) / mag).clamp(-1.0, 1.0);
-        if cos_angle < MOVE_ANGLE_COS {
+        if cos_angle < self.profile.move_angle_cos() {
             let since = self.tilt_since_ms.get_or_insert(now_ms);
-            if now_ms - *since >= MOVE_HOLD_MS && self.cooled_down(now_ms) {
+            if now_ms - *since >= self.profile.move_hold_ms() && self.cooled_down(now_ms) {
                 self.last_event_ms = Some(now_ms);
                 self.tilt_since_ms = None;
                 return Some(TamperKind::Moved);
@@ -112,5 +168,38 @@ mod tests {
             det.process_sample(GRAVITY, 0.0, 0.0, 1_600),
             Some(TamperKind::Moved)
         );
+    }
+
+    #[test]
+    fn freefall_detected_after_hold_but_brief_bump_is_ignored() {
+        let mut det = TamperDetector::default();
+        assert_eq!(det.process_sample(0.0, 0.0, GRAVITY, 0), None);
+        // Brief 120 ms bump (e.g. setting the phone down) does not trigger free fall.
+        assert_eq!(det.process_sample(0.2, 0.1, 0.2, 100), None);
+        assert_eq!(det.process_sample(0.0, 0.0, GRAVITY, 220), None);
+        // Real fall: 300 ms of weightlessness.
+        assert_eq!(det.process_sample(0.2, 0.0, 0.2, 1_000), None);
+        assert_eq!(det.process_sample(0.1, 0.0, 0.1, 1_200), None);
+        assert_eq!(
+            det.process_sample(0.1, 0.0, 0.1, 1_300),
+            Some(TamperKind::FreeFall)
+        );
+    }
+
+    #[test]
+    fn mounting_profiles_tune_impact_threshold() {
+        let mut rigid = TamperDetector::default();
+        rigid.set_profile(TamperProfile::RigidMount);
+        assert_eq!(rigid.process_sample(0.0, 0.0, GRAVITY, 0), None);
+        assert_eq!(
+            rigid.process_sample(11.0, 0.0, GRAVITY, 100),
+            Some(TamperKind::Impact)
+        );
+
+        let mut vibrating = TamperDetector::default();
+        vibrating.set_profile(TamperProfile::VibratingSurface);
+        assert_eq!(vibrating.process_sample(0.0, 0.0, GRAVITY, 0), None);
+        // A 16 m/s² knock triggers Standard, but is ignored on a vibrating surface.
+        assert_eq!(vibrating.process_sample(16.0, 0.0, GRAVITY, 100), None);
     }
 }
