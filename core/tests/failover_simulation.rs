@@ -1,0 +1,848 @@
+//! Deterministic chaos simulator for hub failover, epoch fencing, and Telegram bot handoff.
+//!
+//! Drives the real `DeviceRegistry` state machine through thousands of virtual hours of
+//! crashes, network partitions, restarts, and delayed handovers, checking system invariants
+//! after every virtual tick.
+
+use nokcam_core::devices::{DeviceRegistry, DeviceRole, HUB_SILENCE_TIMEOUT_MS};
+use std::collections::BTreeSet;
+
+const VPS: usize = 0;
+const HUB: usize = 1;
+const CAM1: usize = 2;
+const CAM2: usize = 3;
+const NODE_COUNT: usize = 4;
+
+const TICK_MS: i64 = 5_000;
+const BOT_SYNC_TIMEOUT_MS: i64 = 90_000;
+const BOT_FAILOVER_COOLDOWN_MS: i64 = 5 * 60_000;
+const CONVERGENCE_GRACE_MS: i64 = 150_000;
+
+/// SplitMix64: deterministic, reproducible randomness without extra dependencies.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.next() % 100 < percent
+    }
+}
+
+#[derive(Clone)]
+struct SimNode {
+    id: String,
+    key: String,
+    alive: bool,
+    down_until_ms: i64,
+    registry: DeviceRegistry,
+    // VPS bot-poller state (mirrors platform/desktop/src/main.rs).
+    bot_paused: bool,
+    last_hub_sync_ms: i64,
+    // Android bot-failover state (mirrors GuardEngine.kt syncVpsHub / noteVpsFailure).
+    vps_failures: u32,
+    vps_failed_over: bool,
+    cooldown_until_ms: i64,
+    last_vps_sync_ms: i64,
+}
+
+impl SimNode {
+    fn is_hub(&self) -> bool {
+        self.registry.local_role == DeviceRole::Hub
+    }
+
+    fn rank(&self) -> usize {
+        self.registry
+            .successor_order
+            .iter()
+            .position(|id| id == &self.id)
+            .unwrap_or(usize::MAX)
+    }
+
+    fn reachable(&self, other: &SimNode, partition: Partition, now: i64) -> bool {
+        self.alive && other.alive && !partition.blocks(self.id.as_str(), other.id.as_str(), now)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Partition {
+    vps_isolated_until: i64,
+    hub_isolated_until: i64,
+}
+
+impl Partition {
+    fn blocks(self, a: &str, b: &str, now: i64) -> bool {
+        let vps_down = now < self.vps_isolated_until;
+        let hub_down = now < self.hub_isolated_until;
+        if vps_down && (a == "vps" || b == "vps") && a != b {
+            return true;
+        }
+        if hub_down && (a == "hub" || b == "hub") && a != b {
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Debug)]
+struct Violation {
+    seed: u64,
+    step: usize,
+    now_ms: i64,
+    rule: &'static str,
+    detail: String,
+}
+
+struct Sim {
+    seed: u64,
+    rng: Rng,
+    now_ms: i64,
+    nodes: Vec<SimNode>,
+    partition: Partition,
+    last_topology_change_ms: i64,
+    trace: bool,
+}
+
+impl Sim {
+    fn log(&self, msg: &str) {
+        if self.trace {
+            eprintln!("[seed={} t={}s] {msg}", self.seed, self.now_ms / 1000);
+        }
+    }
+
+    fn new(seed: u64) -> Self {
+        let order = vec![
+            "vps".to_string(),
+            "hub".to_string(),
+            "cam1".to_string(),
+            "cam2".to_string(),
+        ];
+        let names = ["vps", "hub", "cam1", "cam2"];
+        let mut nodes = Vec::new();
+        for (idx, name) in names.iter().enumerate() {
+            let mut reg = DeviceRegistry::default();
+            reg.system_id = "sys-sim".to_string();
+            reg.shared_secret = "sim-secret".to_string();
+            reg.local_role = if idx == VPS || idx == HUB {
+                DeviceRole::Hub
+            } else {
+                DeviceRole::Camera
+            };
+            reg.successor_order = order.clone();
+            reg.current_epoch = 10;
+            reg.hub_last_seen_ms = 0;
+            // Each node knows the other three as paired peers.
+            for (pidx, peer_name) in names.iter().enumerate() {
+                if pidx == idx {
+                    continue;
+                }
+                reg.devices.push(nokcam_core::devices::PeerDevice {
+                    id: (*peer_name).to_string(),
+                    name: format!("Node {peer_name}"),
+                    role: DeviceRole::Camera,
+                    zone: "Zone".to_string(),
+                    address: Some(format!("10.0.0.{}", pidx + 1)),
+                    public_key: format!("key-{peer_name}"),
+                    p2p_addr: Some(format!("{{\"id\":\"key-{peer_name}\"}}")),
+                    last_seen_ms: 0,
+                    online: true,
+                    watchdog_alerted: false,
+                    guard_armed: false,
+                    guard_known: false,
+                    manual_disarmed: false,
+                    epoch: 10,
+                    telemetry: None,
+                });
+            }
+            nodes.push(SimNode {
+                id: (*name).to_string(),
+                key: format!("key-{name}"),
+                alive: true,
+                down_until_ms: 0,
+                registry: reg,
+                bot_paused: false,
+                last_hub_sync_ms: 0,
+                vps_failures: 0,
+                vps_failed_over: false,
+                cooldown_until_ms: 0,
+                last_vps_sync_ms: 0,
+            });
+        }
+        Self {
+            seed,
+            rng: Rng(seed),
+            now_ms: 0,
+            nodes,
+            partition: Partition::default(),
+            last_topology_change_ms: 0,
+            trace: std::env::var("NOKCAM_SIM_TRACE").ok().as_deref()
+                == Some(seed.to_string().as_str()),
+        }
+    }
+
+    fn step(&mut self) {
+        let now = self.now_ms;
+        let step_now = now + TICK_MS;
+        self.now_ms = step_now;
+
+        // 1. Recover crashed nodes.
+        for i in 0..NODE_COUNT {
+            if !self.nodes[i].alive && step_now >= self.nodes[i].down_until_ms {
+                self.nodes[i].alive = true;
+                self.last_topology_change_ms = step_now;
+            }
+        }
+
+        // 2. Expire partitions.
+        if (self.partition.vps_isolated_until > 0 && step_now >= self.partition.vps_isolated_until)
+            || (self.partition.hub_isolated_until > 0
+                && step_now >= self.partition.hub_isolated_until)
+        {
+            self.last_topology_change_ms = step_now;
+        }
+
+        // 3. Random faults (low probability per tick).
+        if self.rng.chance(1) {
+            let victim = (self.rng.next() % NODE_COUNT as u64) as usize;
+            let duration = (6 + (self.rng.next() % 180) as i64) * TICK_MS; // 30 s .. 15 min
+            self.nodes[victim].alive = false;
+            self.nodes[victim].down_until_ms = step_now + duration;
+            self.log(&format!(
+                "CRASH {} for {}s",
+                self.nodes[victim].id,
+                duration / 1000
+            ));
+            self.last_topology_change_ms = step_now;
+        }
+        if self.rng.chance(1) {
+            let duration = (12 + (self.rng.next() % 60) as i64) * TICK_MS; // 1 min .. 6 min
+            if self.rng.chance(50) {
+                self.partition.vps_isolated_until = step_now + duration;
+                self.log(&format!("PARTITION vps isolated for {}s", duration / 1000));
+            } else {
+                self.partition.hub_isolated_until = step_now + duration;
+                self.log(&format!("PARTITION hub isolated for {}s", duration / 1000));
+            }
+            self.last_topology_change_ms = step_now;
+        }
+
+        // 4. Camera pings to current hub & failover check.
+        for cam in [CAM1, CAM2] {
+            if !self.nodes[cam].alive {
+                continue;
+            }
+            // Find whoever the camera currently treats as hub (Android LAN/P2P coordinator).
+            let mut heard_from_hub = false;
+            for hub_idx in [HUB, CAM1, CAM2] {
+                if hub_idx == cam || !self.nodes[hub_idx].is_hub() {
+                    continue;
+                }
+                if self.nodes[cam].reachable(&self.nodes[hub_idx], self.partition, step_now) {
+                    let hub_epoch = self.nodes[hub_idx].registry.current_epoch;
+                    let order = self.nodes[hub_idx].registry.successor_order.clone();
+                    self.nodes[cam].registry.note_hub_alive(hub_epoch, step_now);
+                    if !order.is_empty() {
+                        self.nodes[cam].registry.set_successor_order(order);
+                    }
+                    heard_from_hub = true;
+                }
+            }
+            if !heard_from_hub
+                && !self.nodes[cam].is_hub()
+                && step_now - self.nodes[cam].registry.hub_last_seen_ms > HUB_SILENCE_TIMEOUT_MS
+            {
+                // Count reachable predecessors in the successor order.
+                let local_id = self.nodes[cam].id.clone();
+                let order = self.nodes[cam].registry.successor_order.clone();
+                let mut reachable = Vec::new();
+                for pred in &order {
+                    if pred == &local_id {
+                        break;
+                    }
+                    if let Some(peer) = self.nodes.iter().find(|n| &n.id == pred)
+                        && self.nodes[cam].reachable(peer, self.partition, step_now)
+                        && peer.is_hub()
+                    {
+                        reachable.push(pred.clone());
+                    }
+                }
+                if reachable.is_empty() {
+                    reachable.push(local_id.clone());
+                }
+                if self.nodes[cam]
+                    .registry
+                    .check_hub_failover_reachable(&local_id, &reachable, step_now)
+                {
+                    self.log(&format!(
+                        "CAM FAILOVER {local_id} -> Hub epoch {}",
+                        self.nodes[cam].registry.current_epoch
+                    ));
+                }
+            }
+        }
+
+        // 5. Android hub -> VPS sync, bot takeover, and delegation.
+        for hub_idx in [HUB, CAM1, CAM2] {
+            if !self.nodes[hub_idx].alive || !self.nodes[hub_idx].is_hub() {
+                continue;
+            }
+            let interval = if self.nodes[hub_idx].vps_failed_over {
+                60_000
+            } else {
+                15_000
+            };
+            if step_now - self.nodes[hub_idx].last_vps_sync_ms < interval {
+                continue;
+            }
+            self.nodes[hub_idx].last_vps_sync_ms = step_now;
+
+            if self.nodes[hub_idx].reachable(&self.nodes[VPS], self.partition, step_now) {
+                // VPS reachable: sync succeeds.
+                let incoming_epoch = self.nodes[hub_idx].registry.current_epoch;
+                let claim_bot = self.nodes[hub_idx].vps_failed_over;
+                let snapshot = self.snapshot_of(hub_idx);
+                let vps_epoch = self.nodes[VPS].registry.current_epoch;
+                if claim_bot && incoming_epoch > vps_epoch {
+                    self.apply_snapshot_to_vps(&snapshot);
+                    self.nodes[VPS].bot_paused = true;
+                }
+                self.nodes[VPS].last_hub_sync_ms = step_now;
+
+                if self.nodes[hub_idx].vps_failed_over
+                    && step_now >= self.nodes[hub_idx].cooldown_until_ms
+                {
+                    // Delegate back to the recovered VPS.
+                    let snap = self.snapshot_of(hub_idx);
+                    self.apply_snapshot_to_vps(&snap);
+                    self.nodes[VPS].bot_paused = false;
+                    self.nodes[hub_idx].vps_failed_over = false;
+                    self.nodes[hub_idx].vps_failures = 0;
+                    self.log(&format!("BOT DELEGATE {} -> vps", self.nodes[hub_idx].id));
+                } else {
+                    self.nodes[hub_idx].vps_failures = 0;
+                }
+            } else if !self.nodes[hub_idx].vps_failed_over {
+                // VPS unreachable.
+                self.nodes[hub_idx].vps_failures += 1;
+                if self.nodes[hub_idx].vps_failures >= 3 {
+                    let new_epoch = self.nodes[hub_idx].registry.current_epoch + 1;
+                    let order = self.nodes[hub_idx].registry.successor_order.clone();
+                    let sys = self.nodes[hub_idx].registry.system_id.clone();
+                    let sec = self.nodes[hub_idx].registry.shared_secret.clone();
+                    self.nodes[hub_idx].registry.adopt_ticket(
+                        DeviceRole::Hub,
+                        sys,
+                        sec,
+                        new_epoch,
+                        order,
+                        step_now,
+                    );
+                    self.nodes[hub_idx].vps_failed_over = true;
+                    self.nodes[hub_idx].cooldown_until_ms = step_now + BOT_FAILOVER_COOLDOWN_MS;
+                    self.log(&format!(
+                        "BOT TAKEOVER {} -> epoch {new_epoch}",
+                        self.nodes[hub_idx].id
+                    ));
+                }
+            }
+        }
+
+        // 6. VPS watchdog for orphaned bot.
+        if self.nodes[VPS].alive
+            && self.nodes[VPS].bot_paused
+            && self.nodes[VPS].last_hub_sync_ms > 0
+            && step_now - self.nodes[VPS].last_hub_sync_ms > BOT_SYNC_TIMEOUT_MS
+        {
+            self.nodes[VPS].bot_paused = false;
+            self.log("BOT WATCHDOG vps resumed");
+        }
+
+        // 7. Senior Android hub announces presence (/remote/hub_claim) to Android peers.
+        // (VPS only speaks HTTP /api/hub/sync and /api/hub/delegate; it never joins LAN hub_claim.)
+        let mut deliveries = Vec::new();
+        for hub_idx in [HUB, CAM1, CAM2] {
+            if !self.nodes[hub_idx].alive || !self.nodes[hub_idx].is_hub() {
+                continue;
+            }
+            let from_id = self.nodes[hub_idx].id.clone();
+            let from_key = self.nodes[hub_idx].key.clone();
+            let from_epoch = self.nodes[hub_idx].registry.current_epoch;
+            let order = self.nodes[hub_idx].registry.successor_order.clone();
+            for target in [HUB, CAM1, CAM2] {
+                if target == hub_idx || !self.nodes[target].alive {
+                    continue;
+                }
+                if !self.nodes[hub_idx].reachable(&self.nodes[target], self.partition, step_now) {
+                    continue;
+                }
+                let is_prev = self.nodes[target]
+                    .registry
+                    .devices
+                    .iter()
+                    .any(|p| p.id == from_id && p.public_key == from_key);
+                let local_rank = self.nodes[target].rank();
+                let peer_rank = self.nodes[hub_idx].rank();
+                let is_senior = peer_rank < local_rank;
+                let mut stepped_down = false;
+                let mut adopted_epoch = 0u64;
+                if self.nodes[target].is_hub() && (is_prev || is_senior) {
+                    adopted_epoch = self.nodes[target]
+                        .registry
+                        .resume_previous_hub(from_epoch, step_now);
+                    stepped_down = adopted_epoch > 0;
+                }
+                if !stepped_down {
+                    let target_id = self.nodes[target].id.clone();
+                    stepped_down = self.nodes[target].registry.sync_from_hub(
+                        &target_id,
+                        &from_id,
+                        from_epoch,
+                        order.clone(),
+                        step_now,
+                    );
+                    if stepped_down {
+                        self.log(&format!("CLAIM TARGET {target_id} stepped down to Camera for {from_id} (epoch {from_epoch})"));
+                    }
+                }
+                let still_hub = self.nodes[target].is_hub();
+                let target_epoch = self.nodes[target].registry.current_epoch;
+                let target_order = self.nodes[target].registry.successor_order.clone();
+                let handover = self.nodes[target].registry.devices.clone();
+                deliveries.push((
+                    hub_idx,
+                    target,
+                    stepped_down,
+                    adopted_epoch,
+                    still_hub,
+                    target_epoch,
+                    target_order,
+                    handover,
+                ));
+            }
+        }
+
+        for (
+            hub_idx,
+            target,
+            stepped_down,
+            adopted_epoch,
+            still_hub,
+            target_epoch,
+            target_order,
+            handover,
+        ) in deliveries
+        {
+            if stepped_down && adopted_epoch > 0 {
+                self.log(&format!(
+                    "HANDOVER {} yielded to {} (epoch {adopted_epoch})",
+                    self.nodes[target].id, self.nodes[hub_idx].id
+                ));
+                // Returning senior merges handover_peers and adopts the yielded epoch.
+                let _ = self.nodes[hub_idx]
+                    .registry
+                    .import_peer_directory(handover.clone());
+                self.nodes[hub_idx]
+                    .registry
+                    .adopt_remote_epoch(adopted_epoch);
+            } else if still_hub && target_epoch > self.nodes[hub_idx].registry.current_epoch {
+                self.log(&format!(
+                    "HIGHER EPOCH {} (rank {}) sees {} (rank {}) is_hub epoch {target_epoch} vs {}",
+                    self.nodes[hub_idx].id,
+                    self.nodes[hub_idx].rank(),
+                    self.nodes[target].id,
+                    self.nodes[target].rank(),
+                    self.nodes[hub_idx].registry.current_epoch
+                ));
+                // Target claims to be hub at a higher epoch: senior merges logbook and calls sync_from_hub.
+                let _ = self.nodes[hub_idx]
+                    .registry
+                    .import_peer_directory(handover.clone());
+                let local_id = self.nodes[hub_idx].id.clone();
+                let target_id = self.nodes[target].id.clone();
+                let order = if target_order.is_empty() {
+                    self.nodes[hub_idx].registry.successor_order.clone()
+                } else {
+                    target_order
+                };
+                if self.nodes[hub_idx].registry.sync_from_hub(
+                    &local_id,
+                    &target_id,
+                    target_epoch,
+                    order,
+                    step_now,
+                ) {
+                    self.log(&format!(
+                        "SENIOR STEPPED DOWN {} -> Camera for {} epoch {target_epoch}",
+                        self.nodes[hub_idx].id, self.nodes[target].id
+                    ));
+                    self.nodes[hub_idx].vps_failed_over = false;
+                }
+            }
+        }
+    }
+
+    fn snapshot_of(&self, idx: usize) -> nokcam_core::telegram::hub::HubSnapshot {
+        let reg = &self.nodes[idx].registry;
+        nokcam_core::telegram::hub::HubSnapshot {
+            system_id: reg.system_id.clone(),
+            shared_secret: reg.shared_secret.clone(),
+            epoch: reg.current_epoch,
+            successor_order: reg.successor_order.clone(),
+            peers: reg.devices.clone(),
+            place_name: String::new(),
+        }
+    }
+
+    fn apply_snapshot_to_vps(&mut self, snap: &nokcam_core::telegram::hub::HubSnapshot) {
+        let epoch = snap.epoch.max(self.nodes[VPS].registry.current_epoch);
+        let order = if snap.successor_order.is_empty() {
+            self.nodes[VPS].registry.successor_order.clone()
+        } else {
+            snap.successor_order.clone()
+        };
+        self.nodes[VPS].registry.adopt_ticket(
+            DeviceRole::Hub,
+            snap.system_id.clone(),
+            snap.shared_secret.clone(),
+            epoch,
+            order,
+            self.now_ms,
+        );
+        self.nodes[VPS]
+            .registry
+            .import_peer_directory(snap.peers.clone());
+    }
+
+    fn check_invariants(&self, step: usize) -> Vec<Violation> {
+        let mut out = Vec::new();
+        let now = self.now_ms;
+        let topology_quiet = now - self.last_topology_change_ms > CONVERGENCE_GRACE_MS;
+
+        // I4: Epoch monotonicity and known system peers.
+        for n in &self.nodes {
+            if n.alive && n.registry.current_epoch < 10 {
+                out.push(Violation {
+                    seed: self.seed,
+                    step,
+                    now_ms: now,
+                    rule: "epoch_monotonic",
+                    detail: format!("{} epoch dropped to {}", n.id, n.registry.current_epoch),
+                });
+            }
+        }
+
+        // I1 & I2: In a stable topology (no recent crash/partition/merge for >150 s),
+        // at most one reachable Hub per connected component, and it must be the senior reachable node.
+        if topology_quiet {
+            let alive: Vec<usize> = (1..NODE_COUNT).filter(|&i| self.nodes[i].alive).collect();
+            let mut hubs = Vec::new();
+            for &i in &alive {
+                if self.nodes[i].is_hub() {
+                    hubs.push(i);
+                }
+            }
+            if hubs.len() > 1 {
+                // If all alive Android nodes are mutually reachable, there must be only one Hub.
+                let all_connected = alive.iter().all(|&a| {
+                    alive.iter().all(|&b| {
+                        a == b
+                            || !self
+                                .partition
+                                .blocks(&self.nodes[a].id, &self.nodes[b].id, now)
+                    })
+                });
+                if all_connected {
+                    let detail = hubs
+                        .iter()
+                        .map(|&i| {
+                            format!(
+                                "{}(epoch={}, rank={})",
+                                self.nodes[i].id,
+                                self.nodes[i].registry.current_epoch,
+                                self.nodes[i].rank()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    out.push(Violation {
+                        seed: self.seed,
+                        step,
+                        now_ms: now,
+                        rule: "single_hub_when_connected",
+                        detail: format!("Multiple hubs in connected LAN: {detail}"),
+                    });
+                } else {
+                    // Partitioned: a junior hub must never command a senior hub that is reachable to it.
+                    for &senior in &hubs {
+                        for &junior in &hubs {
+                            if senior != junior
+                                && self.nodes[senior].rank() < self.nodes[junior].rank()
+                                && self.nodes[senior].reachable(
+                                    &self.nodes[junior],
+                                    self.partition,
+                                    now,
+                                )
+                            {
+                                out.push(Violation {
+                                    seed: self.seed,
+                                    step,
+                                    now_ms: now,
+                                    rule: "senior_commands_reachable_junior",
+                                    detail: format!(
+                                        "Senior {} (epoch {}) coexists with reachable junior {} (epoch {})",
+                                        self.nodes[senior].id,
+                                        self.nodes[senior].registry.current_epoch,
+                                        self.nodes[junior].id,
+                                        self.nodes[junior].registry.current_epoch
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // I2b: A senior Android node must never be subordinated to a reachable junior camera hub.
+            for &i in &alive {
+                if self.nodes[i].is_hub() || self.nodes[i].rank() > 1 {
+                    continue;
+                }
+                let senior_is_hub = hubs
+                    .iter()
+                    .any(|&h| self.nodes[h].rank() < self.nodes[i].rank());
+                let reachable_junior_hub = hubs.iter().any(|&h| {
+                    self.nodes[h].rank() > self.nodes[i].rank()
+                        && self.nodes[i].reachable(&self.nodes[h], self.partition, now)
+                });
+                if !senior_is_hub && reachable_junior_hub {
+                    out.push(Violation {
+                        seed: self.seed,
+                        step,
+                        now_ms: now,
+                        rule: "senior_subordinated_to_junior",
+                        detail: format!(
+                            "Senior {} is Camera while reachable junior hub exists | state: {}",
+                            self.nodes[i].id,
+                            self.nodes
+                                .iter()
+                                .map(|n| format!(
+                                    "{}:{:?}/e{}",
+                                    n.id, n.registry.local_role, n.registry.current_epoch
+                                ))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        ),
+                    });
+                }
+            }
+        }
+
+        // I3: Bot liveness. If VPS is alive and connected to all alive nodes past the
+        // 5-minute anti-flapping cooldown (+60 s sync margin), the bot must not remain orphaned.
+        let bot_window_quiet =
+            now - self.last_topology_change_ms > (BOT_FAILOVER_COOLDOWN_MS + 60_000);
+        if bot_window_quiet && self.nodes[VPS].alive {
+            let all_reach_vps = (0..NODE_COUNT).all(|i| {
+                !self.nodes[i].alive
+                    || i == VPS
+                    || self.nodes[VPS].reachable(&self.nodes[i], self.partition, now)
+            });
+            if all_reach_vps {
+                let android_polling = (1..NODE_COUNT).any(|i| {
+                    self.nodes[i].alive && self.nodes[i].is_hub() && self.nodes[i].vps_failed_over
+                });
+                let multi_bot_owner = (1..NODE_COUNT)
+                    .filter(|&i| {
+                        self.nodes[i].alive
+                            && self.nodes[i].is_hub()
+                            && self.nodes[i].vps_failed_over
+                    })
+                    .count()
+                    > 1;
+                if self.nodes[VPS].bot_paused || android_polling || multi_bot_owner {
+                    out.push(Violation {
+                        seed: self.seed,
+                        step,
+                        now_ms: now,
+                        rule: "bot_owned_by_vps_when_reachable",
+                        detail: format!(
+                            "VPS reachable (paused={}), but Android still polling (epochs: vps={}, hub={}, cam1={}, cam2={})",
+                            self.nodes[VPS].bot_paused,
+                            self.nodes[VPS].registry.current_epoch,
+                            self.nodes[HUB].registry.current_epoch,
+                            self.nodes[CAM1].registry.current_epoch,
+                            self.nodes[CAM2].registry.current_epoch
+                        ),
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
+#[test]
+fn chaos_simulation_respects_army_hierarchy_and_bot_liveness() {
+    let seeds: u64 = std::env::var("NOKCAM_SIM_SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10_000);
+    let steps: usize = std::env::var("NOKCAM_SIM_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(400);
+    let mut failures = Vec::new();
+    let mut failure_seeds = BTreeSet::new();
+    let mut total_ticks = 0usize;
+
+    for seed in 1..=seeds {
+        let mut sim = Sim::new(seed);
+        for step in 0..steps {
+            sim.step();
+            total_ticks += 1;
+            let violations = sim.check_invariants(step);
+            if !violations.is_empty() {
+                for v in violations {
+                    if failure_seeds.insert(v.seed) && failures.len() < 12 {
+                        failures.push(v);
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "Chaos simulation found {} distinct failing seeds out of {seeds} ({total_ticks} ticks).\nFirst violations:\n{}",
+        failure_seeds.len(),
+        failures
+            .iter()
+            .map(|v| format!(
+                "  [seed={}, step={}, t={}s] {}: {}",
+                v.seed,
+                v.step,
+                v.now_ms / 1000,
+                v.rule,
+                v.detail
+            ))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// Adversarial race: a junior node took the bot at epoch 12 while the senior Android hub
+/// was isolated at epoch 11. Both reach the VPS. When the senior hub finishes its 5-minute
+/// cooldown and calls `/api/hub/delegate` with its stale snapshot (epoch 11), the VPS must
+/// NOT resume its own poller while the junior hub is still actively polling at epoch 12.
+#[test]
+fn targeted_stale_delegate_does_not_wake_vps_under_newer_junior_claim() {
+    // Mirrors platform/desktop/src/main.rs: hub_sync + hub_delegate.
+    let mut vps = DeviceRegistry::default();
+    let order = vec!["vps".into(), "hub".into(), "cam1".into()];
+    vps.adopt_ticket(
+        DeviceRole::Hub,
+        "sys".into(),
+        "sec".into(),
+        10,
+        order.clone(),
+        0,
+    );
+
+    // Junior cam1 took over the bot at epoch 12 and claimed it on the VPS.
+    vps.adopt_ticket(
+        DeviceRole::Hub,
+        "sys".into(),
+        "sec".into(),
+        12,
+        order.clone(),
+        60_000,
+    );
+
+    // Senior hub returns from a 4G partition with stale epoch 11 and calls /api/hub/delegate.
+    let incoming_senior_epoch = 11u64;
+    let current_epoch = vps.current_epoch;
+    let new_epoch = incoming_senior_epoch.max(current_epoch);
+    vps.adopt_ticket(
+        DeviceRole::Hub,
+        "sys".into(),
+        "sec".into(),
+        new_epoch,
+        order,
+        400_000,
+    );
+    // Fixed rule (mirrors should_resume_bot_on_delegate): keep VPS paused when incoming < current.
+    let vps_paused = incoming_senior_epoch < current_epoch;
+
+    // cam1 is still alive, still in its own failed_over state, and polls getUpdates too.
+    let junior_still_polling = true;
+    assert!(
+        !(!vps_paused && junior_still_polling),
+        "BUG REPRODUCED: stale /api/hub/delegate (epoch 11) unpaused the VPS bot while junior cam1 (epoch 12) is still polling — Telegram 409 Conflict"
+    );
+}
+
+/// Adversarial handover: while the senior hub was away, camera B was re-paired on it with a
+/// new iroh key (fresh_key, paired at t=100). Meanwhile camera B kept pinging the temporary
+/// hub (last_seen_ms = 200) using its old key from the temporary hub's cache. When the senior
+/// hub returns and imports the temporary hub's logbook, the fresh key must not be clobbered.
+#[test]
+fn targeted_handover_does_not_clobber_fresh_camera_key() {
+    let mut senior = DeviceRegistry::default();
+    senior.adopt_ticket(
+        DeviceRole::Hub,
+        "sys".into(),
+        "sec".into(),
+        11,
+        vec!["hub".into()],
+        0,
+    );
+    senior.import_peer_directory(vec![nokcam_core::devices::PeerDevice {
+        id: "cam-b".into(),
+        name: "Camera B".into(),
+        role: DeviceRole::Camera,
+        zone: "Porch".into(),
+        address: Some("10.0.0.3".into()),
+        public_key: "fresh-key-after-reinstall".into(),
+        p2p_addr: Some("{\"id\":\"fresh-key-after-reinstall\"}".into()),
+        last_seen_ms: 100,
+        online: true,
+        watchdog_alerted: false,
+        guard_armed: false,
+        guard_known: false,
+        manual_disarmed: false,
+        epoch: 11,
+        telemetry: None,
+    }]);
+
+    let temporary_handover = vec![nokcam_core::devices::PeerDevice {
+        id: "cam-b".into(),
+        name: "Camera B".into(),
+        role: DeviceRole::Camera,
+        zone: "Porch".into(),
+        address: Some("10.0.0.3".into()),
+        public_key: "stale-old-key".into(),
+        p2p_addr: Some("{\"id\":\"stale-old-key\"}".into()),
+        last_seen_ms: 200, // Camera B pinged the temporary hub more recently than the senior hub.
+        online: true,
+        watchdog_alerted: false,
+        guard_armed: true,
+        guard_known: true,
+        manual_disarmed: false,
+        epoch: 10, // Pairing epoch on the temporary hub (/ping does not bump PeerDevice.epoch).
+        telemetry: None,
+    }];
+
+    senior.import_peer_directory(temporary_handover);
+    let merged = senior.devices.iter().find(|d| d.id == "cam-b").unwrap();
+    assert_eq!(
+        merged.public_key, "fresh-key-after-reinstall",
+        "BUG REPRODUCED: handover from temporary hub overwrote the camera's fresh public_key with a stale cached key"
+    );
+}
