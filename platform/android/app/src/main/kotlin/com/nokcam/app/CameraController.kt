@@ -67,6 +67,7 @@ class CameraController(
     private var cameraErrorAttempts = 0
     private var cameraRetryRunnable: Runnable? = null
     private var cameraErrorNotified = false
+    private var observedCamera: androidx.camera.core.Camera? = null
     private var lastPreviewAt = 0L
     private var lastColorBufferAtMs = 0L
     private var lastAnalyzedFrameNs = 0L
@@ -221,6 +222,8 @@ class CameraController(
 
     /** Observes HAL-level camera errors (CameraState) and retries with exponential backoff. */
     private fun observeCameraState(camera: androidx.camera.core.Camera) {
+        observedCamera?.cameraInfo?.cameraState?.removeObservers(lifecycleOwner)
+        observedCamera = camera
         camera.cameraInfo.cameraState.observe(lifecycleOwner) { state ->
             val errorCode = state.error?.code
             if (errorCode != null) {
@@ -374,6 +377,8 @@ class CameraController(
     fun stop() {
         cameraRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         cameraRetryRunnable = null
+        observedCamera?.cameraInfo?.cameraState?.removeObservers(lifecycleOwner)
+        observedCamera = null
         videoRecorder.stopAll()
         try {
             cameraProvider?.unbindAll()
