@@ -65,5 +65,64 @@ object DeviceCapabilities {
             .put("codecs", codecs)
             .put("free_storage_mb", freeMb)
             .put("timezone", TimeZone.getDefault().id)
+            .put("offline_perimeter", collectOfflinePerimeter(ctx))
+    }
+
+    /**
+     * Privacy-safe hardware/OS signals for the experimental offline perimeter option
+     * ("local hotspot with or without internet"). Never collects SSIDs, passwords or IPs.
+     */
+    fun collectOfflinePerimeter(ctx: Context): JSONObject {
+        val pm = ctx.packageManager
+        val sdk = Build.VERSION.SDK_INT
+        val ble = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_BLUETOOTH_LE)
+        val aware = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_WIFI_AWARE)
+        fun granted(p: String) = androidx.core.content.ContextCompat.checkSelfPermission(ctx, p) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val perms = if (sdk >= 33) {
+            granted(android.Manifest.permission.BLUETOOTH_CONNECT) &&
+                granted(android.Manifest.permission.BLUETOOTH_SCAN) &&
+                granted(android.Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else if (sdk >= 31) {
+            granted(android.Manifest.permission.BLUETOOTH_CONNECT) &&
+                granted(android.Manifest.permission.BLUETOOTH_SCAN)
+        } else {
+            granted(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        val locEnabled = try {
+            val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
+            if (sdk >= 28) lm.isLocationEnabled
+            else {
+                @Suppress("DEPRECATION")
+                android.provider.Settings.Secure.getInt(ctx.contentResolver, android.provider.Settings.Secure.LOCATION_MODE) !=
+                    android.provider.Settings.Secure.LOCATION_MODE_OFF
+            }
+        } catch (e: Exception) {
+            false
+        }
+        val staAp = sdk >= 30 && try {
+            (ctx.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager).isStaApConcurrencySupported
+        } catch (e: Exception) {
+            false
+        }
+        val needsLoc = sdk in 26..32 && !locEnabled
+        val canHost = perms && (sdk < 26 || !needsLoc)
+        val silentJoin = canHost && sdk <= 28
+        val tier = when {
+            !ble && !canHost -> "local_only"
+            !ble || !canHost -> "ble_only"
+            silentJoin -> "ble_plus_silent_hotspot"
+            else -> "ble_plus_preapproved_hotspot"
+        }
+        return JSONObject()
+            .put("ble_supported", ble)
+            .put("permissions_granted", perms)
+            .put("location_enabled", locEnabled)
+            .put("sta_ap_concurrency", staAp)
+            .put("wifi_aware_supported", aware)
+            .put("tier", tier)
+            .put("can_host_hotspot", canHost)
+            .put("needs_location_toggle", needsLoc)
+            .put("experimental", true)
     }
 }

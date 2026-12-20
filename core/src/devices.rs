@@ -254,6 +254,73 @@ pub struct DeviceProfile {
     pub free_storage_mb: u64,
     #[serde(default)]
     pub timezone: String,
+    /// Additive offline-perimeter capabilities (BLE + emergency 2.4 GHz hotspot).
+    /// Older cores ignore this field; newer cores default missing fields to false.
+    #[serde(default)]
+    pub offline_perimeter: OfflinePerimeterProfile,
+}
+
+/// Raw hardware/OS signals collected by Android for offline router-outage fallback.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflinePerimeterProfile {
+    #[serde(default)]
+    pub ble_supported: bool,
+    #[serde(default)]
+    pub permissions_granted: bool,
+    #[serde(default)]
+    pub location_enabled: bool,
+    #[serde(default)]
+    pub sta_ap_concurrency: bool,
+    #[serde(default)]
+    pub wifi_aware_supported: bool,
+}
+
+/// Honest capability tier shown in the setup wizard (experimental option, never a hard OEM guarantee).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OfflinePerimeterTier {
+    /// BLE relay works and cameras <= Android 9 can join the emergency AP silently.
+    BlePlusSilentHotspot,
+    /// BLE relay works; Android 10+ needs one-time network approval during onboarding.
+    BlePlusPreapprovedHotspot,
+    /// Only BLE coordination + local recording is reliable; IP hotspot fallback is unavailable.
+    BleOnly,
+    /// Neither BLE nor hotspot prerequisites are met; keep local recording and deferred sync.
+    LocalOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflinePerimeterAssessment {
+    pub tier: OfflinePerimeterTier,
+    pub can_host_hotspot: bool,
+    pub silent_hotspot_join: bool,
+    pub needs_location_toggle: bool,
+    pub experimental: bool,
+}
+
+/// Evaluates what an offline router-outage fallback can realistically do on this device.
+pub fn assess_offline_perimeter(
+    sdk_int: u32,
+    p: &OfflinePerimeterProfile,
+) -> OfflinePerimeterAssessment {
+    let needs_location_toggle = (26..=32).contains(&sdk_int) && !p.location_enabled;
+    let can_host_hotspot = p.permissions_granted && (sdk_int < 26 || !needs_location_toggle);
+    let silent_hotspot_join = can_host_hotspot && (24..=28).contains(&sdk_int);
+    let tier = if !p.ble_supported && !can_host_hotspot {
+        OfflinePerimeterTier::LocalOnly
+    } else if !p.ble_supported || !can_host_hotspot {
+        OfflinePerimeterTier::BleOnly
+    } else if silent_hotspot_join {
+        OfflinePerimeterTier::BlePlusSilentHotspot
+    } else {
+        OfflinePerimeterTier::BlePlusPreapprovedHotspot
+    };
+    OfflinePerimeterAssessment {
+        tier,
+        can_host_hotspot,
+        silent_hotspot_join,
+        needs_location_toggle,
+        experimental: true,
+    }
 }
 
 /// Per-node configuration returned by the coordinator after pairing.
@@ -914,6 +981,79 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn offline_perimeter_assessment_tracks_os_permissions_and_location_toggle() {
+        let ready = OfflinePerimeterProfile {
+            ble_supported: true,
+            permissions_granted: true,
+            location_enabled: true,
+            sta_ap_concurrency: true,
+            wifi_aware_supported: false,
+        };
+        assert_eq!(
+            assess_offline_perimeter(24, &ready).tier,
+            OfflinePerimeterTier::BlePlusSilentHotspot
+        );
+        assert_eq!(
+            assess_offline_perimeter(28, &ready).tier,
+            OfflinePerimeterTier::BlePlusSilentHotspot
+        );
+        let modern = assess_offline_perimeter(33, &ready);
+        assert_eq!(modern.tier, OfflinePerimeterTier::BlePlusPreapprovedHotspot);
+        assert!(!modern.silent_hotspot_join);
+        assert!(modern.experimental);
+
+        let loc_off = OfflinePerimeterProfile {
+            location_enabled: false,
+            ..ready.clone()
+        };
+        let blocked = assess_offline_perimeter(30, &loc_off);
+        assert_eq!(blocked.tier, OfflinePerimeterTier::BleOnly);
+        assert!(blocked.needs_location_toggle);
+        assert!(!blocked.can_host_hotspot);
+        // On Android 13+ location toggle is not required for hotspot hosting.
+        assert!(assess_offline_perimeter(33, &loc_off).can_host_hotspot);
+
+        let ble_only = OfflinePerimeterProfile {
+            permissions_granted: false,
+            ..ready.clone()
+        };
+        assert_eq!(
+            assess_offline_perimeter(28, &ble_only).tier,
+            OfflinePerimeterTier::BleOnly
+        );
+        let bare = OfflinePerimeterProfile::default();
+        assert_eq!(
+            assess_offline_perimeter(24, &bare).tier,
+            OfflinePerimeterTier::LocalOnly
+        );
+    }
+
+    #[test]
+    fn device_profile_from_old_server_without_offline_block_still_parses() {
+        let legacy = r#"{"sdk_int":29,"webview_version":"","ram_mb":4096,"abi":"arm64-v8a","cameras":[],"codecs":[],"free_storage_mb":1000,"timezone":"UTC"}"#;
+        let parsed: DeviceProfile = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.sdk_int, 29);
+        assert!(!parsed.offline_perimeter.ble_supported);
+        // Newer profiles serialize additively so older cores simply skip the unknown key.
+        let fresh = DeviceProfile {
+            sdk_int: 33,
+            offline_perimeter: OfflinePerimeterProfile {
+                ble_supported: true,
+                ..OfflinePerimeterProfile::default()
+            },
+            ..DeviceProfile::default()
+        };
+        let json = serde_json::to_string(&fresh).unwrap();
+        let mut stripped: serde_json::Value = serde_json::from_str(&json).unwrap();
+        stripped
+            .as_object_mut()
+            .unwrap()
+            .remove("offline_perimeter");
+        let old_core: DeviceProfile = serde_json::from_value(stripped).unwrap();
+        assert_eq!(old_core.sdk_int, 33);
     }
 
     #[test]
