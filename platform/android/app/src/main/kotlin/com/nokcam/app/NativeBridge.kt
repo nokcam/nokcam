@@ -43,6 +43,29 @@ object NativeBridge {
     ): Boolean
 
     @JvmStatic
+    external fun configureTamperProfile(profile: Int)
+
+    @JvmStatic
+    external fun updateLocalHealth(
+        deviceId: String,
+        levelPct: Int,
+        plugged: Boolean,
+        insufficient: Boolean,
+        network: String,
+        guardArmed: Boolean,
+        cameraOk: Boolean,
+    ): String
+
+    @JvmStatic
+    external fun updateNodeHealth(healthJson: String): Boolean
+
+    @JvmStatic
+    external fun recordPeerHealth(peerHealthJson: String): Boolean
+
+    @JvmStatic
+    external fun listPeerHealthJson(): String
+
+    @JvmStatic
     external fun pingTelegram(token: String): String
 
     @JvmStatic

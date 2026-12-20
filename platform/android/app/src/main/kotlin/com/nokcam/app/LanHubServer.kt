@@ -303,6 +303,9 @@ object LanHubServer {
                                 req.optJSONObject("telemetry")?.let { telemetry ->
                                     NativeBridge.updatePeerTelemetry(devId, telemetry.toString())
                                 }
+                                req.optJSONObject("health")?.let { h ->
+                                    NativeBridge.updateNodeHealth(h.toString())
+                                }
                                 if (req.has("guard_armed")) {
                                     val camArmed = req.optBoolean("guard_armed")
                                     // Owner allowed local disarm on this camera: mark as manual, with no alarm or auto re-arm.
@@ -355,7 +358,8 @@ object LanHubServer {
                                     .put("vps_host", SecretStore(ctx).getSecret("vps_host").orEmpty())
                                     .put("vps_active", GuardEngine.isVpsHubActive(ctx))
                                     .put("bot_token", SecretStore(ctx).getToken().orEmpty())
-                                    .put("owner_chat_id", ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)),
+                                    .put("owner_chat_id", ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L))
+                                    .put("peer_health", org.json.JSONArray(NativeBridge.listPeerHealthJson())),
                             )
                         }
                     }
@@ -671,6 +675,20 @@ object LanHubServer {
                                     .edit().putBoolean("guard_armed", armed).apply()
                                 GuardFlags.setArmed(ctx, armed)
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("armed", armed))
+                            }
+                            "/remote/emergency" -> {
+                                val req = JSONObject(body)
+                                val sync = JSONObject(NativeBridge.getHubSyncJson())
+                                val claimSystem = req.optString("system_id", "")
+                                if (claimSystem.isNotBlank() && claimSystem != sync.optString("system_id", "")) {
+                                    respond(s.getOutputStream(), 409, JSONObject().put("ok", false).put("error", "system_mismatch"))
+                                    return@handle
+                                }
+                                val alertId = req.optString("alert_id", "").ifBlank { "remote-${System.currentTimeMillis()}" }
+                                val reason = req.optString("reason", "tamper_impact")
+                                val ttlMs = req.optLong("ttl_ms", 4 * 60_000L).coerceIn(30_000L, 10 * 60_000L)
+                                val started = GuardEngine.onRemoteEmergency(ctx, alertId, reason, ttlMs)
+                                respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("started", started))
                             }
                             "/remote/assign" -> {
                                 val req = JSONObject(body)

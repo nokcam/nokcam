@@ -411,7 +411,10 @@ object LanCameraClient {
                     .put("p2p_addr", camP2p)
                     .put("guard_armed", localArmed)
                     .put("local_disarm_allowed", GuardEngine.isLocalDisarmAllowed(app))
-                    .apply { telemetry?.let { put("telemetry", it) } }
+                    .apply {
+                        telemetry?.let { put("telemetry", it) }
+                        GuardEngine.buildLocalHealthJson(app)?.let { put("health", it) }
+                    }
                 return postJson("$base/ping", body, secret, timeoutMs = timeoutMs).takeIf { it.optBoolean("ok") }
             }
             return pingUrl("$base/ping", timeoutMs)
@@ -463,6 +466,9 @@ object LanCameraClient {
 
     private fun applyHubSync(ctx: Context, json: JSONObject) {
         val now = System.currentTimeMillis()
+        json.optJSONArray("peer_health")?.let { ph ->
+            NativeBridge.recordPeerHealth(ph.toString())
+        }
         if (json.has("system_id")) {
             val localSystem = org.json.JSONObject(NativeBridge.getHubSyncJson()).optString("system_id", "")
             val remoteSystem = json.optString("system_id", "")

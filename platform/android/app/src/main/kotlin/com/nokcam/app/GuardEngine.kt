@@ -295,8 +295,8 @@ object GuardEngine {
             maybeSendEventVideoToTelegram(app, alertId, file)
         }
         started = true
-        motionMonitor = MotionSensorMonitor(app) { alertId ->
-            // Camera was touched or hit: light up the scene, take a snapshot, and start recording.
+        motionMonitor = MotionSensorMonitor(app) { alertId, kind ->
+            // Camera was hit, dropped, or moved: light up the scene, take a snapshot, and start recording.
             cameraController?.let { controller ->
                 controller.setTorch(true, 5_000L)
                 controller.takeManualSnapshot { file ->
@@ -304,6 +304,9 @@ object GuardEngine {
                     queueUnsentAlert(app, alertId, file.absolutePath, file.absolutePath)
                 }
                 controller.startEmergencyForAlert(alertId)
+            }
+            if (kind == "impact" || kind == "freefall") {
+                triggerSiteEmergency(app, alertId, kind)
             }
         }
         mainHandler.post(loop)
@@ -766,6 +769,7 @@ object GuardEngine {
             .put("leader_epoch", sync.optLong("epoch", 1L))
             .put("claim_bot", failedOver)
             .put("snapshot", snapshot)
+            .put("peer_health", org.json.JSONArray(NativeBridge.listPeerHealthJson()))
         var conn: java.net.HttpURLConnection? = null
         try {
             conn = java.net.URL("http://$host:8080/api/hub/sync").openConnection() as java.net.HttpURLConnection
@@ -788,6 +792,9 @@ object GuardEngine {
                     val respJson = runCatching { org.json.JSONObject(respText) }.getOrNull()
                     if (respJson != null && P2pTransport.applyRelayConfig(ctx, respJson)) {
                         restartP2pForRelayChange(ctx)
+                    }
+                    respJson?.optJSONArray("peer_health")?.let { ph ->
+                        NativeBridge.recordPeerHealth(ph.toString())
                     }
                 }
                 NativeBridge.setConnectionState(true, readUnsentAlerts(ctx).size)
@@ -1351,6 +1358,114 @@ object GuardEngine {
         cameraController?.startEmergencyForAlert(alertId)
     }
 
+    /** Starts continuous emergency recording for [ttlMs] unless the alert is manually confirmed. */
+    private fun scheduleEmergencyStop(ctx: Context, alertId: String, ttlMs: Long) {
+        mainHandler.postDelayed({
+            val stillActive = try {
+                val arr = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("active_alerts")
+                (0 until (arr?.length() ?: 0)).any { i ->
+                    val a = arr?.optJSONObject(i)
+                    a?.optString("id") == alertId && a.optString("status") != "confirmed"
+                }
+            } catch (_: Exception) { false }
+            if (!stillActive && cameraController?.isEmergencyRecording() == true) {
+                cameraController?.setEmergencyRecording(false)
+            }
+        }, ttlMs)
+    }
+
+    /** Remote node received /remote/emergency from a peer under physical attack. */
+    fun onRemoteEmergency(ctx: Context, alertId: String, reason: String, ttlMs: Long): Boolean {
+        val prefs = ctx.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("last_emergency_rx_ms", 0L) < 30 * 60_000L) return false
+        prefs.edit().putLong("last_emergency_rx_ms", now).apply()
+        Log.w("nokcam", "Получен сигнал вскрытия ($reason) от соседнего узла — включаем аварийную запись")
+        startEmergencyRecording(alertId)
+        scheduleEmergencyStop(ctx, alertId, ttlMs)
+        val token = SecretStore(ctx).getToken()
+        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+        if (token != null && ownerId != 0L) {
+            val model = android.os.Build.MODEL
+            ioExecutor.execute {
+                sendTg(ctx, token, ownerId, "🚨 Соседний узел сообщил о физическом воздействии ($reason). На «$model» включена аварийная запись.", tech = true)
+            }
+        }
+        return true
+    }
+
+    /** Cascades emergency recording to every online camera of this site (never triggered by power loss). */
+    fun triggerSiteEmergency(ctx: Context, alertId: String, reason: String) {
+        val prefs = ctx.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("last_emergency_tx_ms", 0L) < 30 * 60_000L) return
+        prefs.edit().putLong("last_emergency_tx_ms", now).apply()
+        startEmergencyRecording(alertId)
+        scheduleEmergencyStop(ctx, alertId, 4 * 60_000L)
+        ioExecutor.execute {
+            val state = org.json.JSONObject(NativeBridge.homeStateJson())
+            val devices = state.optJSONArray("devices") ?: org.json.JSONArray()
+            val localId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                .getString("device_id", "").orEmpty()
+            val secret = LanHubServer.sharedSecret.ifBlank {
+                SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
+            }
+            val sysId = org.json.JSONObject(NativeBridge.getHubSyncJson()).optString("system_id", "")
+            var sent = 0
+            for (i in 0 until devices.length()) {
+                val d = devices.optJSONObject(i) ?: continue
+                if (d.optString("role") == "Console" || d.optString("id") == localId || !d.optBoolean("online", false)) continue
+                val res = LanCameraClient.callCamera(
+                    ctx, d, "/remote/emergency",
+                    org.json.JSONObject()
+                        .put("alert_id", alertId)
+                        .put("reason", reason)
+                        .put("system_id", sysId)
+                        .put("ttl_ms", 4 * 60_000L),
+                    secret,
+                )
+                if (res.optBoolean("ok")) sent++
+            }
+            Log.i("nokcam", "Каскад аварийной записи ($reason): запущено на $sent соседних узлах")
+            // If this node is a hub with a VPS, push the urgent health/event packet immediately.
+            if (ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("local_role", "Hub") == "Hub") {
+                lastVpsSyncAtMs = 0L
+                vpsSyncExecutor.execute { syncVpsHub(ctx) }
+            }
+        }
+    }
+
+    private fun currentNetworkType(ctx: Context): String {
+        return try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val net = cm.activeNetwork ?: return "offline"
+            val caps = cm.getNetworkCapabilities(net) ?: return "offline"
+            when {
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                else -> "unknown"
+            }
+        } catch (_: Exception) { "unknown" }
+    }
+
+    fun buildLocalHealthJson(ctx: Context): org.json.JSONObject? {
+        return try {
+            val pwr = readPowerStatusCached()
+            val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            val localId = prefs.getString("device_id", "").orEmpty().ifBlank { "hub" }
+            org.json.JSONObject()
+                .put("device_id", localId)
+                .put("updated_at_ms", System.currentTimeMillis())
+                .put("level_pct", pwr.levelPct)
+                .put("plugged", pwr.plugged)
+                .put("insufficient", pwr.insufficient)
+                .put("network", currentNetworkType(ctx))
+                .put("guard_armed", org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off") != "off")
+                .put("camera_ok", !lowBatterySleep && cameraRunning && hasCameraPermission())
+        } catch (_: Exception) { null }
+    }
+
     @Volatile private var sirenActive = false
 
     fun playSiren(durationMs: Long, testQuiet: Boolean) {
@@ -1496,6 +1611,15 @@ object GuardEngine {
             cameraController?.setRingBufferEnabled(guardMode != "off")
             val pwr = readPowerStatusCached()
             updateLowBatterySleep(ctx, pwr, guardMode)
+            // Keep collective perimeter health up to date in the core registry (shared via /ping and VPS sync).
+            if (System.currentTimeMillis() % 15_000L < 2_100L) {
+                val localId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                    .getString("device_id", "").orEmpty()
+                NativeBridge.updateLocalHealth(
+                    localId, pwr.levelPct, pwr.plugged, pwr.insufficient,
+                    currentNetworkType(ctx), guardMode != "off", cameraRunning || !hasCameraPermission(),
+                )
+            }
             val pwrText = when {
                 !pwr.hasBattery -> "Внешнее питание · без аккумулятора"
                 pwr.insufficient -> "⚠️ Кабель не справляется: ${pwr.levelPct} %"
@@ -1521,6 +1645,11 @@ object GuardEngine {
                         hasEmergencyAlert = true
                         val id = a.optString("id")
                         if (id.isNotEmpty()) mainHandler.post { startEmergencyRecording(id) }
+                        if (a.optString("status") == "confirmed" &&
+                            ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("local_role", "Hub") == "Hub"
+                        ) {
+                            triggerSiteEmergency(ctx, id, "confirmed_intrusion")
+                        }
                     }
                 }
             }
@@ -1786,7 +1915,16 @@ object GuardEngine {
                         val zone = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                             .getString("local_zone", "").orEmpty()
                         val zonePrefix = if (zone.isNotBlank() && zone != "Основная") "$zone · " else ""
+                        val activeArr = state.optJSONArray("active_alerts")
+                        val alertKind = (0 until (activeArr?.length() ?: 0))
+                            .firstNotNullOfOrNull { i -> activeArr?.optJSONObject(i)?.takeIf { it.optString("id") == pending.id } }
+                            ?.optString("kind", "motion") ?: "motion"
                         var caption = "🚨 Движение · $zonePrefix$place"
+                        when (alertKind) {
+                            "tamper_impact" -> caption = "📱 Устройство ударили · $zonePrefix$place — аварийная запись на камерах объекта"
+                            "tamper_freefall" -> caption = "⚠️ Устройство падает · $zonePrefix$place — аварийная запись на камерах объекта"
+                            "tamper_moved" -> caption = "🔧 Устройство перемещено · $zonePrefix$place"
+                        }
                         // B8: run 1 in 3 event frames through local AI; on error/timeout, send a normal loud alert.
                         if (isAiFilterEnabled(ctx)) {
                             aiEventCounter++
