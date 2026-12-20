@@ -28,21 +28,22 @@ Date: 20.12.2026. Goal: prove multi-node stability, power-save sleep/wake, and s
 
 ## Stage 3 — Physical 48 h active fault-injection marathon (Block A3)
 
-A passive 48 h run (all devices on chargers, same router, VPS reachable) hides the weak spots. Instead, the devices sit next to the dev PC and undergo **scheduled fault injection** over 48 h, with bugs fixed and hot-fixed in place **without resetting the 48 h marathon clock**.
+A passive 48 h run (all devices on chargers, same router, VPS reachable) hides the weak spots. Instead, the devices sit next to the dev PC and undergo **active fault injection** over 48 h, with bugs fixed and hot-fixed in place **without resetting the 48 h marathon clock**. The start time is agreed verbally and recorded in the shift log; the blocks below are a **menu of scenarios**, not a rigid hourly timetable.
 
-### Active fault schedule (repeating every ~6 h, automated over Wi-Fi/USB ADB + `svc` / `emu`)
+### Scenario menu (run in rotating order over 48 h)
 
-1. **Hour 0–6 — Baseline + Wi-Fi flapping:** each node (one at a time) loses Wi-Fi for 2 min and returns; check seniority, epoch monotonicity, and camera stream recovery.
-2. **Hour 6–12 — Router outage + dual-channel fallback:** disable router WAN/Wi-Fi (or block LAN) → verify the senior surviving node raises the 2.4 GHz hotspot, peers follow it, **BLE carries control/alarms** when Android 10+ Wi-Fi join needs a dialog, and media flows once Wi-Fi joins. Restore router → verify merge back.
-3. **Hour 12–18 — Bluetooth + Wi-Fi kill:** toggle Bluetooth off/on across the perimeter (hotspot stays up → control must fall back to Wi-Fi), then toggle Wi-Fi off while BLE stays on (control must survive on BLE alone).
-4. **Hour 18–24 — Battery & weak-power drill:** on OnePlus 6 (or emulator `power_doze`), run battery-only drain → sleep ≤20 % → recharge ≥35 % → wake; on F5 (Android 15), test 4G ↔ Wi-Fi handover and CGNAT direct→relay transitions.
-5. **Hour 24–30 — Process & Doze kill chain:** `kill -9` / force-stop / forced Doze on the hub and on one camera every 30 min; verify `GuardService` recovery and no ANR.
-6. **Hour 30–36 — Senior departure:** F5 leaves home Wi-Fi / sleeps → F3 takes command (and hotspot if active) → OnePlus 6 and ASUS follow F3 → F5 returns and either reclaims seniority per rank or stays in its assigned order without epoch flapping.
-7. **Hour 36–48 — Soak + light switches:** lights on/off and sudden night darkness (must not trigger false motion alerts); daily-driver F5 natural comings/goings; deferred event outbox flush after network restoration.
+1. **Baseline + Wi-Fi flapping:** each node (one at a time) loses Wi-Fi for 2 min and returns; check seniority, epoch monotonicity, and camera stream recovery.
+2. **Router outage + dual-channel fallback:** disable router WAN/Wi-Fi (or block LAN) → verify the senior surviving node raises the 2.4 GHz hotspot, peers follow it, **BLE carries control/alarms and `hotspot_cfg` keys** when Android 10+ Wi-Fi join needs a dialog, and media flows once Wi-Fi joins. Restore router → verify merge back and emergency AP teardown.
+3. **Bluetooth + Wi-Fi kill:** toggle Bluetooth off/on across the perimeter (hotspot stays up → control must fall back to Wi-Fi), then toggle Wi-Fi off while BLE stays on (control must survive on BLE alone, including multi-hop corridor relay).
+4. **Battery & weak-power drill:** on OnePlus 6 (or emulator `power_doze`), run battery-only drain → proactive handover at 21–35 % → sleep ≤20 % → recharge ≥35 % → wake; on F5 (Android 15), test 4G ↔ Wi-Fi handover and CGNAT direct→relay transitions.
+5. **Process & Doze kill chain:** `kill -9` / force-stop / forced Doze on the hub and on one camera every 30 min; verify `GuardService` recovery and no ANR.
+6. **Senior departure:** F5 leaves home Wi-Fi / sleeps → F3 takes command (and hotspot if active) → OnePlus 6 and ASUS follow F3 → F5 returns and either reclaims seniority per rank or stays in its assigned order without epoch flapping.
+7. **Soak + light switches:** lights on/off and sudden night darkness (must not trigger false motion alerts); daily-driver F5 natural comings/goings; deferred event outbox flush after network restoration.
 
 ### Monitoring and exit criteria
 
-- **Passive monitor:** `soak_monitor.py` (`run-as` reads `runtime_state.json` every 30 s without waking screens) + logcat crash/ANR scan + VPS `/api/status` (`epoch`, `bot_paused`, `device_count`).
+- **On-device source of truth (PC not required 24/7):** every node writes `filesDir/events/diag.jsonl` (4 MiB + 4 MiB rotation: UTC + monotonic uptime + boot ID, role/epoch, sleep/wake, network transitions, hub transfers, camera HAL errors, mirrored `tech` Telegram messages, and synchronous crash breadcrumbs) plus `journal.jsonl` and `peer_health.json`. When a node leaves Wi-Fi, it keeps logging locally; we pull its bundle via `DiagnosticExporter` / `run-as` after it returns and align timelines by UTC + `mono_ms`.
+- **Auxiliary PC collector:** `soak_monitor.py` (`run-as` reads `runtime_state.json` every 30 s without waking screens) + logcat crash/ANR scan + VPS `/api/status` (`epoch`, `bot_paused`, `device_count`) — best-effort only, never treated as proof of a node outage.
 - **Bug-fix loop:** anomalies are diagnosed and fixed in batches during the 48 h window; the marathon clock keeps running.
 - **Final clean verification (optional, 12–24 h):** if the active marathon surfaced bugs that were fixed near the end, run a shorter unattended confirmation window with zero interventions and zero crashes/ANRs/split-brains before tagging the release.
 
