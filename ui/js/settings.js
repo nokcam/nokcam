@@ -364,9 +364,11 @@
     tabs.style.display = inWizard ? "none" : "flex";
     app.style.paddingTop = "";
     for (var b in NK.STR.ru) {
+      if (state.appliedLang === state.lang) break;
       var nodes = document.querySelectorAll('[data-i18n="' + b + '"]');
       for (var i = 0; i < nodes.length; i++) nodes[i].textContent = t(b);
     }
+    state.appliedLang = state.lang;
 
     if (inWizard) {
       NK.renderWizard();
@@ -397,32 +399,41 @@
     for (var j = 0; j < tabBtns.length; j++) {
       tabBtns[j].className = tabBtns[j].getAttribute("data-tab") === state.tab ? "active" : "";
     }
+    var staticHtml = "";
     if (state.tab === "events") {
       if (bridge && bridge.setPreviewEnabled) bridge.setPreviewEnabled(false);
-      app.innerHTML = '<div class="screen">' + NK.renderEvents(state.core || {}) + "</div>";
+      staticHtml = '<div class="screen">' + NK.renderEvents(state.core || {}) + "</div>";
     } else if (state.tab === "settings") {
       if (bridge && bridge.setPreviewEnabled) bridge.setPreviewEnabled(false);
       NK.refreshStorage();
-      app.innerHTML = '<div class="screen">' + NK.renderSettings(state.core || {}) + "</div>";
+      staticHtml = '<div class="screen">' + NK.renderSettings(state.core || {}) + "</div>";
     } else if (state.tab === "help") {
       if (bridge && bridge.setPreviewEnabled) bridge.setPreviewEnabled(false);
-      app.innerHTML = '<div class="screen">' + NK.renderHelp() + "</div>";
-    } else {
-      var structKey = NK.homeStructureKey(state.core || {});
-      // If the home structure has not changed, update text only: recreating the DOM
-      // reloads the MJPEG iframe and turns the local preview into a slideshow.
-      if (state.lastHomeStructKey === structKey && document.querySelector(".home-screen")) {
-        NK.patchHomeDynamic(state.core || {});
-        NK.updateRecBadge();
-        return;
-      }
-      state.lastHomeStructKey = structKey;
-      app.innerHTML = '<div class="screen">' + NK.renderHome(state.core || {}) + "</div>";
-      NK.patchHomeDynamic(state.core || {});
-      NK.startPreview();
-      NK.refreshWifi();
-      NK.updateRecBadge();
+      staticHtml = '<div class="screen">' + NK.renderHelp() + "</div>";
     }
+    if (staticHtml) {
+      // Skip layout and image re-decoding when neither the state nor the tab changed.
+      if (staticHtml !== state.lastStaticHtml || !app.firstChild) {
+        app.innerHTML = staticHtml;
+        state.lastStaticHtml = staticHtml;
+      }
+      return;
+    }
+    state.lastStaticHtml = "";
+    var structKey = NK.homeStructureKey(state.core || {});
+    // If the home structure has not changed, update text only: recreating the DOM
+    // reloads the MJPEG iframe and turns the local preview into a slideshow.
+    if (state.lastHomeStructKey === structKey && document.querySelector(".home-screen")) {
+      NK.patchHomeDynamic(state.core || {});
+      NK.updateRecBadge();
+      return;
+    }
+    state.lastHomeStructKey = structKey;
+    app.innerHTML = '<div class="screen">' + NK.renderHome(state.core || {}) + "</div>";
+    NK.patchHomeDynamic(state.core || {});
+    NK.startPreview();
+    NK.refreshWifi();
+    NK.updateRecBadge();
   };
 
   window.onCameraPermission = function (granted) {
@@ -1227,7 +1238,8 @@
     sirenHoldEnd: function () { if (this._sirenTimer) { clearTimeout(this._sirenTimer); this._sirenTimer = null; } },
     stopSiren: function () { state.sirenActiveUntil = 0; if (bridge && bridge.stopSiren) bridge.stopSiren(); NK.closeSheet(); NK.toast(t("stop_siren")); },
     testSiren: function () { if (bridge && bridge.testSirenQuiet) bridge.testSirenQuiet(); NK.toast(state.lang === "ru" ? "Тихая проверка 3 с" : "3 s quiet test"); },
-    setFilter: function (f) { state.eventFilter = f; NK.render(); },
+    setFilter: function (f) { state.eventFilter = f; state.eventLimit = 30; NK.render(); },
+    moreEvents: function () { state.eventLimit = (state.eventLimit || 30) + 30; NK.render(); },
     openEvent: function (id) {
       var lang = state.lang;
       var ru = lang === "ru";

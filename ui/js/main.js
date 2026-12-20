@@ -452,9 +452,11 @@
     var chips = [["all", lang === "ru" ? "Все" : "All"], ["confirmed", lang === "ru" ? "Подтверждённые" : "Confirmed"], ["active", lang === "ru" ? "Ждут реакции" : "Unanswered"], ["false", lang === "ru" ? "Ложные" : "False"]]
       .map(function (c) { return '<button class="chip ' + (f === c[0] ? "active" : "") + '" onclick="NokcamUI.setFilter(\'' + c[0] + '\')">' + c[1] + "</button>"; }).join("");
 
+    var limit = state.eventLimit || 30;
+    var pageItems = filtered.slice(0, limit);
     var list = filtered.length === 0
       ? '<p class="muted" style="margin:8px 0 0">' + (lang === "ru" ? "Под выбранный фильтр ничего не попало." : "Nothing matches this filter.") + "</p>"
-      : filtered.map(function (e) {
+      : pageItems.map(function (e) {
           var st = e.status === "false_alarm" ? '<span class="status-pill sp-muted">' + (lang === "ru" ? "Ложная" : "False") + "</span>"
             : e.status === "confirmed" ? '<span class="status-pill sp-ok">' + (lang === "ru" ? "Подтверждена" : "Confirmed") + "</span>"
             : e.status === "active" ? '<span class="status-pill sp-warn">' + (lang === "ru" ? "Ждёт реакции" : "Active") + "</span>"
@@ -463,7 +465,10 @@
             '<div class="event-row-inner">' + NK.thumbFor(e) +
             '<div><b style="font-variant-numeric:tabular-nums">' + fmtTime(e.started_at_ms) + ' · ' + (lang === "ru" ? "Движение" : "Motion") + '</b><div style="margin-top:4px">' + st + '</div></div></div>' +
             ic("chevron", true) + "</div>";
-        }).join("");
+        }).join("") + (filtered.length > limit
+          ? '<button class="btn secondary" style="margin-top:8px" onclick="NokcamUI.moreEvents()">' +
+            (lang === "ru" ? "Показать ещё (" : "Show more (") + (filtered.length - limit) + ")</button>"
+          : "");
 
     var activeCount = (core.active_alerts || []).length;
     var bulkBtn = activeCount > 0

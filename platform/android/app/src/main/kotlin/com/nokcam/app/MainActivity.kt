@@ -1298,12 +1298,18 @@ class MainActivity : FragmentActivity() {
             return if (cached.isFile) "data:image/jpeg;base64," + android.util.Base64.encodeToString(cached.readBytes(), android.util.Base64.NO_WRAP) else ""
         }
 
+        private val thumbCache = object : LinkedHashMap<String, String>(96, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 96
+        }
+
         @JavascriptInterface
         fun getSnapshotThumb(path: String): String {
             return try {
                 val file = File(path).canonicalFile
                 val allowed = File(filesDir, "events").canonicalFile
                 if (!file.path.startsWith(allowed.path) || !file.isFile) return ""
+                val key = "${file.absolutePath}:${file.lastModified()}"
+                synchronized(thumbCache) { thumbCache[key] }?.let { return it }
                 val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
                 var sample = 1
@@ -1315,7 +1321,9 @@ class MainActivity : FragmentActivity() {
                 val out = java.io.ByteArrayOutputStream()
                 bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 75, out)
                 bmp.recycle()
-                "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+                val encoded = "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+                synchronized(thumbCache) { thumbCache[key] = encoded }
+                encoded
             } catch (e: Exception) {
                 Log.w("nokcam", "Не удалось создать миниатюру снимка", e)
                 ""
