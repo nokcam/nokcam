@@ -1,4 +1,4 @@
-/* Основные экраны: тёмный охранный экран, Главная, мультикамера, События, Зоны. */
+/* Main screens: dark standby guard screen, Home, multi-camera view, Events, Zones. */
 (function () {
   "use strict";
   var NK = window.NK, state = NK.state, bridge = NK.bridge;
@@ -75,7 +75,7 @@
         (armed ? (lang === "ru" ? "Охрана вкл" : "Armed") : (lang === "ru" ? "Снята" : "Off")) + '</button></div></div></div>'
       );
     }
-    // Если это устройство сопряжено с головным хабом — показываем плитку камеры хаба (обратный просмотр).
+    // If this device is paired with a hub, show the hub camera tile (reverse view).
     if (bridge && bridge.getPairedHubInfo) {
       try {
         var hubInfo = JSON.parse(bridge.getPairedHubInfo());
@@ -96,7 +96,7 @@
         }
       } catch (e) {}
     }
-    // Соседние камеры из списка сопряжения: прямой P2P-эфир, даже если головное устройство недоступно.
+    // Peer cameras from the paired device list: direct P2P live stream even when the hub is unreachable.
     if (bridge && bridge.getPeerDirectory) {
       try {
         var dirPeers = JSON.parse(bridge.getPeerDirectory()).peers || [];
@@ -145,8 +145,8 @@
             '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.renameRemoteCam(\'' + esc(dev.id) + '\')">' + ic("edit", true) + (lang === "ru" ? "Переименовать" : "Rename") + '</button>' +
             '<button class="btn sm ghost" onclick="event.stopPropagation();NokcamUI.remoteCamRemove(\'' + esc(dev.id) + '\')">' + ic("trash", true) + (lang === "ru" ? "Удалить" : "Remove") + '</button></div>'
           : "";
-        // Узел считается на связи, только если пинг был свежее 90 с: сторож камер
-        // работает в режиме охраны, и без этой проверки старый реестр показывал «На связи · 22 ч назад».
+        // A node is considered online only if pinged within the last 90 s: the camera watchdog
+        // runs in guard mode, and without this check a stale registry showed "Online · 22 h ago".
         var isOnline = !!dev.online && (!dev.last_seen_ms || Date.now() - dev.last_seen_ms < 90000);
         var connCls = isOnline ? "ok" : "err";
         if (isOnline && bridge && bridge.getLinkQuality) {
@@ -269,7 +269,7 @@
     ].join("|");
   };
 
-  // Обновляем только текстовые поля главной, не пересоздавая DOM с живым MJPEG-iframe.
+  // Update only the text fields on Home without recreating the DOM containing the live MJPEG iframe.
   NK.patchHomeDynamic = function (core) {
     var lang = state.lang;
     var conn = document.querySelector(".home-top .standby-conn");
@@ -292,11 +292,11 @@
       localMeta.className = "standby-conn local";
       localMeta.innerHTML = '<i></i>' + (lang === "ru" ? "Это устройство" : "This device");
     }
-    // Как только появился первый кадр локальной камеры, заменяем заглушку плитки на живую обложку один раз.
+    // Once the first local camera frame arrives, replace the tile placeholder with a live cover once.
     if (!state.rebuildingHome && !document.querySelector(".cam-cover img") && NK.getLastCamFrame && NK.getLastCamFrame()) {
       state.rebuildingHome = true;
       try {
-        // Без сброса ключа render() снова вызвал бы patchHomeDynamic синхронно (рекурсия).
+        // Without resetting the key, render() would call patchHomeDynamic synchronously again (recursion).
         state.lastHomeStructKey = "";
         NK.render();
       } finally {
@@ -304,7 +304,7 @@
       }
       return;
     }
-    // Компактные метрики состояния под сеткой камер: обновляются без пересоздания плиток.
+    // Compact status metrics below the camera grid: updated without recreating tiles.
     var hsWifi = document.getElementById("hsWifi");
     if (hsWifi && state.wifiText) hsWifi.textContent = state.wifiText;
     var hsStorage = document.getElementById("hsStorage");
@@ -351,7 +351,7 @@
       ? '<button class="btn tonal" style="margin:0 0 8px" onclick="NokcamUI.markAllFalse()">' + ic("check", true) + (lang === "ru" ? "Закрыть все (" : "Close all (") + alerts.length + ")</button>"
       : "";
 
-    // Одноэкранная главная: компактный статус, панель охраны, сетка камер и тонкая строка события.
+    // Single-screen home: compact status, guard panel, camera grid, and a slim last-event row.
     var lastLine = "";
     if (last && !(hasAlert && last.id === alerts[0].id)) {
       var stKey = last.status === "false_alarm" ? (lang === "ru" ? "Ложная" : "False") : last.status === "confirmed" ? (lang === "ru" ? "Подтверждена" : "Confirmed") : last.status === "active" ? (lang === "ru" ? "Ждёт реакции" : "Active") : (lang === "ru" ? "Закрыта" : "Closed");
@@ -533,7 +533,7 @@
 
   window.onUnlockResult = function (res) {
     if (res.result === "unlocked") {
-      // Фактическое наличие PIN при следующем refreshCore подтвердит нативный pin_set.
+      // Actual PIN presence is confirmed by the native pin_set on the next refreshCore.
       if (state.core) state.pinSet = state.core.pin_set !== false;
       state.controlUnlockedUntil = Date.now() + 120000;
       NK.closeSheet();

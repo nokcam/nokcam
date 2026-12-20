@@ -1,4 +1,4 @@
-/* Настройки, возможности устройства, помощь, маршрутизация и обработчики NokcamUI. */
+/* Settings, device capabilities, help, routing, and NokcamUI handlers. */
 (function () {
   "use strict";
   var NK = window.NK, state = NK.state, bridge = NK.bridge;
@@ -277,7 +277,7 @@
             ? '<div class="row" style="margin-top:10px"><span class="label">' + (lang === "ru" ? "Передать управление" : "Transfer control") + '<span class="sub">' + (lang === "ru" ? "Назначить другую камеру головной по PIN" : "Make another camera the hub with PIN") + '</span></span><button class="btn sm secondary" onclick="NokcamUI.openHubTransfer()">' + (lang === "ru" ? "Выбрать" : "Choose") + '</button></div>'
             : "") +
           (function () {
-            // Показываем перенос только когда связь с головным устройством реально потеряна (>5 мин).
+            // Show transfer only when the connection to the hub is actually lost (>5 min).
             if (!bridge || !bridge.getPairedHubInfo || !bridge.exportHubRecoveryCode || state.role !== "Camera") return "";
             try {
               var hi = JSON.parse(bridge.getPairedHubInfo() || "{}");
@@ -384,8 +384,8 @@
       app.innerHTML = '<div class="screen">' + NK.renderHelp() + "</div>";
     } else {
       var structKey = NK.homeStructureKey(state.core || {});
-      // Если структура главной не изменилась, обновляем только текст: пересоздание DOM
-      // перезагружает MJPEG-iframe и превращает локальное превью в слайд-шоу.
+      // If the home structure has not changed, update text only: recreating the DOM
+      // reloads the MJPEG iframe and turns the local preview into a slideshow.
       if (state.lastHomeStructKey === structKey && document.querySelector(".home-screen")) {
         NK.patchHomeDynamic(state.core || {});
         NK.updateRecBadge();
@@ -1201,7 +1201,7 @@
       var e = null;
       for (var i = 0; i < events.length; i++) if (events[i].id === id) e = events[i];
       if (!e) return;
-      // Группируем события в один инцидент в окне ±3 минуты от выбранного события.
+      // Group events into a single incident within ±3 minutes of the selected event.
       var windowMs = 3 * 60 * 1000;
       var group = events.filter(function (x) { return Math.abs(x.started_at_ms - e.started_at_ms) <= windowMs; })
         .sort(function (a, b) { return a.started_at_ms - b.started_at_ms; });
@@ -1898,7 +1898,7 @@
   });
   NK.applyTheme();
   NK.render();
-  // Одноразовая шторка «Что нового» после обновления (ТЗ 5.13): без повторного онбординга.
+  // One-time "What's new" sheet after an update (spec 5.13): no repeated onboarding.
   if (bridge && bridge.getAppUpdateInfo) {
     try {
       var upd = JSON.parse(bridge.getAppUpdateInfo());
@@ -1930,7 +1930,7 @@
     if (openThemes) { state.tab = "settings"; NK.render(); }
   };
   setInterval(function () {
-    // В фоне и за погашенным экраном не дёргаем JS-мост: состояние обновится на первом тике после возврата.
+    // Do not poll the JS bridge in the background or with the screen off: state updates on the first tick after returning.
     if (document.hidden || state.step !== "main" || state.subScreen === "zones" || state.overlay) return;
     var prev = state.core ? state.core.guard + ":" + (state.core.active_alerts || []).length + ":" + !!(state.core.recording) + ":" + state.core.connection_online : "";
     NK.refreshCore();

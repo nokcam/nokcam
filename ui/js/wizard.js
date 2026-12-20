@@ -1,4 +1,4 @@
-/* Мастер первых 5 минут и предполётная диагностика. */
+/* First-5-minutes setup wizard and pre-flight diagnostics. */
 (function () {
   "use strict";
   var NK = window.NK, state = NK.state, bridge = NK.bridge;

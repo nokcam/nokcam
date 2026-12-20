@@ -1,4 +1,4 @@
-/* Мультиобъектность 0.1: профиль владельца, объекты, нераспределённые устройства и вход по QR. */
+/* Multi-site support 0.1: owner profile, sites, unassigned devices, and QR sign-in. */
 (function () {
   "use strict";
   var NK = window.NK, state = NK.state, bridge = NK.bridge;

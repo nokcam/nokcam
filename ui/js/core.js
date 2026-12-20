@@ -1,4 +1,4 @@
-/* Общее состояние, переводы и DOM-хелперы nokcam (ES5 для старого WebView). */
+/* Shared state, translations, and DOM helpers for nokcam (ES5 for older WebView). */
 (function () {
   "use strict";
   var bridge = window.NokcamBridge || null;
@@ -150,7 +150,7 @@
     }
   }
 
-  /** Короткая тактильная отдача при ключевых действиях (если поддерживается WebView). */
+  /** Short haptic feedback on key actions (if supported by the WebView). */
   function haptic(ms) {
     try {
       if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(ms || 10);
@@ -158,7 +158,7 @@
   }
 
   var pendingConfirm = null;
-  /** Фирменное подтверждение в нижней шторке вместо системного confirm() (ES5, Android 7+). */
+  /** Custom confirmation in a bottom sheet instead of system confirm() (ES5, Android 7+). */
   function confirmAction(opts) {
     pendingConfirm = opts.onOk;
     openSheet(
@@ -200,7 +200,7 @@
       if (elOff) elOff.textContent = state.wifiText;
       return;
     }
-    // Без разрешения геолокации Android 10+ возвращает заглушку вместо RSSI — честно показываем факт подключения.
+    // Without location permission Android 10+ returns a placeholder instead of RSSI — show the connection status honestly.
     if (!dbm || dbm >= 0 || dbm < -100) {
       state.wifiText = state.lang === "ru" ? "Wi-Fi активен" : "Wi-Fi connected";
       state.wifiDetail = state.wifiText;
@@ -260,7 +260,7 @@
       '<button type="button" onclick="NokcamUI.zoomStep(1)" aria-label="+">+</button></div>';
   }
 
-  // Щипок двумя пальцами по превью — плавный цифровой зум без лишних кнопок.
+  // Two-finger pinch on the preview — smooth digital zoom without extra buttons.
   var pinchStartDist = 0, pinchStartZoom = 1.0;
   document.addEventListener("touchstart", function (ev) {
     if (!ev.target || !ev.target.closest) return;
