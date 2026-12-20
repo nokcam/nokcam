@@ -13,7 +13,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Хранение секретов (ключ бота, хеш PIN) в защищённом хранилище Android Keystore (ТЗ, п. 5.15). */
+/** Stores secrets (bot token, PIN hash) in the protected Android Keystore (spec, sec. 5.15). */
 class SecretStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("nokcam_secrets", Context.MODE_PRIVATE)
@@ -41,7 +41,7 @@ class SecretStore(context: Context) {
 
     fun getToken(): String? = getSecret("bot_token")
 
-    /** Шифрует произвольный секрет (ключ системы камеры, токен) через Android Keystore AES/GCM. */
+    /** Encrypts an arbitrary secret (camera system key, token) via Android Keystore AES/GCM. */
     fun putSecret(key: String, value: String) {
         try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -91,7 +91,7 @@ class SecretStore(context: Context) {
             val actual = Base64.encodeToString(pinHashPbkdf2(pin, salt, iterations), Base64.NO_WRAP)
             return MessageDigest.isEqual(actual.toByteArray(), expected.toByteArray())
         }
-        // Миграция со старого одиночного SHA-256 на PBKDF2 при первом успешном вводе.
+        // Migrate from legacy single SHA-256 to PBKDF2 on the first successful PIN entry.
         val legacyActual = Base64.encodeToString(pinHashLegacySha256(pin, salt), Base64.NO_WRAP)
         val ok = MessageDigest.isEqual(legacyActual.toByteArray(), expected.toByteArray())
         if (ok) setPin(pin)
@@ -212,7 +212,7 @@ class SecretStore(context: Context) {
         writeNamedPins(readNamedPins().filterNot { it.info.id == id })
     }
 
-    /** Находит именованный PIN по вводу; владельческий PIN в этот список не входит. */
+    /** Finds a named PIN by input; the owner PIN is not part of this list. */
     fun matchNamedPin(pin: String): NamedPin? {
         if (pin.length != 4 || !pin.all { it.isDigit() }) return null
         for (stored in readNamedPins()) {

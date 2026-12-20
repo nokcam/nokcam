@@ -11,7 +11,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Проверка команд мультикамерного контура: охрана, живой поток и защита токеном хаба. */
+/** Verifies multi-camera commands: guard control, live streaming, and hub token protection. */
 @RunWith(AndroidJUnit4::class)
 class MultiCameraControlTest {
 
@@ -68,7 +68,7 @@ class MultiCameraControlTest {
         GuardEngine.onLiveSessionChanged(false)
         assertTrue("В потоке нет JPEG-кадров (прочитано $total байт)", sawJpeg)
 
-        // Проверяем приём удалённого голосового сообщения (0,5 с WAV PCM 8 кГц).
+        // Verify receiving a remote voice message (0.5 s WAV PCM 8 kHz).
         val wav = buildTestWav()
         val voiceRes = postRaw(
             "/remote/voice",

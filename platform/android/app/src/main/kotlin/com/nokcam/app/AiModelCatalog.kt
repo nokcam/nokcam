@@ -1,12 +1,12 @@
 package com.nokcam.app
 
-/** Описание скачиваемой TFLite-модели детекции «человек / кошка / собака» (COCO, Apache-2.0). */
+/** Descriptor of a downloadable TFLite model for "person / cat / dog" detection (COCO, Apache-2.0). */
 data class AiModelSpec(
     val id: String,
     val title: String,
     val sizeBytes: Long,
     val sha256: String,
-    /** Зеркала по приоритету: собственный сайт/домен (при запуске), GitHub Release, Kaggle Models. */
+    /** Mirrors in priority order: own site/domain (at launch), GitHub Release, Kaggle Models. */
     val downloadUrls: List<String>,
     val minRamMb: Int,
     val maxLite0Ms: Int,

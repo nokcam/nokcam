@@ -14,7 +14,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** Ленивый классификатор кадров событий: person / cat / dog / other. Фоном не работает, выгружается через 60 с. */
+/** Lazy classifier for event frames: person / cat / dog / other. Does not run in the background; unloads after 60 s. */
 object AiEventClassifier {
     private const val TAG = "nokcam"
     private const val INPUT_SIZE = 320
@@ -35,7 +35,7 @@ object AiEventClassifier {
 
     data class Result(val kind: Kind, val label: String, val confidence: Float, val latencyMs: Long)
 
-    /** Прогревочный микробенчмарк Lite0 на пустом кадре для определения тира устройства. */
+    /** Lite0 warm-up microbenchmark on an empty frame to determine the device tier. */
     fun benchmarkLite0(ctx: Context, file: File): Int {
         return try {
             val opts = Interpreter.Options().setNumThreads(2).setUseXNNPACK(true)

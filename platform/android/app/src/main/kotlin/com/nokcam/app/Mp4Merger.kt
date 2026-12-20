@@ -9,17 +9,17 @@ import java.io.File
 import java.nio.ByteBuffer
 
 /**
- * Без потери качества склеивает H.264 MP4-сегменты (буфер до события + основной ролик)
- * штатными MediaExtractor/MediaMuxer без перекодирования. При несовместимости форматов
- * возвращает false — вызывающий код оставляет основной ролик нетронутым.
+ * Concatenates H.264 MP4 segments (pre-event buffer + main clip) losslessly
+ * using standard MediaExtractor/MediaMuxer without re-encoding. On incompatible formats,
+ * returns false — the caller leaves the main clip untouched.
  */
 object Mp4Merger {
     private const val TAG = "nokcam"
 
     /**
-     * [trimFirstSegmentUs] — если задано (>0), самый старый сегмент буфера обрезается до ~N мкс
-     * от последнего ключевого кадра перед обрезкой. Позволяет держать в покое длинные 15-сегменты
-     * (меньше перезапусков MediaCodec на MIUI), а в ролик события брать только ~8 с до тревоги.
+     * [trimFirstSegmentUs] — if set (>0), the oldest buffer segment is trimmed to ~N microseconds
+     * from the last keyframe before the cut. Keeps long 15s segments stationary
+     * (fewer MediaCodec restarts on MIUI) while including only ~8s pre-alarm in the event clip.
      */
     @JvmOverloads
     fun concat(inputs: List<File>, output: File, trimFirstSegmentUs: Long = 0L): Boolean {
@@ -48,7 +48,7 @@ object Mp4Merger {
                     try {
                         extractor.setDataSource(file.absolutePath)
                     } catch (e: Exception) {
-                        // Незакрытый или повреждённый сегмент не должен обнулять весь ролик события.
+                        // An unclosed or corrupted segment must not wipe out the entire event clip.
                         Log.w(TAG, "Пропуск нечитаемого сегмента ${file.name}: ${e.message}")
                         continue
                     }
@@ -78,7 +78,7 @@ object Mp4Merger {
                         if (size < 0) break
                         val rawTime = extractor.sampleTime
                         val isSync = (extractor.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC) != 0
-                        // Без первого IDR MediaMuxer всё равно выбросит кадры («Drop buffer by not a key frame»).
+                        // Without the initial IDR, MediaMuxer will drop frames anyway ("Drop buffer by not a key frame").
                         if (!seenKeyFrame) {
                             if (!isSync) {
                                 if (!extractor.advance()) break
@@ -87,8 +87,8 @@ object Mp4Merger {
                             seenKeyFrame = true
                         }
                         if (firstSampleTime < 0L) firstSampleTime = rawTime
-                        // MediaExtractor отдаёт сэмплы в DTS-порядке: при B-кадрах PTS внутри сегмента
-                        // может быть немонотонным, поэтому нормализуем от начала сегмента, а не отсекаем B-кадры.
+                        // MediaExtractor yields samples in DTS order: with B-frames, PTS within a segment
+                        // can be non-monotonic, so normalize from the segment start instead of dropping B-frames.
                         val pts = offsetUs + (rawTime - firstSampleTime)
                         if (segmentSamples > 0 && pts < offsetUs - 33_333L) {
                             if (!extractor.advance()) break
@@ -104,7 +104,7 @@ object Mp4Merger {
                         if (!extractor.advance()) break
                     }
                     writtenSamples += segmentSamples
-                    // У обрезанного сегмента исходный duration больше записанного куска — считаем по факту сэмплов.
+                    // For a trimmed segment, the source duration exceeds the written chunk — compute it from actual samples.
                     val segmentDurationUs = if (trimmed) maxOf(0L, maxSegmentPts - offsetUs + 33_333L) else duration
                     offsetUs = maxOf(offsetUs + segmentDurationUs, maxSegmentPts + 33_333L)
                 } finally {

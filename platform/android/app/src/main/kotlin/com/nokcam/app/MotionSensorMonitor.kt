@@ -8,8 +8,8 @@ import android.hardware.SensorManager
 import android.util.Log
 
 /**
- * Локальный монитор акселерометра для защиты от вскрытия и удара (ТЗ, п. 5.8).
- * Работает только во время охраны; данные никуда не отправляются, GPS не используется.
+ * Local accelerometer monitor for tamper and impact detection (spec, sec. 5.8).
+ * Runs only while armed; data is never sent anywhere, and GPS is not used.
  */
 class MotionSensorMonitor(context: Context, private val onTamper: (String) -> Unit) {
     private val appContext = context.applicationContext

@@ -27,9 +27,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Аппаратный H.264-стриминг через WebRTC поверх канала LAN/P2P (ТЗ, п. 5.5 и 5.6).
- * Сигнализация — один запрос offer/answer по уже зашифрованному туннелю nokcam, без отдельного сервера.
- * При недоступности WebRTC приложение автоматически откатывается на MJPEG-поток.
+ * Hardware H.264 streaming over WebRTC on top of the LAN/P2P channel (spec, sec. 5.5 and 5.6).
+ * Signaling is a single offer/answer exchange over the existing encrypted nokcam tunnel, with no separate server.
+ * If WebRTC is unavailable, the app automatically falls back to the MJPEG stream.
  */
 object WebRtcSession {
     private const val TAG = "nokcam"
@@ -58,7 +58,7 @@ object WebRtcSession {
         if (!initialized.get()) {
             PeerConnectionFactory.initialize(
                 PeerConnectionFactory.InitializationOptions.builder(ctx.applicationContext)
-                    // Прямые локальные IP вместо .local mDNS, который не резолвится между эмуляторами.
+                    // Use direct local IPs instead of .local mDNS, which does not resolve between emulators.
                     .setFieldTrials("WebRTC-DisableMdnsObfuscation/Enabled,")
                     .createInitializationOptions(),
             )
@@ -74,7 +74,7 @@ object WebRtcSession {
     @Volatile private var customIceServers: List<PeerConnection.IceServer>? = null
     @Volatile private var forceRelayOnly = false
 
-    /** Принудительно пускать медиа только через TURN (диагностика и изолированные сети). */
+    /** Force media through TURN only (diagnostics and isolated networks). */
     fun setForceRelay(enabled: Boolean) {
         forceRelayOnly = enabled
     }
@@ -86,7 +86,7 @@ object WebRtcSession {
             }
         }
 
-    /** Задать STUN/TURN-серверы из JSON SystemConfig.ice_servers. */
+    /** Set STUN/TURN servers from the SystemConfig.ice_servers JSON. */
     fun setIceServersJson(raw: String?) {
         if (raw.isNullOrBlank()) {
             customIceServers = null
@@ -121,7 +121,7 @@ object WebRtcSession {
             PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
         )
 
-    /** Прогрев нативной фабрики WebRTC в фоне при старте приложения, чтобы не тормозить первый сеанс. */
+    /** Warm up the native WebRTC factory in the background at app startup so the first session is not delayed. */
     fun warmUp(ctx: Context) {
         Thread({ ensureFactory(ctx.applicationContext) }, "nokcam-webrtc-warmup").start()
     }
@@ -211,7 +211,7 @@ object WebRtcSession {
         }
     }
 
-    /** Камера: принять SDP offer от зрителя и вернуть answer с собранными ICE-кандидатами. */
+    /** Camera side: accept the viewer's SDP offer and return an answer with gathered ICE candidates. */
     @Synchronized
     fun handleOffer(ctx: Context, offerSdp: String): String {
         val startedAt = System.currentTimeMillis()
@@ -235,7 +235,7 @@ object WebRtcSession {
             pcRef = pc
             val source = f.createVideoSource(false)
             val track = f.createVideoTrack("nokcam-h264", source)
-            // Односторонний звук: с микрофона камеры в динамик зрителя (если выдано разрешение RECORD_AUDIO).
+            // One-way audio: from the camera microphone to the viewer speaker (if RECORD_AUDIO is granted).
             val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
                 ctx, android.Manifest.permission.RECORD_AUDIO,
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -256,7 +256,7 @@ object WebRtcSession {
             peerForStats = pc
             outIceConnected = false
             GuardEngine.startCamera()
-            // Аппаратный захват: кадры идут CameraX -> GPU-текстура -> H.264 без попиксельной обработки на CPU.
+            // Hardware capture: frames go CameraX -> GPU texture -> H.264 with no per-pixel CPU processing.
             hardwareCaptureActive = false
             val helper = SurfaceTextureHelper.create("nokcam-rtc-capture", eglBase.eglBaseContext)
             val capturer = RtcCameraCapturer(ctx.applicationContext, GuardEngine.selectedCameraId())
@@ -285,14 +285,14 @@ object WebRtcSession {
                 return JSONObject().put("ok", false).put("error", "setRemoteDescription: $offerError").toString()
             }
             Log.i(TAG, "WebRTC handleOffer: remote set за ${System.currentTimeMillis() - startedAt} мс")
-            // Привязываем треки к трансиверам, созданным входящим offer (unified plan), иначе m-line уходит в inactive.
+            // Attach tracks to the transceivers created by the incoming offer (unified plan), otherwise the m-line goes inactive.
             pc.addTrack(track, listOf("nokcam"))
             audioTrack?.let { pc.addTrack(it, listOf("nokcam")) }
             pc.transceivers.forEach { tr ->
                 if (tr.mediaType == org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) {
                     tr.direction = RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
                     try {
-                        // Отдаём приоритет аппаратному H.264 и задаём стартовый битрейт без даунскейла 720p.
+                        // Prefer hardware H.264 and set the starting bitrate without downscaling 720p.
                         val senderParams = tr.sender.parameters
                         val caps = f.getRtpSenderCapabilities(org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
                         val h264 = caps.codecs.filter { it.name.equals("H264", ignoreCase = true) }
@@ -336,8 +336,8 @@ object WebRtcSession {
             }, MediaConstraints())
             val answered = answerLatch.await(3, TimeUnit.SECONDS)
             val gathered = gate.await(4, TimeUnit.SECONDS)
-            // NetworkMonitor стартует асинхронно: если COMPLETE пришёл с нулём кандидатов,
-            // даём до 1,5 с на перечисление интерфейсов и получение host-кандидата.
+            // NetworkMonitor starts asynchronously: if COMPLETE arrived with zero candidates,
+            // allow up to 1.5 s for interface enumeration and host candidate gathering.
             val candDeadline = System.currentTimeMillis() + 1_500L
             while (outGate.candidatesSeen == 0 && System.currentTimeMillis() < candDeadline) {
                 Thread.sleep(50)
@@ -348,7 +348,7 @@ object WebRtcSession {
                 JSONObject().put("ok", false).put("error", "Пустой SDP answer").toString()
             } else {
                 lastError = ""
-                // Сторож «зомби»-сессии: если зритель не поднял ICE за 20 с, освобождаем камеру и энкодер.
+                // Zombie session watchdog: if the viewer has not established ICE within 20 s, release the camera and encoder.
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     if (outPeer === pc && !outIceConnected) {
                         Log.w(TAG, "WebRTC камера: зритель не подключился за 20 с — автозакрытие сессии")
@@ -365,7 +365,7 @@ object WebRtcSession {
         }
     }
 
-    /** Запасной путь, если аппаратный захват CameraX не смог подняться: компактный кадр 640×360. */
+    /** Fallback if CameraX hardware capture failed to start: compact 640x360 frames. */
     fun pushFrame(bmp: Bitmap) {
         if (hardwareCaptureActive) return
         val source = outSource ?: return
@@ -440,7 +440,7 @@ object WebRtcSession {
         }
     }
 
-    /** Зритель: создать offer, обменяться SDP через `exchange` и вывести поток на `SurfaceViewRenderer`. */
+    /** Viewer side: create an offer, exchange SDP via `exchange`, and render the stream to `SurfaceViewRenderer`. */
     fun startViewer(ctx: Context, container: ViewGroup, exchange: (String) -> JSONObject, onError: () -> Unit) {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         main.post {
@@ -498,7 +498,7 @@ object WebRtcSession {
                     RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
                 )
                 try {
-                    // Просим аппаратный H.264 первым в offer, чтобы камера не выбирала программный VP8.
+                    // Request hardware H.264 first in the offer so the camera does not pick software VP8.
                     val caps = f.getRtpSenderCapabilities(org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
                     val h264 = caps.codecs.filter { it.name.equals("H264", ignoreCase = true) }
                     if (h264.isNotEmpty()) {
@@ -555,9 +555,9 @@ object WebRtcSession {
                         val answer = exchange(JSONObject().put("type", "offer").put("sdp", localOffer).toString())
                         if (!answer.optBoolean("ok")) throw IllegalStateException(answer.optString("error"))
                         pc.setRemoteDescription(SdpObserver { }, SessionDescription(SessionDescription.Type.ANSWER, answer.optString("sdp")))
-                        // В части сборок WebRTC колбэк onAddTrack не вызывается — забираем треки напрямую из ресиверов.
+                        // Some WebRTC builds do not fire onAddTrack — pull tracks directly from receivers.
                         pc.receivers?.forEach { attachTrack(it.track()) }
-                        // Если UDP не проходит через NAT (ICE подключился, но кадров нет), через 9 с откатываемся.
+                        // If UDP cannot traverse NAT (ICE connected but no frames arrive), fall back after 9 s.
                         main.postDelayed({
                             if (viewerRenderer != null && viewerFramesReceived == 0) {
                                 Log.w(TAG, "WebRTC не дал кадров за 9 с (ICE=$viewerIceConnected) — откат на H.264/MJPEG")
@@ -582,12 +582,12 @@ object WebRtcSession {
         }
     }
 
-    /** Включить или выключить воспроизведение звука камеры на устройстве зрителя. */
+    /** Enable or disable playback of the camera audio on the viewer device. */
     fun setViewerAudioEnabled(enabled: Boolean) {
         viewerAudioTrack?.setEnabled(enabled)
     }
 
-    /** Push-to-talk: передавать голос зрителя на динамик камеры только при удержании кнопки. */
+    /** Push-to-talk: send the viewer's voice to the camera speaker only while the button is held. */
     fun setPushToTalk(active: Boolean) {
         viewerMicTrack?.setEnabled(active)
     }

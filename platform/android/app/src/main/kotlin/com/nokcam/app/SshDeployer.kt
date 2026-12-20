@@ -9,9 +9,9 @@ import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
 
 /**
- * Мастер установки головного узла nokcam на собственный VPS по SSH (Б7).
- * Работает в домашней папке пользователя ~/nokcam без запроса root-прав;
- * при сбое развёртывания выполняет откат `docker compose down`.
+ * Installer wizard for the nokcam head node on a self-hosted VPS over SSH (B7).
+ * Runs in the user's home directory ~/nokcam without requesting root privileges;
+ * rolls back with `docker compose down` if deployment fails.
  */
 object SshDeployer {
     private const val TAG = "nokcam"
@@ -35,7 +35,7 @@ object SshDeployer {
         if (privateKeyPem.isBlank() && password.isNotEmpty()) {
             session.setPassword(password)
         }
-        // Доверие при первом подключении (TOFU): отпечаток ключа VPS сохраняется в Keystore и сверяется дальше.
+        // Trust on first use (TOFU): the VPS key fingerprint is stored in the Keystore and verified on subsequent connections.
         val repo = object : com.jcraft.jsch.HostKeyRepository {
             override fun check(host: String?, key: ByteArray?): Int {
                 if (host == null || key == null) return com.jcraft.jsch.HostKeyRepository.CHANGED
@@ -87,7 +87,7 @@ object SshDeployer {
         return code to text
     }
 
-    /** Проверка SSH-ключа и наличия Docker с Compose на VPS. */
+    /** Checks the SSH key and whether Docker with Compose is installed on the VPS. */
     fun testConnection(
         host: String,
         port: Int,
@@ -196,7 +196,7 @@ object SshDeployer {
         }
     }
 
-    /** Развёртывание стека deploy/docker-compose.yml на VPS с откатом при сбое. */
+    /** Deploys the deploy/docker-compose.yml stack on the VPS with rollback on failure. */
     fun deploy(
         host: String,
         port: Int,
@@ -319,7 +319,7 @@ object SshDeployer {
                 }
                 "update" -> {
                     if (hubSnapshotB64.isNotEmpty()) {
-                        // Читаем текущие секреты с сервера заранее: подстановка $(grep ...) в base64 не раскрывается.
+                        // Read the current secrets from the server upfront: $(grep ...) inside base64 is not expanded.
                         val existingSecret = exec(
                             session,
                             "grep '^NOKCAM_TURN_SECRET=' ~/nokcam/deploy/.env 2>/dev/null | head -n 1 | cut -d= -f2- | tr -cd 'a-f0-9'",

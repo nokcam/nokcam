@@ -1,6 +1,6 @@
 package com.nokcam.app
 
-/** Мост к нативному ядру nokcam_core (Rust). */
+/** Bridge to the native nokcam_core library (Rust). */
 object NativeBridge {
     init {
         System.loadLibrary("nokcam_core")

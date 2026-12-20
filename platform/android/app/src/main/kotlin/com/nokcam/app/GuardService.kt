@@ -12,7 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 
-/** Служба переднего плана: держит процесс живым, пока активна охрана или наблюдение (ТЗ, п. 5.11). */
+/** Foreground service: keeps the process alive while guard mode or monitoring is active (spec, sec. 5.11). */
 class GuardService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -105,7 +105,7 @@ class GuardService : Service() {
             }
             if (type == 0) {
                 type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    // Android 14+: фоновый старт с типом camera/microphone запрещён без видимого окна.
+                    // Android 14+: background start with camera/microphone type is forbidden without a visible window.
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                 } else {
                     0
@@ -114,8 +114,8 @@ class GuardService : Service() {
             try {
                 startForeground(NOTIFICATION_ID, notification, type)
             } catch (e: RuntimeException) {
-                // Android 14+/15+ бросает ForegroundServiceStartNotAllowedException (IllegalStateException)
-                // либо SecurityException, если тип camera/microphone запрещён из фона после перезагрузки.
+                // Android 14+/15+ throws ForegroundServiceStartNotAllowedException (IllegalStateException)
+                // or SecurityException when a camera/microphone type is disallowed from the background after boot.
                 if (e !is SecurityException && e !is IllegalStateException) throw e
                 android.util.Log.w("nokcam", "Старт FGS с типом $type отклонён ($e), откатываемся на connectedDevice")
                 try {

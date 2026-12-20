@@ -16,7 +16,7 @@ import android.util.Log
 import org.json.JSONObject
 import java.net.Socket
 
-/** Управление аварийной точкой доступа: подъём преемником и подключение остальных камер. */
+/** Manages the emergency Wi-Fi hotspot: brought up by the successor node and joined by the other cameras. */
 object HotspotManager {
     private const val TAG = "nokcam"
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -32,7 +32,7 @@ object HotspotManager {
 
     fun isHosting(): Boolean = reservation != null || (Build.VERSION.SDK_INT < 26 && activeSsid.isNotEmpty())
 
-    /** Поднять локальную точку доступа без диалогов. Пароль на Android 7 генерируется из ключа системы. */
+    /** Starts a local-only hotspot without dialogs. On Android 7 the password is generated from a system key. */
     @SuppressLint("MissingPermission")
     fun startHosting(ctx: Context, fallbackSsid: String, fallbackPass: String, onCredentials: (JSONObject) -> Unit) {
         synchronized(lock) {
@@ -115,7 +115,7 @@ object HotspotManager {
         SecretStore(ctx).putSecret("hotspot_pass", pass)
     }
 
-    /** Подключиться к точке доступа соседнего узла по данным из BLE-пакета. */
+    /** Connects to a neighbor node's hotspot using credentials from a BLE packet. */
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
     fun join(ctx: Context, info: JSONObject) {
@@ -179,7 +179,7 @@ object HotspotManager {
         }
     }
 
-    /** Привязка локального сокета к аварийной Wi-Fi-сети без перехвата мобильного интернета. */
+    /** Binds a local socket to the emergency Wi-Fi network without hijacking the mobile internet route. */
     fun bindLocalSocket(socket: Socket): Boolean {
         val net = boundNetwork ?: return false
         return try {

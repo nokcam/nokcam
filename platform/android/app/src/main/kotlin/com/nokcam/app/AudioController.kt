@@ -10,14 +10,14 @@ import android.os.Looper
 import android.util.Log
 import kotlin.math.sin
 
-/** Сирена и звук устройства: «проверить тихо» (≤5/15), возврат громкости и keep-alive 30 Гц (ТЗ, п. 5.7). */
+/** Siren and device audio: "quiet test" (<=5/15), volume restore, and 30 Hz keep-alive (spec, sec. 5.7). */
 class AudioController(context: Context) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val handler = Handler(Looper.getMainLooper())
     private var voicePlayer: android.media.MediaPlayer? = null
 
-    /** Проигрывание голосового сообщения из Telegram на динамике или Bluetooth-колонке (ТЗ, п. 5.5). */
+    /** Plays a voice message from Telegram through the speaker or Bluetooth speaker (spec, sec. 5.5). */
     fun playVoiceFile(file: java.io.File) {
         try {
             voicePlayer?.release()
@@ -53,7 +53,7 @@ class AudioController(context: Context) {
     private var savedVolume: Int? = null
     private val stopSirenRunnable = Runnable { stopSiren() }
 
-    /** Подключённая A2DP-колонка (если есть): сирена и keep-alive звучат через неё, иначе через динамик телефона. */
+    /** Connected A2DP speaker (if any): siren and keep-alive play through it, otherwise through the phone speaker. */
     private fun bluetoothSpeaker(): android.media.AudioDeviceInfo? {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M) return null
         return try {
@@ -75,7 +75,7 @@ class AudioController(context: Context) {
         }
     }
 
-    /** Перенаправить активную сирену при отключении Bluetooth-колонки (на динамик телефона или обратно). */
+    /** Reroutes the active siren when a Bluetooth speaker is disconnected (to the phone speaker or back). */
     fun rerouteActiveTracks() {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
             val bt = bluetoothSpeaker()
@@ -133,7 +133,7 @@ class AudioController(context: Context) {
         savedVolume = null
     }
 
-    /** Неслышный сигнал 30 Гц (−20 дБ, 3 с) раз в 240 с для засыпающих Bluetooth-колонок. */
+    /** Inaudible 30 Hz tone (-20 dB, 3 s) every 240 s to keep Bluetooth speakers from sleeping. */
     fun setSpeakerKeepAlive(enabled: Boolean) {
         handler.removeCallbacks(keepAliveRunnable)
         if (enabled) {
@@ -194,7 +194,7 @@ class AudioController(context: Context) {
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         track.setLoopPoints(0, pcm.size, -1)
-        // Пишем буфер заранее в отдельном потоке, чтобы не блокировать UI.
+        // Pre-fill the buffer on a separate thread to avoid blocking the UI.
         Thread {
             try {
                 track.write(pcm, 0, pcm.size)

@@ -15,7 +15,7 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-/** Пакет диагностики без секретов для кнопки «Сообщить об ошибке» (ТЗ, п. 5.18). */
+/** Secret-free diagnostic bundle for the "Report a bug" button (spec, sec. 5.18). */
 object DiagnosticExporter {
 
     fun share(context: Context) {

@@ -27,7 +27,7 @@ import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
-/** Прослойка камеры на CameraX: предпросмотр, кадры яркости в ядро и JPEG при движении (ТЗ, 5.3–5.6). */
+/** CameraX camera wrapper: preview, luma frames to the core, and JPEG snapshots on motion (spec, sec. 5.3–5.6). */
 @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
 class CameraController(
     private val context: Context,
@@ -65,7 +65,7 @@ class CameraController(
     private val colorFrameBuffer = ArrayDeque<ColorFrame>()
     private data class ColorFrame(val timestampMs: Long, val jpeg: ByteArray, val luma: Float)
 
-    /** Фактически активная камера CameraX (а не только сохранённый в настройках ID). */
+    /** Currently active CameraX camera (not just the ID saved in settings). */
     fun currentCameraId(): String? =
         activeCamera?.cameraInfo?.let { Camera2CameraInfo.from(it).cameraId } ?: selectedCameraId
     private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
@@ -77,7 +77,7 @@ class CameraController(
     fun latestRingSegment(): File? = videoRecorder.latestRingSegment()
 
     fun startEmergencyForAlert(alertId: String) {
-        // Если тревога подтверждена во время обычного ролика — переводим текущую запись в аварийную.
+        // If the alert is confirmed during a regular clip, switch the current recording to emergency mode.
         videoRecorder.eventDurationSecs = eventClipSecs
         videoRecorder.startEventRecording(alertId, recordAudioEnabled, emergency = true) { id, file, ok ->
             if (ok) NativeBridge.markVideo(id, file.absolutePath)
@@ -86,7 +86,7 @@ class CameraController(
 
     data class CameraOption(val id: String, val facing: Int, val hasFlash: Boolean)
 
-    /** Список камер устройства (задняя / фронтальная / внешняя) для настроек. */
+    /** List of device cameras (back / front / external) for settings. */
     fun listCameras(): List<CameraOption> {
         if (!hasPermission()) return emptyList()
         return try {
@@ -132,7 +132,7 @@ class CameraController(
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
 
-    /** Состояние цифрового зума: ограничиваем 4×, чтобы картинка не превращалась в пиксельную кашу. */
+    /** Digital zoom state: capped at 4x so the image does not turn into pixel mush. */
     fun zoomInfo(): String {
         val zs = activeCamera?.cameraInfo?.zoomState?.value
             ?: return "{\"ok\":false}"
@@ -162,7 +162,7 @@ class CameraController(
 
     fun start() {
         if (!hasPermission()) return
-        // Повторный вызов из перерисовки WebView не должен пересоздавать конвейер камеры.
+        // Repeated calls from WebView redraws must not recreate the camera pipeline.
         if (cameraProvider != null && activeCamera != null) return
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -172,7 +172,7 @@ class CameraController(
 
                 imageCapture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    // 1280×960 достаточно для охранного снимка и отправляется в Telegram за доли секунды.
+                    // 1280x960 is enough for a security snapshot and uploads to Telegram in a fraction of a second.
                     .setResolutionSelector(
                         androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
                             .setResolutionStrategy(
@@ -190,7 +190,7 @@ class CameraController(
                         androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
                             .setResolutionStrategy(
                                 androidx.camera.core.resolutionselector.ResolutionStrategy(
-                                    // 640×360 нужен для цветного буфера момента события; детектор всё равно получает 160×90.
+                                    // 640x360 is needed for the color buffer of the event moment; the detector still gets 160x90.
                                     Size(640, 360),
                                     androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                                 )
@@ -216,8 +216,8 @@ class CameraController(
             lifecycleOwner = lifecycleOwner,
             cameraSelector = selector,
             viewPort = previewView.viewPort,
-            // Preview привязываем отдельно от основной группы: тогда его отвязка за погашенным
-            // экраном не перезапускает сессию детектора, снимков и видеозаписи.
+            // Bind Preview separately from the main group so unbinding it with the screen off
+            // does not restart the detector, snapshot, and video recording session.
             preview = null,
             imageCapture = imageCapture!!,
             analysis = analysisUseCase!!,
@@ -250,14 +250,14 @@ class CameraController(
         }
     }
 
-    /** Отвязывает видоискатель Preview за погашенным экраном/в фоне, оставляя детектор, снимки и запись. */
+    /** Unbinds the Preview viewfinder when the screen is off or in the background, keeping detection, snapshots, and recording. */
     fun setPreviewStreamEnabled(enabled: Boolean) {
         previewStreamEnabled = enabled
         mainHandler.post {
             val provider = cameraProvider ?: return@post
             if (activeCamera == null) return@post
-            // Во время записи события не отвязываем Preview при погашении экрана: на части HAL
-            // пересоздание сессии в этот момент обрывает сегменты Recorder (пустые 2-секундные файлы).
+            // Do not unbind Preview on screen-off during event recording: on some HALs
+            // recreating the session at this point truncates Recorder segments (empty 2-second files).
             if (!previewStreamEnabled && videoRecorder.hasActiveEvent()) {
                 mainHandler.postDelayed({ setPreviewStreamEnabled(previewStreamEnabled) }, 2_000L)
                 return@post
@@ -266,7 +266,7 @@ class CameraController(
         }
     }
 
-    /** При зависании потока возвращаем Preview в сессию: на части HAL отвязка Preview может останавливать кадры. */
+    /** Rebinds Preview on stream stall: on some HALs unbinding Preview can stop frame delivery. */
     fun forcePreviewForRecovery() {
         previewStreamEnabled = true
         mainHandler.post {
@@ -287,7 +287,7 @@ class CameraController(
 
     fun isRecording(): Boolean = videoRecorder.isRecording()
 
-    /** Сохраняет последний цветной кадр из буфера для технического отчёта на хаб (например, LENS-01). */
+    /** Saves the latest color frame from the buffer for a tech report to the hub (e.g. LENS-01). */
     fun saveLatestBufferedFrame(): File? {
         val frame = synchronized(colorFrameBuffer) { colorFrameBuffer.lastOrNull() } ?: return null
         return try {
@@ -324,8 +324,8 @@ class CameraController(
 
     private fun analyzeFrame(proxy: ImageProxy) {
         val nowNs = System.nanoTime()
-        // В покое анализируем до 10 кадров/с вместо 30: запись и кольцевой буфер идут аппаратно,
-        // а при движении (motionLatched) или открытом превью обрабатываем каждый кадр без пропусков.
+        // At rest, analyze up to 10 fps instead of 30: recording and the ring buffer run in hardware,
+        // while on motion (motionLatched) or an open preview we process every frame without dropping.
         if (!motionLatched && !previewEnabled && nowNs - lastAnalyzedFrameNs < IDLE_ANALYSIS_INTERVAL_NS) {
             proxy.close()
             return
@@ -338,7 +338,7 @@ class CameraController(
             val gray = rotateLuma(rawGray, proxy.width, proxy.height, rotation)
             val width = if (rotation == 90 || rotation == 270) proxy.height else proxy.width
             val height = if (rotation == 90 || rotation == 270) proxy.width else proxy.height
-            // Детектор в ядре всегда получает лёгкий кадр 160×90 независимо от разрешения анализа.
+            // The core detector always gets a lightweight 160x90 frame regardless of analysis resolution.
             val detectGray = downsampleLuma(gray, width, height, 160, 90)
             val detectW = minOf(160, width)
             val detectH = minOf(90, height)
@@ -364,7 +364,7 @@ class CameraController(
                     org.json.JSONObject(NativeBridge.statusJson()).optDouble("mean_luma", 255.0) < 30.0
                 } catch (e: Exception) { false }
                 if (isDark && flashInDark && activeCamera?.cameraInfo?.hasFlashUnit() == true) {
-                    // Сначала подсвечиваем сцену на 400 мс, чтобы снимок и ролик были видимыми (ТЗ, п. 5.4).
+                    // Illuminate the scene for 400 ms first so the snapshot and clip are visible (spec, sec. 5.4).
                     setTorch(true, torchDurationMs)
                     mainHandler.postDelayed({
                         captureSnapshot(alertId)
@@ -372,8 +372,8 @@ class CameraController(
                         onNewAlert(alertId)
                     }, 400)
                 } else {
-                    // Даём 2.5 с, чтобы серия взмахов вошла в объектив (детектор может среагировать
-                    // на первый край руки за секунды до основного движения), и берём кадр с пиком изменения.
+                    // Wait 2.5 s so a burst of motion enters the frame (the detector may trigger on
+                    // the first edge of a hand seconds before the main motion), and pick the peak-change frame.
                     mainHandler.postDelayed({
                         captureSnapshotFromBuffer(alertId)
                         onNewAlert(alertId)
@@ -414,11 +414,11 @@ class CameraController(
         return out
     }
 
-    /** Сохраняет цветной кадр из YUV_420_888 в кольцевой буфер последних секунд (для мгновенной тревоги). */
+    /** Saves a color frame from YUV_420_888 into the ring buffer of recent seconds (for instant alerts). */
     private fun bufferColorFrame(proxy: ImageProxy, rotation: Int, nowMs: Long) {
         try {
             val nv21 = yuv420ToNv21(proxy)
-            // Средняя яркость Y-плоскости с шагом 16 пикселей: нужна для выбора кадра с самим движением.
+            // Mean luma of the Y plane sampled every 16 pixels: used to pick the frame with the actual motion.
             var lumaSum = 0L
             var lumaCount = 0
             val yLimit = proxy.width * proxy.height
@@ -454,7 +454,7 @@ class CameraController(
         return out.toByteArray()
     }
 
-    /** Конвертирует плоскости YUV_420_888 с учётом rowStride/pixelStride в полу-плоский NV21. */
+    /** Converts YUV_420_888 planes to semi-planar NV21, honoring rowStride/pixelStride. */
     private fun yuv420ToNv21(proxy: ImageProxy): ByteArray {
         val width = proxy.width
         val height = proxy.height
@@ -487,7 +487,7 @@ class CameraController(
         return out
     }
 
-    /** Отправляет кадр из буфера с максимальным изменением яркости (само движение), а полный снимок обновляет запись позже. */
+    /** Sends the buffered frame with the largest luma change (the motion itself); the full snapshot updates the record later. */
     private fun captureSnapshotFromBuffer(alertId: String) {
         val now = System.currentTimeMillis()
         val frame = synchronized(colorFrameBuffer) {
@@ -497,8 +497,8 @@ class CameraController(
                 val sortedLuma = colorFrameBuffer.map { it.luma }.sorted()
                 val medianLuma = sortedLuma[sortedLuma.size / 2]
                 val last = colorFrameBuffer.lastOrNull()
-                // Берём кадр с пиковым изменением яркости относительно фона буфера, а не слепо последний:
-                // за 400 мс выдержки в буфере есть и пустые кадры до входа объекта, и сам объект.
+                // Pick the frame with peak luma deviation from the buffer background, not blindly the last one:
+                // during the 400 ms delay the buffer holds both empty frames before the subject enters and the subject itself.
                 val peak = colorFrameBuffer.maxByOrNull { kotlin.math.abs(it.luma - medianLuma) }
                 if (peak != null && kotlin.math.abs(peak.luma - medianLuma) >= 4f) peak else last
             }
@@ -514,8 +514,8 @@ class CameraController(
             MediaStamper.stampJpeg(file, currentPlaceName(), frame.timestampMs)
             val thumb = makeLightThumb(file)
             onMotionSnapshot(alertId, file, thumb)
-            // Полноразмерный takePicture во время записи заставляет HAL Xiaomi перестраивать сессию
-            // и роняет видеосегменты в пустые файлы — делаем его после завершения ролика события.
+            // A full-resolution takePicture during recording forces Xiaomi HALs to rebuild the session
+            // and drops video segments to empty files — run it after the event clip finishes.
             mainHandler.postDelayed({ captureHiResSnapshot(alertId) }, eventClipSecs * 1_000L + 2_000L)
         } catch (e: Exception) {
             Log.w("nokcam", "Ошибка сохранения кадра из буфера: ${e.message}")
@@ -543,7 +543,7 @@ class CameraController(
         )
     }
 
-    /** В YUV_420_888 первый план — это и есть чёрно-белая яркость без лишних вычислений. */
+    /** In YUV_420_888 the first plane is already the black-and-white luma with no extra math. */
     private fun extractLuma(proxy: ImageProxy): ByteArray? {
         val plane = proxy.planes.firstOrNull() ?: return null
         val buffer = plane.buffer
@@ -569,7 +569,7 @@ class CameraController(
         return out
     }
 
-    /** Поворачивает плоский буфер яркости под ориентацию экрана (в портрете сенсор отдаёт кадр боком). */
+    /** Rotates the flat luma buffer to match screen orientation (in portrait the sensor delivers sideways frames). */
     private fun rotateLuma(src: ByteArray, width: Int, height: Int, degrees: Int): ByteArray {
         if (degrees == 0 || width * height != src.size) return src
         val out = ByteArray(src.size)
@@ -582,7 +582,7 @@ class CameraController(
         return out
     }
 
-    /** Маленький кадр яркости 160×90 в JPEG для превью мастера — дёшево и работает на Android 7. */
+    /** Small 160x90 luma frame as JPEG for the wizard preview — cheap and works on Android 7. */
     private fun lumaToJpegBase64(gray: ByteArray, width: Int, height: Int): String? = try {
         val pixels = IntArray(width * height)
         for (i in gray.indices) {
@@ -599,7 +599,7 @@ class CameraController(
         null
     }
 
-    /** Лёгкий превью-кадр 480×360 (~25 КБ) для мгновенной отправки в Telegram на слабой сети. */
+    /** Lightweight 480x360 preview frame (~25 KB) for instant Telegram delivery on weak networks. */
     private fun makeLightThumb(full: File): File {
         return try {
             val src = android.graphics.BitmapFactory.decodeFile(full.absolutePath) ?: return full
@@ -624,8 +624,8 @@ class CameraController(
         } catch (e: Exception) { "Камера" }
 
     fun takeManualSnapshot(onSaved: (File) -> Unit) {
-        // Камера могла только начать подниматься по команде startCamera(): ждём готовности до 4 с,
-        // иначе снимок молча терялся при холодном старте.
+        // The camera may have just started opening via startCamera(): wait up to 4 s for readiness,
+        // otherwise the snapshot was silently lost on a cold start.
         Thread {
             var capture = imageCapture
             val deadline = System.currentTimeMillis() + 4_000L

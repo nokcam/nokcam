@@ -8,8 +8,8 @@ import androidx.browser.customtabs.CustomTabsIntent
 import org.json.JSONObject
 
 /**
- * Запуск входа в личное облако через системный браузер (Custom Tabs) + PKCE.
- * Возврат идёт по deep link `nokcam://oauth/callback`, обмен кода на токены — в Rust-ядре.
+ * Starts personal cloud sign-in via the system browser (Custom Tabs) + PKCE.
+ * Returns via the `nokcam://oauth/callback` deep link; code-to-token exchange happens in the Rust core.
  */
 object CloudOAuthManager {
     const val REDIRECT_URI = "nokcam://oauth/callback"
@@ -19,7 +19,7 @@ object CloudOAuthManager {
     @Volatile private var pendingEncrypt: Boolean = false
 
     fun startLogin(ctx: Context, provider: String, clientId: String, clientSecret: String, name: String, encrypt: Boolean): String {
-        // Для нативных Android-клиентов Google redirect_uri строится из ID клиента.
+        // For native Android clients, Google's redirect_uri is derived from the client ID.
         val redirect = if (provider == "google_drive" && clientId.trim().isNotEmpty()) {
             val shortId = clientId.trim().removeSuffix(".apps.googleusercontent.com")
             "com.googleusercontent.apps.$shortId:/oauth2redirect"
@@ -46,7 +46,7 @@ object CloudOAuthManager {
         }
     }
 
-    /** Вызывается из MainActivity при возврате по `nokcam://oauth/callback`. */
+    /** Called from MainActivity when returning via `nokcam://oauth/callback`. */
     fun handleRedirect(intent: Intent?): String? {
         val uri = intent?.data ?: return null
         if (uri.scheme != "nokcam" && uri.scheme?.startsWith("com.googleusercontent.apps.") != true) return null

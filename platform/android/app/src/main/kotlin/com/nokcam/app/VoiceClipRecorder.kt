@@ -5,7 +5,7 @@ import android.media.MediaRecorder
 import android.util.Log
 import java.io.File
 
-/** Запись короткого голосового сообщения для удалённого воспроизведения на камере (ТЗ, п. 5.5). */
+/** Records a short voice message for remote playback on the camera (spec, sec. 5.5). */
 object VoiceClipRecorder {
     private const val TAG = "nokcam"
     private var recorder: MediaRecorder? = null
@@ -42,7 +42,7 @@ object VoiceClipRecorder {
         }
     }
 
-    /** Останавливает запись и возвращает файл, если клип длится хотя бы 0,4 с. */
+    /** Stops recording and returns the file if the clip is at least 0.4 s long. */
     fun stop(): File? {
         val rec = recorder
         val file = outFile

@@ -10,8 +10,8 @@ import kotlin.math.log10
 import kotlin.math.sqrt
 
 /**
- * Измеритель уровня звука для «ночного слуха» (ТЗ, п. 5.4).
- * Считает только среднеквадратичный уровень громкости (дБ); аудио никуда не записывается и не отправляется.
+ * Sound level meter for "night hearing" (spec, sec. 5.4).
+ * Computes only the RMS volume level (dB); audio is never recorded or transmitted anywhere.
  */
 class SoundLevelMonitor(private val onLevel: (Float, Int) -> Unit) {
     private val running = AtomicBoolean(false)
@@ -32,14 +32,14 @@ class SoundLevelMonitor(private val onLevel: (Float, Int) -> Unit) {
                     minBuf * 2,
                 )
                 recorder.startRecording()
-                val buf = ShortArray(1600) // 100 мс окно
+                val buf = ShortArray(1600) // 100 ms window
                 while (running.get()) {
                     val read = recorder.read(buf, 0, buf.size)
                     if (read > 0) {
                         var sum = 0.0
                         for (i in 0 until read) sum += buf[i] * buf[i]
                         val rms = sqrt(sum / read)
-                        // Условная шкала дБ относительно 16-битного полного масштаба (смещение для бытовой читаемости).
+                        // Relative dB scale against 16-bit full scale (offset for household readability).
                         val db = (20.0 * log10((rms / 32768.0).coerceAtLeast(1e-6)) + 94.0).toFloat()
                         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                         onLevel(db, hour)

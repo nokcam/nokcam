@@ -23,8 +23,8 @@ import java.nio.ByteBuffer
 import java.util.UUID
 
 /**
- * Офлайн-ретрансляция тревог по Bluetooth LE без роутера и без GMS (ТЗ, 3.4).
- * При гибели Wi-Fi узлы пересылают подписанные пакеты тревог со снимками до ближайшего узла с интернетом.
+ * Offline alarm relay over Bluetooth LE without a router or GMS (spec, 3.4).
+ * When Wi-Fi fails, nodes forward signed alarm packets with snapshots to the nearest node with internet access.
  */
 @SuppressLint("MissingPermission")
 object BluetoothRelay {
@@ -192,7 +192,7 @@ object BluetoothRelay {
         }
     }
 
-    /** Отправить подписанный пакет на известный MAC-адрес узла без сканирования и геолокации. */
+    /** Sends a signed packet to a known peer MAC address without scanning or location access. */
     fun sendToPeer(ctx: Context, mac: String, packetJson: String, onResult: (Boolean) -> Unit) {
         val app = ctx.applicationContext
         val mgr = app.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager

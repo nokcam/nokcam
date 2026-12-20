@@ -15,9 +15,9 @@ import java.net.Socket
 import java.util.concurrent.Executors
 
 /**
- * Локальный сервер «мозга» в домашней Wi-Fi сети (ТЗ, 4.4 и 5.5):
- * принимает сопряжение по одноразовому коду и события от подключённых камер.
- * Наружу роутера не открывается; каждый запрос проверяется по коду или ключу системы.
+ * Local hub ("brain") server on the home Wi-Fi network (spec, sec. 4.4 and 5.5):
+ * accepts pairing via a one-time code and events from connected cameras.
+ * Not exposed outside the router; every request is verified against the code or system key.
  */
 object LanHubServer {
     const val PORT = 47833
@@ -75,7 +75,7 @@ object LanHubServer {
         return SecretStore(ctx).getSecret("hub_shared_secret")?.let { it.isNotEmpty() && token == it } == true
     }
 
-    /** Fencing старого «мозга»: камера не принимает команды от узла с эпохой ниже текущей или младшего при равной. */
+    /** Fencing for an old hub: the camera rejects commands from a node with a lower epoch, or a lower-rank node at equal epoch. */
     private fun fencedResponse(ctx: Context, req: JSONObject): JSONObject? {
         val reqEpoch = req.optLong("hub_epoch", req.optLong("epoch", 0L))
         if (reqEpoch <= 0L) return null
@@ -132,7 +132,7 @@ object LanHubServer {
     private var nsdManager: android.net.nsd.NsdManager? = null
     private var nsdListener: android.net.nsd.NsdManager.RegistrationListener? = null
 
-    /** Публикует хаб в локальной сети (_nokcam._tcp), чтобы камеры находили его без ввода IP. */
+    /** Advertises the hub on the local network (_nokcam._tcp) so cameras can find it without entering an IP. */
     private fun registerNsd(ctx: Context) {
         try {
             val mgr = ctx.getSystemService(Context.NSD_SERVICE) as? android.net.nsd.NsdManager ?: return
@@ -164,12 +164,12 @@ object LanHubServer {
         sharedSecret = secret
     }
 
-    /** Формирует содержимое QR-кода сопряжения (используется UI и debug-эндпоинтом стенда). */
+    /** Builds the pairing QR code payload (used by the UI and the test stand debug endpoint). */
     fun buildPairingPayload(ctx: Context): JSONObject {
         start(ctx)
         val p2p = P2pTransport.ensureHub(ctx)
         val offer = JSONObject(NativeBridge.createPairingOffer() ?: "{}")
-        // Ждём выбора релея n0, иначе QR/токен будет работать только внутри одной Wi-Fi сети.
+        // Wait for n0 relay selection, otherwise the QR/token will only work within the same Wi-Fi network.
         if (p2p.optBoolean("ok") && !p2p.optString("addr").contains("\"Relay\"")) {
             val waitUntil = System.currentTimeMillis() + 2_500L
             while (System.currentTimeMillis() < waitUntil) {
@@ -195,8 +195,8 @@ object LanHubServer {
         try {
             socket.use { s ->
                 s.soTimeout = 5_000
-                // Читаем заголовки и тело через один BufferedInputStream: Content-Length
-                // задан в байтах, поэтому CharArray/BufferedReader искажал длину UTF-8 тела.
+                // Read headers and body through a single BufferedInputStream: Content-Length
+                // is in bytes, so CharArray/BufferedReader would misread UTF-8 body lengths.
                 val input = java.io.BufferedInputStream(s.getInputStream())
                 val requestLine = readLineBytes(input) ?: return
                 val parts = requestLine.split(" ")
@@ -219,7 +219,7 @@ object LanHubServer {
                     if (lower.startsWith("x-nokcam-device-id:")) deviceIdHeader = line.substringAfter(":").trim()
                 }
                 if (method == "POST" && path == "/remote/event_video") {
-                    // Потоковый приём ролика с камеры без загрузки мегабайтов base64 в память (важно для 2 ГБ ОЗУ).
+                    // Stream the clip from the camera without loading megabytes of base64 into memory (important for 2 GB RAM).
                     if (!isAuthorized(ctx, token)) {
                         respond(s.getOutputStream(), 403, JSONObject().put("ok", false))
                         return@handle
@@ -251,7 +251,7 @@ object LanHubServer {
                     return@handle
                 }
                 if (method == "POST" && path == "/remote/live_video") {
-                    // Потоковый приём живого фрагмента по кнопке «Вживую» из Telegram (Б17).
+                    // Stream receiving a live clip from the "Live" button in Telegram (B17).
                     if (!isAuthorized(ctx, token)) {
                         respond(s.getOutputStream(), 403, JSONObject().put("ok", false))
                         return@handle
@@ -292,7 +292,7 @@ object LanHubServer {
 
                 when {
                     method == "POST" && path == "/ping" -> {
-                        // Камера периодически сообщает свой актуальный P2P-адрес (с релеем).
+                        // The camera periodically reports its current P2P address (including the relay).
                         if (!isAuthorized(ctx, token)) {
                             respond(s.getOutputStream(), 403, JSONObject().put("ok", false))
                         } else {
@@ -305,7 +305,7 @@ object LanHubServer {
                                 }
                                 if (req.has("guard_armed")) {
                                     val camArmed = req.optBoolean("guard_armed")
-                                    // Владелец разрешил локальное снятие на этой камере: отмечаем как ручное, без тревоги и авто-возврата.
+                                    // Owner allowed local disarm on this camera: mark as manual, with no alarm or auto re-arm.
                                     if (!camArmed && req.optBoolean("local_disarm_allowed", false)) {
                                         NativeBridge.setPeerManualGuard(devId, true)
                                     }
@@ -318,8 +318,8 @@ object LanHubServer {
                                         } catch (_: Exception) { devId }
                                         GuardEngine.warnUnauthorizedDisarm(ctx, devName)
                                     }
-                                    // Камера вернулась в сеть при активной общей охране (не снятая вручную) —
-                                    // автоматически доставляем ей команду постановки.
+                                    // The camera rejoined the network while the shared guard is active (not manually disarmed) —
+                                    // automatically deliver the arm command.
                                     if (!camArmed && NativeBridge.shouldAutoArmPeer(devId)) {
                                         val dev = try {
                                             val arr = JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
@@ -405,7 +405,7 @@ object LanHubServer {
                                         if (ice.isNotBlank()) cfg.put("ice_servers", org.json.JSONArray(ice))
                                     }
                                 }
-                                // Передаём адрес P2P-узла хаба, чтобы камера получила его даже без QR (ручной код или NSD).
+                                // Pass the hub's P2P node address so the camera gets it even without a QR scan (manual code or NSD).
                                 P2pTransport.peerAddrJson()?.let { result.put("hub_p2p", it) }
                                 result.put("hub_endpoint_id", P2pTransport.status().optString("endpoint_id"))
                                 respond(s.getOutputStream(), 200, result)
@@ -440,7 +440,7 @@ object LanHubServer {
                         if (kind == "lens_cover") {
                             GuardEngine.notifyPeerTechIssue(ctx, deviceId, kind, thumbPath)
                         } else if (kind == "snapshot" && thumbPath.isNotEmpty()) {
-                            // Адресный снимок по запросу из Telegram: сохраняем копию и пересылаем владельцу.
+                            // Targeted snapshot requested from Telegram: save a copy and forward it to the owner.
                             val saved = File(ctx.filesDir, "events/snapshots/peer_${deviceId}_${System.currentTimeMillis()}.jpg")
                             runCatching {
                                 saved.parentFile?.mkdirs()
@@ -512,7 +512,7 @@ object LanHubServer {
                                 if (code.length != 6 || (targetIp.isBlank() && targetP2p.isBlank())) {
                                     respond(s.getOutputStream(), 400, JSONObject().put("ok", false).put("error", "Некорректные параметры переноса"))
                                 } else {
-                                    // Сначала отвечаем пульту: пересоздание P2P-туннеля внутри pair() разорвёт текущий сокет.
+                                    // Respond to the console first: recreating the P2P tunnel inside pair() will drop the current socket.
                                     respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("accepted", true))
                                     Thread {
                                         Thread.sleep(400)
@@ -535,8 +535,8 @@ object LanHubServer {
                                 val incomingHubP2pId = try {
                                     JSONObject(req.optString("hub_p2p", "")).optString("id", "")
                                 } catch (_: Exception) { "" }
-                                // Возврат командования старшему узлу: либо прежнему хабу по его ключу iroh,
-                                // либо любому старшему узлу в successor_order с тем же публичным ключом из реестра.
+                                // Hand control back to a senior node: either the previous hub by its iroh key,
+                                // or any higher-ranked node in successor_order with the same public key from the registry.
                                 val orderArr = syncBefore.optJSONArray("successor_order") ?: org.json.JSONArray()
                                 val peerDir = org.json.JSONArray(prefs.getString("peer_directory", "[]") ?: "[]")
                                 val localRank = orderArr.let { arr -> (0 until arr.length()).map { arr.optString(it) }.indexOf(localId) }
@@ -597,7 +597,7 @@ object LanHubServer {
                                         respond(s.getOutputStream(), 409, JSONObject().put("ok", false).put("error", "system_mismatch"))
                                         return@handle
                                     }
-                                    // Хаб прислал актуальный P2P-адрес (например, новый ключ после переустановки или релей на 4G).
+                                    // The hub sent an updated P2P address (e.g. a new key after reinstall or a 4G relay).
                                     val newHubP2p = req.optString("hub_p2p", "").takeIf { it.isNotBlank() && it != "null" }
                                     val oldHubP2p = prefs.getString("hub_p2p", "").orEmpty()
                                     if (newHubP2p != null && newHubP2p != oldHubP2p) {
@@ -612,7 +612,7 @@ object LanHubServer {
                                     }
                                 }
                                 val resp = JSONObject().put("ok", true).put("stepped_down", steppedDown)
-                                // Если мы сами уже приняли роль хаба, сообщаем старому хабу свою эпоху, чтобы он уступил управление.
+                                // If we have already taken over as hub, tell the old hub our epoch so it steps down.
                                 if (!steppedDown && ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                                         .getString("local_role", "Hub") == "Hub"
                                 ) {
@@ -623,7 +623,7 @@ object LanHubServer {
                                 }
                                 respond(s.getOutputStream(), 200, resp)
                                 if (steppedDown) {
-                                    // Сначала отдаём ответ в туннель, и только потом останавливаем P2P-узел.
+                                    // Send the response into the tunnel first, and only then stop the P2P node.
                                     Thread {
                                         Thread.sleep(400)
                                         GuardEngine.onSteppedDownToCamera(ctx)
@@ -688,7 +688,7 @@ object LanHubServer {
                                     prefs.edit().putLong("epoch", newEpoch).putString("successor_order", order).apply()
                                     val botToken = req.optString("bot_token", "")
                                     if (botToken.isNotBlank()) {
-                                        // Токен пришёл по защищённому каналу от предыдущего головного — сохраняем в Keystore, не логируя.
+                                        // The token arrived over a protected channel from the previous head node — store in the Keystore without logging.
                                         SecretStore(ctx).putToken(botToken)
                                         ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).edit()
                                             .putLong("owner_chat_id", req.optLong("owner_chat_id", 0L))
@@ -698,7 +698,7 @@ object LanHubServer {
                                     }
                                     Log.i("nokcam", "Узел назначен новым головным по команде владельца (эпоха $newEpoch)")
                                     respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("epoch", newEpoch))
-                                    // Не разрываем P2P-туннель до отправки ответа старому хабу.
+                                    // Do not tear down the P2P tunnel before sending the response to the old hub.
                                     Thread {
                                         Thread.sleep(400)
                                         GuardEngine.onBecameHub(ctx)
@@ -727,13 +727,13 @@ object LanHubServer {
                                     val current = GuardEngine.selectedCameraId()
                                     if (option != null && option.id != current) {
                                         GuardEngine.switchCamera(option.id)
-                                        // Ждём переподключения CameraX к выбранному объективу.
+                                        // Wait for CameraX to reconnect to the selected lens.
                                         Thread.sleep(1_500)
                                     }
                                 }
                                 GuardEngine.startCamera()
                                 GuardEngine.takeManualSnapshot { saved ->
-                                    // Даём MediaStamper 350 мс нанести штамп даты/места до кодирования в base64.
+                                    // Give MediaStamper 350 ms to apply the date/place stamp before base64 encoding.
                                     Thread.sleep(350)
                                     LanCameraClient.sendEvent(ctx, "snapshot", saved)
                                 }
@@ -747,7 +747,7 @@ object LanHubServer {
                                     respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("video", true))
                                 } else {
                                     clip?.delete()
-                                    // Буфер ещё пуст или сеть недоступна — отдаём свежий снимок.
+                                    // The buffer is still empty or the network is unreachable — send a fresh snapshot.
                                     GuardEngine.takeManualSnapshot { saved ->
                                         Thread.sleep(350)
                                         LanCameraClient.sendEvent(ctx, "snapshot", saved)
@@ -834,7 +834,7 @@ object LanHubServer {
                                 if (bytes.isEmpty() || bytes.size > 1_048_576) {
                                     respond(s.getOutputStream(), 400, JSONObject().put("ok", false).put("error", "Некорректный размер голосового"))
                                 } else {
-                                    // Голосовые из Telegram приходят в OGG/Opus — сохраняем с честным расширением.
+                                    // Telegram voice messages arrive as OGG/Opus — save with the proper extension.
                                     val file = File(ctx.cacheDir, "remote_voice_${System.currentTimeMillis()}.ogg")
                                     file.writeBytes(bytes)
                                     GuardEngine.playRemoteVoice(file)
@@ -846,7 +846,7 @@ object LanHubServer {
                         }
                     }
                     method == "POST" && path == "/lab/webrtc" && BuildConfig.DEBUG -> {
-                        // Только debug-сборка: диагностический WebRTC-сеанс со стенда в локальной сети.
+                        // Debug builds only: diagnostic WebRTC session from the local network test stand.
                         GuardEngine.startCamera()
                         val res = JSONObject(WebRtcSession.handleOffer(ctx, JSONObject(body).optString("sdp")))
                         respond(s.getOutputStream(), 200, res)
@@ -856,19 +856,19 @@ object LanHubServer {
                         respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
                     }
                     method == "GET" && path == "/lab/pair_payload" && BuildConfig.DEBUG -> {
-                        // Только debug-сборка: выдача токена сопряжения для автоматизации стенда без сканирования камерой.
+                        // Debug builds only: issue a pairing token for test stand automation without scanning with a camera.
                         respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("payload", buildPairingPayload(ctx)))
                     }
                     method == "GET" && path == "/lab/hub_recovery" && BuildConfig.DEBUG -> {
-                        // Только debug-сборка: экспорт кода восстановления для автотеста Б14.
+                        // Debug builds only: export recovery code for the B14 automated test.
                         respond(s.getOutputStream(), 200, GuardEngine.exportHubRecoveryCode(ctx))
                     }
                     method == "POST" && path == "/lab/hub_recovery" && BuildConfig.DEBUG -> {
-                        // Только debug-сборка: восстановление головного устройства по коду для автотеста Б14.
+                        // Debug builds only: restore the head node from a code for the B14 automated test.
                         respond(s.getOutputStream(), 200, GuardEngine.restoreHubFromCode(ctx, JSONObject(body).optString("code", "")))
                     }
                     method == "POST" && path == "/lab/pair" && BuildConfig.DEBUG -> {
-                        // Только debug-сборка: приём токена сопряжения по ADB (adb forward) без открытия камеры сканера.
+                        // Debug builds only: accept a pairing token via ADB (adb forward) without opening the scanner camera.
                         val req = JSONObject(body)
                         val res = LanCameraClient.pair(
                             ctx,
@@ -950,7 +950,7 @@ object LanHubServer {
                         }
                     }
                     method == "GET" && path.startsWith("/hub/watch/") -> {
-                        // HTML-страница живого просмотра удалённой камеры по временной ссылке из Telegram (Б17).
+                        // Live view HTML page for a remote camera via a temporary link from Telegram (B17).
                         val seg = path.removePrefix("/hub/watch/").split("/")
                         val device = if (seg.size >= 2) findDevice(seg[0]) else null
                         val watchToken = if (seg.size >= 2) seg[1] else ""
@@ -1098,12 +1098,12 @@ object LanHubServer {
                 break
             }
             out.write(readExactBytes(input, size))
-            readLineBytes(input) // завершающий CRLF чанка
+            readLineBytes(input) // trailing CRLF of the chunk
         }
         return out.toByteArray()
     }
 
-    /** MJPEG-поток на время жизни одноразового токена (ТЗ, п. 5.5). */
+    /** MJPEG stream valid for the lifetime of the one-time token (spec, sec. 5.5). */
     private fun streamLive(socket: Socket, token: String) {
         val deadline = System.currentTimeMillis() + 300_000L
         streamMjpeg(
@@ -1130,7 +1130,7 @@ object LanHubServer {
             while (shouldContinue()) {
                 val frame = GuardEngine.latestLiveFrame()
                 if (frame != null && frame.second > lastSentAt) {
-                    // До 10 к/с: на бесплатном туннеле 20–30 к/с забивают канал и картинка встаёт.
+                    // Cap at 10 fps: on a free tunnel 20–30 fps saturates the link and freezes the picture.
                     if (lastSentAt != 0L && frame.second - lastSentAt < 100L) {
                         Thread.sleep(15)
                         continue
@@ -1157,7 +1157,7 @@ object LanHubServer {
         }
     }
 
-    /** Аппаратный H.264-поток (NOKH) поверх того же HTTP/LAN/P2P-канала. */
+    /** Hardware H.264 stream (NOKH) over the same HTTP/LAN/P2P channel. */
     private fun streamH264(ctx: Context, socket: Socket) {
         val out = socket.getOutputStream()
         try {
@@ -1176,7 +1176,7 @@ object LanHubServer {
         }
     }
 
-    /** Тёмная страница живого просмотра с боковой панелью опций (снимок, фонарик, зум, смена камеры). */
+    /** Dark live-view page with a side options panel (snapshot, flashlight, zoom, camera switch). */
     private fun liveWatchHtml(streamSrc: String, apiBase: String, title: String): String = """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -1244,7 +1244,7 @@ object LanHubServer {
         out.flush()
     }
 
-    /** Рассылает событие камеры всем сопряжённым пультам управления (роль Console) по LAN или P2P. */
+    /** Forwards a camera event to all paired consoles (Console role) over LAN or P2P. */
     private fun forwardEventToConsoles(ctx: Context, eventJson: JSONObject, token: String) {
         val devices = JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
         for (i in 0 until devices.length()) {
@@ -1268,7 +1268,7 @@ object LanHubServer {
         return null
     }
 
-    /** Проксирует MJPEG или H.264-поток с подключённой камеры на головное устройство по LAN или P2P. */
+    /** Proxies the MJPEG or H.264 stream from a connected camera to the head node over LAN or P2P. */
     private fun proxyCameraStream(socket: Socket, device: JSONObject, token: String, h264: Boolean = false) {
         val path = if (h264) "/live/$token/h264" else "/live/$token/stream"
         val urls = mutableListOf<String>()

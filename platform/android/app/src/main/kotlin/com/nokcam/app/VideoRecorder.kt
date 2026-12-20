@@ -29,12 +29,12 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * Запись MP4 через аппаратный кодировщик CameraX (ТЗ, п. 5.6):
- * - в покое кольцевой буфер пишется 15-секундными сегментами (реже перезапусков MediaCodec на MIUI),
- *   хранится последний закрытый сегмент;
- * - при тревоге буфер обрезается до ~8 с от ближайшего keyframe и склеивается с основным роликом
- *   (10/15/30 с) без перекодирования;
- * - аварийная запись режется сегментами по 60 с.
+ * MP4 recording via the CameraX hardware encoder (spec, sec. 5.6):
+ * - at rest, the ring buffer writes 15-second segments (fewer MediaCodec restarts on MIUI)
+ *   and keeps the latest closed segment;
+ * - on alert, the buffer is trimmed to ~8 s from the nearest keyframe and concatenated with the main clip
+ *   (10/15/30 s) without re-encoding;
+ * - emergency recording is split into 60-second segments.
  */
 class VideoRecorder(
     private val context: Context,
@@ -65,7 +65,7 @@ class VideoRecorder(
 
     fun isEmergencyMode(): Boolean = emergencyMode
 
-    /** Идёт сохранение события: в этот момент нельзя дёргать сессию камеры перепривязкой Preview. */
+    /** Event saving is in progress: the camera session must not be disturbed by rebinding Preview. */
     fun hasActiveEvent(): Boolean = continuousEventActive || activeAlertId != null
 
     fun bind(
@@ -98,8 +98,8 @@ class VideoRecorder(
         return try {
             provider.bindToLifecycle(lifecycleOwner, cameraSelector, group)
         } catch (e: IllegalArgumentException) {
-            // Слабые HAL камер (например, планшеты на 2 ГБ ОЗУ) не тянут 4 потока одновременно —
-            // отключаем кольцевой буфер и оставляем предпросмотр, снимок и детектор движения.
+            // Weak camera HALs (e.g. 2 GB RAM tablets) cannot handle 4 streams at once —
+            // disable the ring buffer and keep only preview, capture, and motion detection.
             Log.w("nokcam", "HAL камеры не поддерживает 4 потока (${e.message}) — отключаем кольцевой буфер")
             videoCapture = null
             provider.unbindAll()
@@ -165,11 +165,11 @@ class VideoRecorder(
                                 if (System.currentTimeMillis() >= continuousEventDeadlineMs) {
                                     finishContinuousEvent()
                                 }
-                                // Пауза 150 мс: на MIUI MediaCodec ещё освобождается после Finalize,
-                                // мгновенный повторный start даёт пустой сегмент без keyframe.
+                                // 150 ms pause: on MIUI MediaCodec is still being released after Finalize;
+                                // an immediate restart produces an empty segment without a keyframe.
                                 if (ringWanted) mainHandler.postDelayed({ maybeStartRing() }, 150L)
                             } else if (segmentStartPending && activeAlertId != null) {
-                                // Буфер полностью остановлен и Recorder свободен — начинаем ролик тревоги.
+                                // The ring buffer has fully stopped and the Recorder is free — start the alert clip.
                                 startSegment(capture)
                             } else if (ringWanted) {
                                 mainHandler.postDelayed({ maybeStartRing() }, 150L)
@@ -216,7 +216,7 @@ class VideoRecorder(
         if (excess > 0) files.take(excess).forEach { it.delete() }
     }
 
-    /** Последний завершённый 15-секундный сегмент кольцевого буфера для живого просмотра в Telegram. */
+    /** Latest completed 15-second ring buffer segment for live viewing in Telegram. */
     fun latestRingSegment(): File? =
         ringDir.listFiles { f -> f.extension == "mp4" && f.length() > 20_000L }?.maxByOrNull { it.lastModified() }
 
@@ -229,8 +229,8 @@ class VideoRecorder(
     ) {
         val capture = videoCapture ?: return
         if (!emergency && ringWanted) {
-            // Непрерывный режим: не останавливаем Recorder, а сохраняем последний закрытый сегмент
-            // буфера (при склейке обрежется до ~8 с) + текущий сегмент с началом события.
+            // Continuous mode: keep the Recorder running and save the last closed buffer segment
+            // (trimmed to ~8 s during concatenation) plus the current segment containing the event start.
             if (continuousEventActive) {
                 onSegmentReady = listener
                 activeAlertId = alertId
@@ -270,8 +270,8 @@ class VideoRecorder(
         segmentRetries = 0
         mainHandler.post {
             if (recordingIsRing) {
-                // Держим ссылку на буфер до его Finalize: иначе CameraX вернёт ERROR_RECORDING_GARBAGE_COLLECTED (10),
-                // а новый сегмент упрётся в ещё занятый Recorder.
+                // Hold a reference to the ring recording until Finalize: otherwise CameraX returns
+                // ERROR_RECORDING_GARBAGE_COLLECTED (10), and the new segment hits a still-busy Recorder.
                 stoppingRing = recording
                 recording?.stop()
                 recording = null
@@ -284,7 +284,7 @@ class VideoRecorder(
             if (stoppingRing == null) {
                 startSegment(capture)
             } else {
-                // Страховка, если Finalize буфера задержится дольше 1,5 с.
+                // Fallback in case the ring buffer Finalize takes longer than 1.5 s.
                 mainHandler.postDelayed({
                     if (segmentStartPending && recording == null) {
                         Log.w("nokcam", "Finalize кольцевого буфера задержался — запускаем сегмент тревоги по таймауту")
@@ -352,7 +352,7 @@ class VideoRecorder(
                         finalizeEventSegment(alertId, file)
                     }
                     if (consecutiveSegmentErrors >= 5) {
-                        // Защита от перегрева и троттлинга: не крутим упавший кодировщик вхолостую.
+                        // Overheating/throttling guard: do not spin a failing encoder in a tight loop.
                         Log.e("nokcam", "CAM-02: Кодировщик нестабилен ($consecutiveSegmentErrors ошибок) — пауза записи на 5 минут")
                         consecutiveSegmentErrors = 0
                         emergencyMode = false
@@ -383,7 +383,7 @@ class VideoRecorder(
         }
     }
 
-    /** Приклеивает до 3 последних сегментов буфера перед началом тревоги к основному ролику. */
+    /** Prepends up to 3 recent ring buffer segments before the alert to the main clip. */
     private fun finalizeEventSegment(alertId: String, eventFile: File) {
         val listener = onSegmentReady ?: return
         ioExecutor.execute {
@@ -441,8 +441,8 @@ class VideoRecorder(
 
     companion object {
         const val SEGMENT_DURATION_SECS = 60L
-        // 15-секундный сегмент в покое: в 4 раза меньше перезапусков MediaCodec на MIUI (источник
-        // пустых сегментов), а при тревоге Mp4Merger берёт только хвост ~8 с от последнего keyframe.
+        // 15-second segment at rest: 4x fewer MediaCodec restarts on MIUI (a source of empty segments),
+        // and on alert Mp4Merger takes only the last ~8 s from the final keyframe.
         const val RING_SEGMENT_MS = 15_000L
         const val RING_KEEP_SEGMENTS = 2
         const val PRE_ROLL_TRIM_MS = 8_000L

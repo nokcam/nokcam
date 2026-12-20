@@ -7,7 +7,7 @@ import android.os.Build
 import android.os.UserManager
 import android.util.Log
 
-/** Дублирует флаг охраны в Device Encrypted хранилище, доступное до первой разблокировки PIN. */
+/** Mirrors the guard flag into Device Encrypted storage, which is available before the first PIN unlock. */
 object GuardFlags {
     private const val DE_PREFS = "nokcam_boot"
     private const val KEY_ARMED = "guard_armed"
@@ -30,7 +30,7 @@ object GuardFlags {
     }
 }
 
-/** Перезапуск охраны после перезагрузки устройства (ТЗ, п. 5.11). */
+/** Restarts guard monitoring after device reboot (spec, sec. 5.11). */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
@@ -44,12 +44,12 @@ class BootReceiver : BroadcastReceiver() {
         Log.i("nokcam", "BootReceiver: ${intent.action}, охрана armed=$armed, unlocked=$unlocked")
         if (!armed) return
         if (!unlocked) {
-            // До ввода PIN экрана зашифрованные данные ядра недоступны — честно просим одну разблокировку (BOOT-01).
+            // Before PIN entry, encrypted core data is unavailable — explicitly ask for one unlock (BOOT-01).
             BootRecoveryNotifier.notifyLockedBoot(context)
             return
         }
-        // До Android 14 (API < 34) фоновый запуск FGS с камерой из BOOT_COMPLETED разрешён:
-        // поднимаем сервис напрямую, не требуя оверлея и разблокировки экрана свайпом (важно для MIUI).
+        // Before Android 14 (API < 34), starting a camera FGS in the background from BOOT_COMPLETED is allowed:
+        // start the service directly without requiring an overlay or a swipe unlock (important on MIUI).
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             try {
                 GuardService.start(context)
@@ -59,9 +59,9 @@ class BootReceiver : BroadcastReceiver() {
                 Log.w("nokcam", "Прямой запуск GuardService после загрузки отклонён (${e.message}) — используем оверлей")
             }
         }
-        // Android 14/15+: камера стартует только из видимого окна. Если выдано разрешение
-        // «Поверх других окон», поднимаем Activity после первого отрисованного кадра оверлея —
-        // до отрисовки система считает окна невидимым и молча блокирует запуск (BAL_BLOCK).
+        // Android 14/15+: camera starts only from a visible window. With "Display over other apps" granted,
+        // launch the Activity after the first rendered overlay frame — before that the system
+        // considers the window invisible and silently blocks the launch (BAL_BLOCK).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && android.provider.Settings.canDrawOverlays(context)) {
             if (launchViaVisibleOverlay(context)) return
         }

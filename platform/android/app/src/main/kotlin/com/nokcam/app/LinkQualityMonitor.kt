@@ -7,7 +7,7 @@ import android.util.Log
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
-/** Измеряет задержку (RTT) и уровень Wi-Fi-сигнала для честной оценки качества связи. */
+/** Measures latency (RTT) and Wi-Fi signal strength for an accurate link quality estimate. */
 object LinkQualityMonitor {
     private const val TAG = "nokcam"
     private val rttByDevice = ConcurrentHashMap<String, Long>()
@@ -42,7 +42,7 @@ object LinkQualityMonitor {
         }
     }
 
-    /** Оценка: good (<150 мс и ≥-65 дБм), fair (<400 мс и ≥-78 дБм), poor, offline. */
+    /** Rating: good (<150 ms and >=-65 dBm), fair (<400 ms and >=-78 dBm), poor, offline. */
     fun classify(rttMs: Long?, rssiDbm: Int?, online: Boolean): String {
         if (!online) return "offline"
         val rtt = rttMs ?: return "good"

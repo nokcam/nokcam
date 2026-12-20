@@ -10,7 +10,7 @@ import org.junit.runner.RunWith
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
-/** Проверяет сопряжение пульта (роль Console) через JNI и приём им события от хаба. */
+/** Verifies remote console pairing (Console role) via JNI and receiving an event from the hub. */
 @RunWith(AndroidJUnit4::class)
 class ConsolePairingTest {
     @Test

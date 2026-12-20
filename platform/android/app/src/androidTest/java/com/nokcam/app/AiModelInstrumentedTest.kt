@@ -8,7 +8,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/** Проверка каталога моделей и качества классификации на реальном устройстве (F3 / ASUS). */
+/** Verifies the model catalog and classification quality on a real device (F3 / ASUS). */
 @RunWith(AndroidJUnit4::class)
 class AiModelInstrumentedTest {
     @Test
@@ -24,7 +24,7 @@ class AiModelInstrumentedTest {
             Log.w("nokcam_ai_test", "Тестовый кадр $sample не найден — пропускаем проверку фото")
             return
         }
-        // Скачиваем Lite0 через штатный менеджер и проверяем классификацию на реальном кадре.
+        // Download Lite0 via the standard manager and verify classification on a real frame.
         val dl = AiModelManager.download(ctx, "efficientdet_lite0")
         Log.i("nokcam_ai_test", "DOWNLOAD=$dl")
         assertTrue("Модель Lite0 должна скачаться и пройти SHA-256", dl.optBoolean("ok"))

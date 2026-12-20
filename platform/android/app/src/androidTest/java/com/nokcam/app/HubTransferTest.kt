@@ -11,7 +11,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Проверка fencing старого хаба и передачи управления с переносом токена бота на одном узле. */
+/** Verifies fencing of a stale hub and hub control transfer with bot token handoff on a single node. */
 @RunWith(AndroidJUnit4::class)
 class HubTransferTest {
 
@@ -30,7 +30,7 @@ class HubTransferTest {
         val secret = "fencing-test-secret"
         LanHubServer.setSecret(secret)
         SecretStore(ctx).putSecret("hub_shared_secret", secret)
-        // Этот узел — камера с эпохой 3, её головной узел cam-leader первый в очереди.
+        // This node is a camera at epoch 3, and its leader cam-leader is first in the successor order.
         NativeBridge.adoptSystemTicket(
             "Camera", "sys-fence", secret, 3L, "[\"cam-leader\",\"cam-local\"]", System.currentTimeMillis(),
         )
@@ -76,8 +76,8 @@ class HubTransferTest {
         val result = GuardEngine.transferHubTo(ctx, targetId)
         assertTrue("Передача управления не удалась: $result", result.optBoolean("ok"))
         assertEquals(2L, result.optLong("epoch"))
-        // На одном устройстве оба узла делят SharedPreferences, поэтому проверяем эпоху и перенос токена;
-        // переключение local_role на разных узлах проверяется на двухэмуляторном стенде.
+        // On a single device both nodes share SharedPreferences, so we check the epoch and token handoff;
+        // local_role switching across different nodes is tested on a two-emulator setup.
         Thread.sleep(700)
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, android.content.Context.MODE_PRIVATE)
         assertEquals(2L, prefs.getLong("epoch", 0L))

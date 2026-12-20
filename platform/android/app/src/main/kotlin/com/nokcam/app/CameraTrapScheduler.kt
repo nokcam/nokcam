@@ -10,7 +10,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 
-/** Цикл глубокого сна режима «Фотоловушка»: будильник → короткое включение камеры → снимок → сон. */
+/** Deep sleep cycle for Camera Trap mode: alarm -> brief camera wake-up -> snapshot -> sleep. */
 object CameraTrapScheduler {
     private const val TAG = "nokcam"
     private const val REQ_CODE = 4301
@@ -66,7 +66,7 @@ class CameraTrapReceiver : BroadcastReceiver() {
             try {
                 GuardEngine.init(ctx)
                 GuardEngine.startCamera()
-                Thread.sleep(2500) // даём сенсору выставить экспозицию
+                Thread.sleep(2500) // allow the sensor to set exposure
                 val latch = java.util.concurrent.CountDownLatch(1)
                 GuardEngine.takeManualSnapshot { file ->
                     val place = runCatching { org.json.JSONObject(NativeBridge.homeStateJson()).optString("place_name", "Фотоловушка") }.getOrDefault("Фотоловушка")

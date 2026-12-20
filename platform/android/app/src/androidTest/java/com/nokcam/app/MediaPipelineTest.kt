@@ -12,7 +12,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/** Живая проверка склейки MP4-буфера и вшивания метки на снимок на реальном устройстве. */
+/** End-to-end test of MP4 buffer concatenation and burning an overlay stamp onto a snapshot on a real device. */
 @RunWith(AndroidJUnit4::class)
 class MediaPipelineTest {
 
@@ -76,7 +76,7 @@ class MediaPipelineTest {
         val decoded = BitmapFactory.decodeFile(file.absolutePath)!!
         assertEquals(640, decoded.width)
         assertEquals(480, decoded.height)
-        // Внизу слева должна появиться тёмная полоса с белым текстом, раньше там был ровный серый цвет.
+        // A dark bar with white text should appear at the bottom left, where there was previously solid gray.
         val bottomLeft = decoded.getPixel(8, 472)
         assertTrue("Нижний левый угол должен стать тёмным", Color.red(bottomLeft) < 120)
     }

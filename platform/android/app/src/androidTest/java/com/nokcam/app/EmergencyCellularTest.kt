@@ -11,7 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Проверяет входящие SMS-команды с доверенных номеров и лимит аварийных отправок. */
+/** Verifies incoming SMS commands from trusted numbers and the rate limit on emergency sends. */
 @RunWith(AndroidJUnit4::class)
 class EmergencyCellularTest {
     private val trustedSender = "+375 (29) 111-22-33"
@@ -43,12 +43,12 @@ class EmergencyCellularTest {
         Thread.sleep(500)
         configure(ctx)
 
-        // 1. STATUS отвечает состоянием, номер с пробелами и скобками совпадает с E.164.
+        // 1. STATUS returns state; a number with spaces and parentheses matches E.164.
         val status = EmergencyCellular.handleCommand(ctx, "+375291112233", "NOKCAM STATUS")
         assertNotNull(status)
         assertTrue(status!!.contains("охрана=off"))
 
-        // 2. ARM ставит на охрану, DISARM с неверным PIN отклоняется, с верным — снимает.
+        // 2. ARM arms the system; DISARM with a wrong PIN is rejected, with the right PIN disarms.
         assertNotNull(EmergencyCellular.handleCommand(ctx, trustedSender, "NOKCAM ARM"))
         assertTrue(ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("guard_armed", false))
 
@@ -58,18 +58,18 @@ class EmergencyCellularTest {
         assertEquals("nokcam: охрана снята", EmergencyCellular.handleCommand(ctx, trustedSender, "NOKCAM DISARM 4321"))
         assertFalse(ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("guard_armed", false))
 
-        // 3. Чужой номер и мусорный текст игнорируются.
+        // 3. An unknown number and garbage text are ignored.
         assertNull(EmergencyCellular.handleCommand(ctx, "+375291119999", "NOKCAM ARM"))
         assertNull(EmergencyCellular.handleCommand(ctx, trustedSender, "ПРИВЕТ"))
         assertFalse(ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("guard_armed", false))
 
-        // 4. При выключенной функции команды не выполняются.
+        // 4. When the feature is disabled, commands are not executed.
         configure(ctx, enabled = false)
         assertNull(EmergencyCellular.handleCommand(ctx, trustedSender, "NOKCAM ARM"))
         assertFalse(ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("guard_armed", false))
         configure(ctx, enabled = true)
 
-        // 5. Разбор списка номеров и защита от повторной отправки чаще 15 минут.
+        // 5. Parsing the number list and the 15-minute resend rate limit.
         ctx.getSharedPreferences("nokcam_emergency", Context.MODE_PRIVATE).edit()
             .putLong("last_sent_ms", System.currentTimeMillis())
             .apply()

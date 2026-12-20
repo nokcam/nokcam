@@ -15,7 +15,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
-/** Загрузка, проверка целостности и оценка доступности моделей ИИ на конкретном устройстве. */
+/** Download, integrity verification, and device suitability checks for AI models on the current device. */
 object AiModelManager {
     private const val TAG = "nokcam"
     private const val PREFS = "nokcam"
@@ -86,7 +86,7 @@ object AiModelManager {
         return arr.toString()
     }
 
-    /** Скачать модель (TAR, опционально gzip), проверить SHA-256 и атомарно сохранить .tflite. */
+    /** Downloads a model (TAR, optionally gzipped), verifies SHA-256, and atomically saves the .tflite. */
     fun download(ctx: Context, id: String): JSONObject {
         if (downloadInProgress != null) {
             return JSONObject().put("ok", false).put("error", "Дождитесь окончания текущей загрузки")
@@ -100,7 +100,7 @@ object AiModelManager {
         return try {
             val dir = File(ctx.filesDir, "ai_models").apply { mkdirs() }
             val tmp = File(dir, "${spec.id}.part")
-            // Перебираем независимые зеркала (свой сайт → GitHub Release → Kaggle): блокировка одного региона не ломает установку.
+            // Try independent mirrors (own site -> GitHub Release -> Kaggle): blocking one region does not break setup.
             var lastError: Exception? = null
             var downloaded = false
             for (mirror in spec.downloadUrls) {
@@ -137,7 +137,7 @@ object AiModelManager {
                 }
             }
             if (!downloaded) throw (lastError ?: java.io.IOException("Все зеркала модели недоступны"))
-            // Принимаем как сырой .tflite (зеркало на сайте/GitHub), так и TAR-архив (Kaggle).
+            // Accept either a raw .tflite (site/GitHub mirror) or a TAR archive (Kaggle).
             val rawBytes = tmp.readBytes()
             val extracted = if (rawBytes.size.toLong() == spec.sizeBytes) {
                 rawBytes
@@ -155,7 +155,7 @@ object AiModelManager {
             val dest = modelFile(ctx, spec.id)
             FileOutputStream(dest).use { it.write(extracted) }
             tmp.delete()
-            // После установки Lite0 замеряем реальную скорость устройства для тиров Lite2/Lite4.
+            // After installing Lite0, measure actual device speed for the Lite2/Lite4 tiers.
             if (spec.id == "efficientdet_lite0") {
                 val ms = AiEventClassifier.benchmarkLite0(ctx, dest)
                 if (ms > 0) {
@@ -172,7 +172,7 @@ object AiModelManager {
         }
     }
 
-    /** Минимальный ридер ustar: достаём единственный .tflite из архива Kaggle без сторонних библиотек. */
+    /** Minimal ustar reader: extracts the single .tflite from a Kaggle archive without third-party libraries. */
     private fun extractTfliteFromTar(file: File): ByteArray {
         FileInputStream(file).use { input ->
             val header = ByteArray(512)

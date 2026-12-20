@@ -29,7 +29,7 @@ class MainActivity : FragmentActivity() {
     companion object {
         const val EXTRA_BOOT_RECOVERY = "com.nokcam.app.EXTRA_BOOT_RECOVERY"
 
-        /** Единый launch-интент: без ACTION_MAIN/CATEGORY_LAUNCHER система создаёт вторую карточку в recents. */
+        /** Single launch intent: without ACTION_MAIN/CATEGORY_LAUNCHER the system creates a second recents card. */
         fun createLaunchIntent(context: Context): Intent =
             Intent(context, MainActivity::class.java).apply {
                 action = Intent.ACTION_MAIN
@@ -120,7 +120,7 @@ class MainActivity : FragmentActivity() {
         com.journeyapps.barcodescanner.ScanContract()
     ) { result ->
         val contents = result.contents ?: return@registerForActivityResult
-        // Сопряжение выполняет сетевые запросы и пробитие P2P — только в фоновом потоке, иначе ANR.
+        // Pairing performs network requests and P2P hole punching — run on a background thread to avoid ANR.
         Thread {
             val res = try {
                 if (contents.startsWith("NOKACC1.")) {
@@ -223,7 +223,7 @@ class MainActivity : FragmentActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    /** Автоподъём охраны на Android 14/15+: окно по FSI легально запускает FGS, затем сворачивается, чтобы экран погас. */
+    /** Auto re-arm on Android 14/15+: the FSI window legally starts the FGS, then minimizes so the screen turns off. */
     private fun handleBootRecovery(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_BOOT_RECOVERY, false) != true) return
         intent.removeExtra(EXTRA_BOOT_RECOVERY)
@@ -272,14 +272,14 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    /** Ядро — единственный источник правды об охране; синхронизируем флаг для BootReceiver и службу. */
+    /** The core is the single source of truth for guard state; sync the flag for BootReceiver and the service. */
     private fun syncGuardFromCore() {
         try {
             val guard = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off")
             val active = guard == "armed" || guard == "arming"
             prefs.edit().putBoolean("guard_armed", active).apply()
             GuardFlags.setArmed(applicationContext, active)
-            // Бот должен принимать /arm и /status из Telegram даже при выключенной охране.
+            // The bot must accept /arm and /status from Telegram even when guard is off.
             if (active || secretStore.hasToken()) GuardService.start(applicationContext)
         } catch (e: Exception) {
             Log.w("nokcam", "Не удалось синхронизировать состояние охраны", e)
@@ -287,8 +287,8 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onPause() {
-        // При сворачивании или уходе в другое приложение останавливаем живой просмотр,
-        // чтобы декодер и сетевой поток не продолжали работать в фоне.
+        // Stop live viewing when minimizing or switching to another app so
+        // the decoder and network stream do not keep running in the background.
         GuardEngine.setUiForeground(false)
         jsBridge?.stopWebRtcLive()
         super.onPause()
@@ -327,7 +327,7 @@ class MainActivity : FragmentActivity() {
         )
     }
 
-    /** Снятие охраны: системная биометрия/блокировка Android, а при её отсутствии — проверка PIN. */
+    /** Disarm: system Android biometric/lock screen, falling back to PIN verification when unavailable. */
     private fun requestSecureDisarm(pin: String) {
         val hasPin = prefs.getBoolean("pin_set", false)
         val canAuth = BiometricManager.from(this).canAuthenticate(
@@ -397,7 +397,7 @@ class MainActivity : FragmentActivity() {
             GuardFlags.setArmed(applicationContext, false)
             val isPairedCamera = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                 .getString("local_role", "Hub") == "Camera"
-            // Если локальное снятие на камере запрещено, оставляем в UI вид «снята», пока хаб вернёт охрану.
+            // If local disarm is disallowed on this camera, keep the UI showing "disarmed" (decoy) until the hub re-arms it.
             GuardEngine.setDecoyDisarmed(applicationContext, isPairedCamera && !GuardEngine.isLocalDisarmAllowed(applicationContext))
             GuardEngine.disarmAll(applicationContext)
         }
@@ -407,7 +407,7 @@ class MainActivity : FragmentActivity() {
         )
     }
 
-    /** Разблокировка управления из тёмного охранного экрана (без снятия охраны). */
+    /** Unlock controls from the dark guard screen (without disarming). */
     private fun requestControlUnlock(pin: String) {
         val hasPin = prefs.getBoolean("pin_set", false)
         if (!hasPin) {
@@ -457,7 +457,7 @@ class MainActivity : FragmentActivity() {
             val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             if (prefs.getString("local_role", "Hub") == "Console") {
                 val now = System.currentTimeMillis()
-                // Не блокируем JS-мост сетевым запросом: обновляем кэш в фоне не чаще раза в 3 с.
+                // Do not block the JS bridge on a network request: refresh the cache in the background at most once every 3 s.
                 if (!consoleFetchRunning && now - lastConsoleFetchAt >= 3_000L) {
                     consoleFetchRunning = true
                     Thread {
@@ -481,14 +481,14 @@ class MainActivity : FragmentActivity() {
             val raw = NativeBridge.homeStateJson()
             val pinSet = getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("pin_set", false)
             val decoy = GuardEngine.isDecoyDisarmed(applicationContext)
-            // В покое JSON ядра не меняется: не парсим и не сериализуем его повторно на потоке JavaBridge.
+            // At rest the core JSON is unchanged: avoid re-parsing and re-serializing it on the JavaBridge thread.
             if (raw == lastRawHomeState && pinSet == lastPinSet && decoy == lastDecoyState && lastEnrichedHomeState.isNotEmpty()) {
                 return lastEnrichedHomeState
             }
             return try {
                 val enriched = org.json.JSONObject(raw)
                     .put("pin_set", pinSet)
-                // Режим обманки влияет только на отображение в UI: ядро продолжает охранять.
+                // Decoy mode only affects the UI display: the core keeps guarding.
                 if (decoy && enriched.optString("guard") != "off") {
                     enriched.put("guard", "off")
                 }
@@ -877,7 +877,7 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        /** Автоподхват ключа из ответа @BotFather в буфере обмена (только при открытом окне). */
+        /** Auto-detects a bot token from a @BotFather reply in the clipboard (only while the window is open). */
         @JavascriptInterface
         fun readClipboardToken(): String {
             return try {
@@ -895,8 +895,8 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun wifiDbm(): Int {
             val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            // При выключенном Wi-Fi системный connectionInfo.rssi возвращает заглушку (-127/-1),
-            // которую UI не должен принимать за активное подключение.
+            // When Wi-Fi is off, connectionInfo.rssi returns a stub (-127/-1)
+            // that the UI must not mistake for an active connection.
             if (!wifi.isWifiEnabled) return -999
             @Suppress("DEPRECATION")
             val info = wifi.connectionInfo
@@ -904,7 +904,7 @@ class MainActivity : FragmentActivity() {
             return info.rssi
         }
 
-        /** Информация о свежем обновлении приложения для одноразовой шторки «Что нового» (ТЗ 5.13). */
+        /** Info about a fresh app update for the one-time "What's new" sheet (spec 5.13). */
         @JavascriptInterface
         fun getAppUpdateInfo(): String {
             return try {
@@ -1211,7 +1211,7 @@ class MainActivity : FragmentActivity() {
             return base.toString()
         }
 
-        /** Лёгкая обложка локальной камеры для главной: один снимок в кэш раз в 60 с, без MJPEG-стрима. */
+        /** Lightweight local camera cover for the home screen: one snapshot cached every 60 s, no MJPEG stream. */
         @Volatile private var lastLocalCoverAt = 0L
 
         @JavascriptInterface
@@ -1243,7 +1243,7 @@ class MainActivity : FragmentActivity() {
             }
             latch.await(4, java.util.concurrent.TimeUnit.SECONDS)
             if (!cached.isFile) {
-                // Если ImageCapture ещё не привязан при первом показе главной, берём текущий кадр PreviewView.
+                // If ImageCapture is not bound yet on the first home screen show, use the current PreviewView frame.
                 val pvLatch = java.util.concurrent.CountDownLatch(1)
                 runOnUiThread {
                     try {
@@ -1334,7 +1334,7 @@ class MainActivity : FragmentActivity() {
             links.put(org.json.JSONObject().put("kind", "Сеть").put("ok", netOk)
                 .put("code", if (netOk) "" else "NET-01")
                 .put("detail", if (onWifi) "Wi-Fi: $signalWord ($dbm дБм)" else "Мобильная сеть (4G)"))
-            // Нейтральная диагностика VPN (ТЗ 4.6): только информируем, никогда не отключаем и не настраиваем VPN.
+            // Neutral VPN diagnostics (spec 4.6): inform only, never disable or configure the VPN.
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             val vpnActive = cm.allNetworks.any { net ->
                 cm.getNetworkCapabilities(net)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
@@ -1355,7 +1355,7 @@ class MainActivity : FragmentActivity() {
             return org.json.JSONObject().put("ok", true).put("links", links).toString()
         }
 
-        /** Предполётная диагностика: локальные проверки сразу, живой ping Telegram — асинхронно. */
+        /** Pre-flight diagnostics: run local checks immediately, ping Telegram asynchronously. */
         @JavascriptInterface
         fun runPreFlightCheck(lang: String = "ru"): String {
             val ru = lang != "en"
@@ -1365,8 +1365,8 @@ class MainActivity : FragmentActivity() {
             var stJson = try { org.json.JSONObject(NativeBridge.statusJson()) } catch (e: Exception) { org.json.JSONObject() }
             var lastFrame = stJson.optLong("last_frame_at_ms", 0L)
             var camFresh = lastFrame > System.currentTimeMillis() - 3_000L
-            // Если камера была выключена в фоне, даём ей до 2,5 с подняться и отдать свежий кадр,
-            // а не сообщаем о поломке CAM-02 мгновенно по старому таймстампу.
+            // If the camera was off in the background, give it up to 2.5 s to start and deliver a fresh frame
+            // instead of immediately reporting CAM-02 based on a stale timestamp.
             if (camPerm && !camFresh) {
                 val sinceMs = System.currentTimeMillis()
                 GuardEngine.startCamera()
@@ -1591,8 +1591,8 @@ class MainActivity : FragmentActivity() {
                 setOnTouchListener { _, ev ->
                     when (ev.action) {
                         android.view.MotionEvent.ACTION_DOWN -> {
-                            // Если WebRTC подключён — говорим с минимальной задержкой через него,
-                            // иначе голос идёт фрагментами через защищённый P2P-туннель без сервера.
+                            // If WebRTC is connected, talk over it with minimal latency;
+                            // otherwise voice goes in chunks over the encrypted serverless P2P tunnel.
                             if (WebRtcSession.isViewerConnected()) {
                                 setPushToTalk(true)
                             } else {
@@ -1626,8 +1626,8 @@ class MainActivity : FragmentActivity() {
                     val ans = LanCameraClient.callCamera(applicationContext, device, "/remote/webrtc", org.json.JSONObject(offer), secret)
                     Log.i("nokcam", "WebRTC SDP exchange ok=${ans.optBoolean("ok")} err=${ans.optString("error")}")
                     if (ans.optBoolean("ok")) {
-                        // Отсчитываем 6 с без кадров только ПОСЛЕ ответа камеры: на 4G P2P-рукопожатие
-                        // может занять ~5 с, и ранний таймер убивал ICE до первого кадра.
+                        // Start the 6 s no-frame timer only AFTER the camera answers: on 4G the P2P handshake
+                        // can take ~5 s, and an early timer killed ICE before the first frame.
                         uiHandler.postDelayed({
                             if (liveOverlay === panel && WebRtcSession.viewerFramesReceived == 0) {
                                 Log.w("nokcam", "WebRTC не дал ни одного кадра за 6 с после SDP (ICE=${WebRtcSession.isViewerConnected()}) — переключаемся на H.264 через P2P")
@@ -1658,7 +1658,7 @@ class MainActivity : FragmentActivity() {
         @Volatile private var h264Panel: android.view.View? = null
         @Volatile private var h264StatsView: android.view.View? = null
 
-        /** Нативный H.264-просмотр камеры через локальный прокси хаба (LAN или P2P-туннель iroh). */
+        /** Native H.264 camera view through the local hub proxy (LAN or iroh P2P tunnel). */
         @JvmOverloads
         @JavascriptInterface
         fun startH264Live(deviceId: String, isRetry: Boolean = false): Boolean {
@@ -1668,7 +1668,7 @@ class MainActivity : FragmentActivity() {
                 .mapNotNull { state.optJSONArray("devices")?.optJSONObject(it) }
                 .firstOrNull { it.optString("id") == deviceId } ?: return false
             val secret = LanHubServer.sharedSecret
-            // Запрашиваем одноразовый токен эфира на камере (вызывать только из фонового потока).
+            // Request a one-time live token on the camera (must be called from a background thread).
             val res = LanCameraClient.callCamera(applicationContext, device, "/remote/live", org.json.JSONObject(), secret)
             if (!res.optBoolean("ok")) {
                 Log.w("nokcam", "H.264 live: камера не выдала токен: ${res.optString("error")}")
@@ -1687,7 +1687,7 @@ class MainActivity : FragmentActivity() {
             player.onError = { err ->
                 Log.w("nokcam", "H.264 live ошибка: $err (первый кадр=$gotFirstFrame, повтор=$isRetry)")
                 if (gotFirstFrame && !isRetry) {
-                    // Кратковременный обрыв 4G на уже идущем эфире: один тихий перезапуск до отката на MJPEG.
+                    // Brief 4G drop during an active stream: one silent retry before falling back to MJPEG.
                     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                         if (h264Player === player) {
                             Thread {
@@ -1893,7 +1893,7 @@ class MainActivity : FragmentActivity() {
         @JavascriptInterface
         fun getRemoteHubState(): String = LanCameraClient.fetchHubState(this@MainActivity).toString()
 
-        /** Информация о хабе для плитки «Камера хаба» на устройстве-камере. */
+        /** Hub info for the "Hub Camera" tile on the camera device. */
         @JavascriptInterface
         fun getPairedHubInfo(): String {
             val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
@@ -1907,7 +1907,7 @@ class MainActivity : FragmentActivity() {
                 .toString()
         }
 
-        /** Просмотр камеры головного устройства с камеры через клиентский P2P-туннель (обратное направление). */
+        /** View the head node's camera from a camera via the client P2P tunnel (reverse direction). */
         @JavascriptInterface
         fun startHubCameraLive(): Boolean {
             val container = rootLayout ?: return false
@@ -1920,7 +1920,7 @@ class MainActivity : FragmentActivity() {
                 port = res.optInt("port", 0)
             }
             if (port <= 0) return false
-            // Заодно кэшируем имя хаба для подписи плитки.
+            // Also cache the hub name for the tile caption.
             val hubState = LanCameraClient.fetchHubState(applicationContext)
             if (hubState.optBoolean("ok")) {
                 prefs.edit().putString("hub_place_name", hubState.optString("place_name", "Головное устройство")).apply()
@@ -1929,7 +1929,7 @@ class MainActivity : FragmentActivity() {
             return true
         }
 
-        /** Список соседних камер системы, полученный при сопряжении (для прямого просмотра без хаба). */
+        /** List of peer system cameras received during pairing (for direct viewing without the hub). */
         @JavascriptInterface
         fun getPeerDirectory(): String {
             val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
@@ -1937,7 +1937,7 @@ class MainActivity : FragmentActivity() {
             return org.json.JSONObject().put("peers", org.json.JSONArray(raw)).toString()
         }
 
-        /** Прямой просмотр соседней камеры через её P2P-адрес из списка соседей. */
+        /** Direct view of a peer camera via its P2P address from the peer directory. */
         @JavascriptInterface
         fun startPeerCameraLive(peerId: String): Boolean {
             val prefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
@@ -1974,7 +1974,7 @@ class MainActivity : FragmentActivity() {
             player.onError = { err ->
                 Log.w("nokcam", "H.264 ($label) ошибка: $err (повтор $retryCount)")
                 if (retryCount < 4 && h264Player === player) {
-                    // Переход Wi-Fi ↔ 4G занимает несколько секунд на миграцию QUIC — ждём туннель, а не закрываем эфир.
+                    // A Wi-Fi <-> 4G switch takes a few seconds for QUIC migration — wait for the tunnel instead of closing the stream.
                     retryCount++
                     runOnUiThread {
                         if (h264Player === player) {
@@ -2054,7 +2054,7 @@ class MainActivity : FragmentActivity() {
         fun getLinkQuality(deviceId: String, online: Boolean): String =
             LinkQualityMonitor.statusJson(this@MainActivity, deviceId, online).toString()
 
-        /** Живая диагностика канала до камеры: RTT, Wi-Fi RSSI, тип пути и состояние P2P-туннеля. */
+        /** Live link diagnostics to the camera: RTT, Wi-Fi RSSI, path type, and P2P tunnel state. */
         @JavascriptInterface
         fun getCameraDiagnostics(deviceId: String): String {
             val state = org.json.JSONObject(NativeBridge.homeStateJson())
@@ -2148,7 +2148,7 @@ class MainActivity : FragmentActivity() {
             WebRtcSession.setPushToTalk(active)
         }
 
-        /** Живой мегафон поверх P2P-туннеля (без WebRTC и сервера): удержание кнопки в MJPEG-режиме. */
+        /** Live megaphone over the P2P tunnel (without WebRTC or a server): hold the button in MJPEG mode. */
         @JavascriptInterface
         fun setMegaphone(active: Boolean, deviceId: String): Boolean {
             return if (active) {
@@ -2159,7 +2159,7 @@ class MainActivity : FragmentActivity() {
                     requestMicrophonePermission()
                     false
                 } else {
-                    // Освобождаем микрофон от возможной фоновой WebRTC-сессии перед записью MediaRecorder.
+                    // Release the microphone from any background WebRTC session before MediaRecorder starts.
                     WebRtcSession.stopViewer()
                     startMegaphoneForDevice(deviceId)
                 }
@@ -2229,7 +2229,7 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        /** Запросить свежие дежурные обложки со всех камер системы для мультивью. */
+        /** Request fresh standby covers from all system cameras for multiview. */
         @JavascriptInterface
         fun refreshRemoteCovers(): Boolean {
             return try {
@@ -2245,7 +2245,7 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        /** Поставить зону на охрану или снять с охраны (зонированная охрана, ТЗ 5.11). */
+        /** Arm or disarm a zone (zoned guard, spec 5.11). */
         @JavascriptInterface
         fun setZoneGuard(zone: String, armed: Boolean): Boolean {
             return try { NativeBridge.setZoneGuard(zone, armed) } catch (e: Exception) {
@@ -2255,8 +2255,8 @@ class MainActivity : FragmentActivity() {
         }
 
         /**
-         * Назначение нового головного устройства по PIN системы.
-         * На время переключения (~5–15 с) управление частично деградировано: старый хаб ждёт подтверждения нового.
+         * Assigns a new head node using the system PIN.
+         * During the switch (~5–15 s), control is partially degraded: the old hub waits for the new one to acknowledge.
          */
         @JavascriptInterface
         fun assignNewHub(deviceId: String, pin: String): String {
@@ -2399,7 +2399,7 @@ class MainActivity : FragmentActivity() {
             } catch (e: Exception) { "" }
         }
 
-        /** Паспорт возможностей устройства: что умеет железо и где не хватает разрешения (ТЗ, п. 5.8). */
+        /** Device capability profile: hardware features and missing permissions (spec, sec. 5.8). */
         @JavascriptInterface
         fun getDeviceCapabilities(lang: String = "ru"): String {
             val ru = lang != "en"
@@ -2445,14 +2445,14 @@ class MainActivity : FragmentActivity() {
             runOnUiThread { storageFolderLauncher.launch(null) }
         }
 
-        /** Полный сброс системы (ТЗ, п. 5.15): останавливает фон, стирает ключи, настройки и опционально записи. */
+        /** Full system reset (spec, sec. 5.15): stops background work, wipes keys, settings, and optionally recordings. */
         @JavascriptInterface
         fun factoryReset(wipeMedia: Boolean) {
             NativeBridge.disarm()
             GuardEngine.stopSiren()
             GuardEngine.stopCamera()
-            // Снимаем все фоновые триггеры и туннели, чтобы устройство можно было без конфликтов
-            // перенести в другую квартиру или подключить к новой системе.
+            // Remove all background triggers and tunnels so the device can be moved
+            // to another apartment or joined to a new system without conflicts.
             GuardService.stop(this@MainActivity)
             GuardWatchdog.cancel(this@MainActivity)
             (getSystemService(Context.JOB_SCHEDULER_SERVICE) as android.app.job.JobScheduler).cancel(4177)

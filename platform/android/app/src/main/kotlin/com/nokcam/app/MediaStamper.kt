@@ -14,8 +14,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Вшивает в JPEG-снимок дату, время и название места (ТЗ, п. 5.6):
- * файл остаётся понятным сам по себе вне приложения и вне Telegram.
+ * Burns the date, time, and place name into a JPEG snapshot (spec, sec. 5.6):
+ * the file remains self-explanatory outside the app and outside Telegram.
  */
 object MediaStamper {
     private const val TAG = "nokcam"

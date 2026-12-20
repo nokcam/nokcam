@@ -9,15 +9,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/** Живая проверка сопряжения, пинга и событий через P2P-туннель на реальном устройстве. */
+/** End-to-end test of pairing, ping, and events over the P2P tunnel on a real device. */
 @RunWith(AndroidJUnit4::class)
 class P2pTunnelTest {
 
     @Test
     fun cameraPairsAndSendsEventsThroughP2pTunnel() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        // Сбрасываем сохранённое сопряжение прошлых прогонов, чтобы фоновый restoreIfNeeded
-        // не пересоздал клиентский туннель на старый адрес «мозга» посреди сопряжения.
+        // Reset saved pairing from previous runs so background restoreIfNeeded
+        // does not recreate the client tunnel to the old brain address mid-pairing.
         ctx.getSharedPreferences(P2pTransport.PREFS, android.content.Context.MODE_PRIVATE)
             .edit().clear().commit()
         InstrumentationRegistry.getInstrumentation().runOnMainSync { GuardEngine.init(ctx) }
@@ -33,7 +33,7 @@ class P2pTunnelTest {
         val hubAddr = hub.optString("addr")
         assertTrue(hubAddr.isNotBlank())
 
-        // 192.0.2.1 — заведомо недоступный локальный адрес: сопряжение обязано пройти через P2P.
+        // 192.0.2.1 is an intentionally unreachable LAN address: pairing must go through P2P.
         val offer = JSONObject(NativeBridge.createPairingOffer())
         val pair = LanCameraClient.pair(ctx, "192.0.2.1", offer.optString("code"), "P2P-камера", hubAddr)
         assertTrue(
@@ -70,7 +70,7 @@ class P2pTunnelTest {
     @Test
     fun pingHubRejectsForeignEndpointOnSavedLanIp() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        // Ветка прямого LAN-пинга выполняется только при активном Wi-Fi на устройстве.
+        // The direct LAN ping branch runs only when Wi-Fi is active on the device.
         if (!GuardEngine.isOnWifi(ctx)) return
         ctx.getSharedPreferences(P2pTransport.PREFS, android.content.Context.MODE_PRIVATE)
             .edit().clear().commit()
@@ -84,7 +84,7 @@ class P2pTunnelTest {
         val hub = P2pTransport.ensureHub(ctx)
         assertTrue(hub.optBoolean("ok"))
 
-        // По 127.0.0.1:47833 отвечает локальный тестовый хаб, но с другим endpoint_id.
+        // 127.0.0.1:47833 answers with the local test hub, but with a different endpoint_id.
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, android.content.Context.MODE_PRIVATE)
         prefs.edit()
             .putString("hub_ip", "127.0.0.1")

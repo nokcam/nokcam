@@ -10,7 +10,7 @@ import android.os.Looper
 import android.util.Log
 import org.json.JSONObject
 
-/** Следит за роутером: после 10 минут устойчивого молчания поднимает аварийную сеть первым преемником. */
+/** Monitors the router: after 10 minutes of sustained outage, the first successor brings up the emergency network. */
 object PerimeterManager {
     private const val TAG = "nokcam"
     const val ROUTER_GRACE_MS = 10 * 60_000L
@@ -97,7 +97,7 @@ object PerimeterManager {
     private fun amFirstSuccessor(ctx: Context): Boolean {
         val sync = runCatching { JSONObject(NativeBridge.getHubSyncJson()) }.getOrNull() ?: return false
         val order = sync.optJSONArray("successor_order") ?: return false
-        if (order.length() == 0) return true // Мы единственный/головной узел
+        if (order.length() == 0) return true // We are the only / leader node
         val myId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("device_id", null)
         return myId != null && order.optString(0) == myId
     }

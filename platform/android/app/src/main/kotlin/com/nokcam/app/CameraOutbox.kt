@@ -7,8 +7,8 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Персистентная очередь событий камеры при обрыве связи с «мозгом» (ТЗ, 5.6).
- * Хранит до 20 последних событий с миниатюрами на диске и досылает их по восстановлении связи.
+ * Persistent queue of camera events when connectivity to the brain is lost (spec, 5.6).
+ * Stores up to 20 recent events with thumbnails on disk and resends them once connectivity is restored.
  */
 object CameraOutbox {
     private const val TAG = "nokcam"
@@ -58,7 +58,7 @@ object CameraOutbox {
     @Synchronized
     fun pendingCount(ctx: Context): Int = readAll(ctx).length()
 
-    /** Досылает накопленные события по порядку. При сетевом сбое останавливается и ждёт следующего цикла. */
+    /** Resends accumulated events in order. Stops on a network failure and waits for the next cycle. */
     @Synchronized
     fun flush(ctx: Context, sender: (seq: Long, kind: String, thumbPath: String) -> Boolean): Int {
         val list = readAll(ctx)

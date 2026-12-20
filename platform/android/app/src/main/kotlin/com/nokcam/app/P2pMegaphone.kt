@@ -10,9 +10,9 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Живой мегафон без сервера и без зависимости от WebRTC ICE/TURN (ТЗ 5.5).
- * Пока владелец удерживает кнопку, голос пишется фрагментами по 2 с и отправляется
- * на камеру через защищённый P2P-туннель (или LAN), где воспроизводится по очереди.
+ * Live megaphone without a server and without depending on WebRTC ICE/TURN (spec, 5.5).
+ * While the owner holds the button, voice is captured in 2-second chunks and sent
+ * to the camera over the encrypted P2P tunnel (or LAN), where it plays back in order.
  */
 object P2pMegaphone {
     private const val TAG = "nokcam"
@@ -65,7 +65,7 @@ object P2pMegaphone {
         activeDeviceId = null
     }
 
-    /** Вызывается на главном потоке: закрывает текущий фрагмент, сразу открывает следующий и отправляет в фоне. */
+    /** Called on the main thread: closes the current chunk, immediately opens the next one, and sends in the background. */
     private fun cutAndSend() {
         val ctx = appContext ?: return
         val device = targetDevice ?: return

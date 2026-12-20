@@ -15,7 +15,7 @@ import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** Проверяет автономное включение точки доступа через HotspotManager без диалогов и участия пользователя. */
+/** Verifies starting the Wi-Fi hotspot via HotspotManager autonomously, without dialogs or user interaction. */
 @RunWith(AndroidJUnit4::class)
 class HotspotManagerTest {
     private val tag = "HotspotTest"

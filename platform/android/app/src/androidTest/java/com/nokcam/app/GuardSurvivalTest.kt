@@ -10,7 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Проверяет регистрацию постоянного пробуждения по зарядке и работу сторожа фонового сервиса. */
+/** Verifies registration of the persistent wake-on-charge job and background guard service operation. */
 @RunWith(AndroidJUnit4::class)
 class GuardSurvivalTest {
     @Test

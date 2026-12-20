@@ -7,9 +7,9 @@ import com.jcraft.jsch.Session
 import java.io.ByteArrayOutputStream
 
 /**
- * Временный публичный HTTPS-туннель для живого просмотра по ссылке из Telegram (Б17).
- * Поднимается только по явному запросу владельца, без аккаунта и регистрации (Pinggy / localhost.run),
- * автоматически закрывается через 5 минут. Видеопоток идёт с головного устройства, сервис лишь проксирует байты.
+ * Temporary public HTTPS tunnel for live viewing via a Telegram link (B17).
+ * Started only at the owner's explicit request, with no account or registration (Pinggy / localhost.run),
+ * and closes automatically after 5 minutes. The video stream comes from the leader device; the service only proxies bytes.
  */
 object LiveTunnel {
     private const val TAG = "nokcam"
@@ -21,7 +21,7 @@ object LiveTunnel {
     fun isActive(): Boolean =
         session?.isConnected == true && System.currentTimeMillis() < expiresAtMs
 
-    /** Открывает туннель к локальному HTTP-серверу хаба и возвращает публичный HTTPS-адрес. */
+    /** Opens a tunnel to the hub's local HTTP server and returns the public HTTPS URL. */
     @Synchronized
     fun start(localPort: Int, ttlMs: Long = DEFAULT_TTL_MS): String? {
         stop()

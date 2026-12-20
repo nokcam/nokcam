@@ -21,7 +21,7 @@ import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** Живая проверка WebRTC через TURN-релей (coturn в Docker) локально или между двумя эмуляторами. */
+/** End-to-end test of WebRTC over a TURN relay (coturn in Docker) locally or between two emulators. */
 @RunWith(AndroidJUnit4::class)
 class WebRtcLoopbackTest {
     private val tag = "WebRtcLoopback"
@@ -73,7 +73,7 @@ class WebRtcLoopbackTest {
             while (frames < 120 && !isCameraIceConnected()) {
                 sendTestFrame(frames++)
             }
-            // После установки ICE продолжаем слать кадры ~30 к/с, чтобы зритель реально получил RTP-поток.
+            // After ICE connects, keep sending frames at ~30 fps so the viewer actually receives the RTP stream.
             repeat(75) {
                 sendTestFrame(frames++)
                 Thread.sleep(33)

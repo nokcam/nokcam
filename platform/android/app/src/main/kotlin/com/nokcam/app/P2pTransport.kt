@@ -5,9 +5,9 @@ import android.util.Log
 import org.json.JSONObject
 
 /**
- * Управление P2P-каналом между камерой и «мозгом» в разных сетях без VPS (ТЗ, 5.5).
- * Внутри — QUIC с NAT hole-punching (iroh) и зашифрованный релей n0, если прямой путь недоступен.
- * Все блокирующие вызовы выполнять только из фонового потока.
+ * Manages the P2P channel between a camera and the brain across different networks without a VPS (spec, 5.5).
+ * Uses QUIC with NAT hole-punching (iroh) and an encrypted n0 relay when a direct path is unavailable.
+ * All blocking calls must be made from a background thread.
  */
 object P2pTransport {
     private const val TAG = "nokcam"
@@ -17,7 +17,7 @@ object P2pTransport {
     @Volatile private var clientPort: Int = 0
     @Volatile private var appContext: Context? = null
 
-    /** Ранняя инициализация JNI-контекста для iroh-dns: обязательна до любого вызова туннелей из фона. */
+    /** Early JNI context initialization for iroh-dns: required before any background tunnel call. */
     fun init(ctx: Context) {
         appContext = ctx.applicationContext
         NativeBridge.initP2pContext(ctx.applicationContext)
@@ -29,7 +29,7 @@ object P2pTransport {
         WebRtcSession.setIceServersJson(prefs.getString("ice_servers_json", null))
     }
 
-    /** Сохранить параметры собственного релея и TURN из ответа VPS или SystemConfig. Возвращает true при смене релея. */
+    /** Saves own relay and TURN settings from a VPS response or SystemConfig. Returns true if the relay changed. */
     fun applyRelayConfig(ctx: Context, json: JSONObject): Boolean {
         val url = json.optString("relay_url", "").trim()
         val token = json.optString("relay_token", "").trim()
@@ -55,7 +55,7 @@ object P2pTransport {
         JSONObject().put("running", false)
     }
 
-    /** Статус клиентского узла (для сопряжения камеры/пульта, даже если рядом запущен хаб). */
+    /** Status of the client node (for camera/console pairing, even when a hub is also running locally). */
     fun clientStatus(): JSONObject = try {
         JSONObject(NativeBridge.getP2pClientStatus())
     } catch (e: Exception) {
@@ -87,8 +87,8 @@ object P2pTransport {
         NativeBridge.initP2pContext(ctx.applicationContext)
         synchronized(this) {
             if (hubAddrJson == clientHubJson && clientPort > 0) {
-                // Проверяем, что Rust-узел жив и слушает тот же порт: фоновое восстановление
-                // или смена адреса «мозга» могли пересоздать клиентский туннель.
+                // Verify the Rust node is alive and listening on the same port: background restore
+                // or a brain address change may have recreated the client tunnel.
                 val alive = clientStatus()
                 if (alive.optBoolean("running") && alive.optString("mode") == "client" &&
                     alive.optInt("local_port", 0) == clientPort
@@ -116,7 +116,7 @@ object P2pTransport {
         }
     }
 
-    /** Восстановить клиентский туннель после перезапуска процесса, если камера уже сопряжена. */
+    /** Restores the client tunnel after a process restart if the camera is already paired. */
     fun restoreIfNeeded(ctx: Context): Int {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val saved = prefs.getString("hub_p2p", null) ?: return 0
@@ -130,7 +130,7 @@ object P2pTransport {
     fun clientPeerAddrJson(): String? =
         NativeBridge.getP2pClientAddr().takeIf { it.isNotBlank() && it.startsWith("{") && !it.contains("\"error\"") }
 
-    /** Передать в iroh сигнал ConnectivityManager о смене Wi-Fi/4G без пересоздания QUIC-узла. */
+    /** Passes a ConnectivityManager network-change signal (Wi-Fi/4G) to iroh without recreating the QUIC endpoint. */
     fun notifyNetworkChange() {
         try {
             NativeBridge.notifyP2pNetworkChange()
@@ -139,7 +139,7 @@ object P2pTransport {
         }
     }
 
-    /** Открыть отдельный P2P-туннель с головного устройства к конкретной камере. */
+    /** Opens a separate P2P tunnel from the leader device to a specific camera. */
     fun ensurePeerTunnel(deviceId: String, peerAddrJson: String): Int {
         val ctx = appContext ?: return 0
         NativeBridge.initP2pContext(ctx)
@@ -159,7 +159,7 @@ object P2pTransport {
         try { NativeBridge.stopPeerTunnel(deviceId) } catch (_: Exception) {}
     }
 
-    /** Пересоздать клиентский туннель после потери сети (Wi-Fi/4G), когда старый QUIC-сокет завис. */
+    /** Recreates the client tunnel after a network loss (Wi-Fi/4G) when the old QUIC socket is stuck. */
     fun resetClient(ctx: Context, hubAddrJson: String): JSONObject {
         synchronized(this) {
             clientHubJson = null

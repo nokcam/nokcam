@@ -13,7 +13,7 @@ import java.io.InputStreamReader
 import java.net.ServerSocket
 import java.util.concurrent.ConcurrentHashMap
 
-/** Живая проверка подключения WebDAV-хранилища и копирования ролика из ядра на эмуляторе. */
+/** End-to-end test of connecting a WebDAV storage target and copying a clip from the core on an emulator. */
 @RunWith(AndroidJUnit4::class)
 class BackupTargetTest {
 
@@ -80,7 +80,7 @@ class BackupTargetTest {
                             s.getOutputStream().flush()
                         }
                     } catch (_: Exception) {
-                        // Соединение закрыто клиентом.
+                        // Connection closed by the client.
                     }
                 }.start()
             }

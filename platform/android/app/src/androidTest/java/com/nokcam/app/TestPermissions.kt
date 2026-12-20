@@ -4,7 +4,7 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 
-/** Выдача runtime-разрешений в инструментальных тестах: Gradle UTP переустанавливает APK и сбрасывает их. */
+/** Grants runtime permissions in instrumented tests: Gradle UTP reinstalls the APK and resets them. */
 object TestPermissions {
     fun grantCameraAndMicrophone(ctx: Context) {
         grant(
@@ -25,8 +25,8 @@ object TestPermissions {
 
     private fun grant(ctx: Context, vararg perms: String) {
         val pkg = ctx.packageName
-        // Вызов UiAutomation.grantRuntimePermission из фонового потока на MIUI/Android 13
-        // может упасть с already registered, поэтому используем shell pm grant + ожидание применения.
+        // Calling UiAutomation.grantRuntimePermission from a background thread on MIUI/Android 13
+        // can fail with "already registered", so use shell pm grant and wait for it to take effect.
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         val pfd = automation.executeShellCommand(perms.joinToString("; ") { "pm grant $pkg $it" })
         ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().use { it.readText() }

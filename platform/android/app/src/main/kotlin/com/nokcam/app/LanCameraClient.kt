@@ -10,9 +10,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Клиент камеры: сопряжение с «мозгом» и отправка событий/миниатюр.
- * Сначала пробует прямой адрес в локальной сети; если «мозг» в другой сети или за NAT —
- * автоматически использует зашифрованный P2P-туннель (ТЗ, 5.5).
+ * Camera client: pairs with the "brain" (hub) and sends events/thumbnails.
+ * Tries the direct LAN address first; if the hub is on another network or behind NAT,
+ * automatically uses the encrypted P2P tunnel (spec, sec. 5.5).
  */
 object LanCameraClient {
     private const val TAG = "nokcam"
@@ -28,12 +28,12 @@ object LanCameraClient {
         pool: String? = null,
         preferredDeviceId: String? = null,
     ): JSONObject {
-        // Поднимаем P2P-клиент заранее, чтобы передать «мозгу» наш настоящий публичный ключ и p2p_addr.
-        // Даже при вводе кода вручную или поиске через NSD камера получает адрес для прямого P2P-эфира.
+        // Start the P2P client upfront so we can hand the hub our real public key and p2p_addr.
+        // Even with manual code entry or NSD discovery, the camera gets an address for direct P2P streaming.
         P2pTransport.ensureClient(ctx, p2pAddrJson.orEmpty())
         if (p2pAddrJson?.contains("\"Relay\"") == true) {
-            // При сопряжении с удалённым хабом (4G) ждём выбора собственного релея (до 2,5 с),
-            // чтобы в реестр хаба не уходил «сырой» адрес только с локальным IP до готовности релея.
+            // When pairing with a remote hub (4G), wait for our own relay selection (up to 2.5 s)
+            // so the hub registry does not receive a raw local-IP-only address before the relay is ready.
             val waitUntil = System.currentTimeMillis() + 2_500L
             while (System.currentTimeMillis() < waitUntil) {
                 val cur = P2pTransport.clientPeerAddrJson() ?: break
@@ -59,7 +59,7 @@ object LanCameraClient {
         var res = if (hubIp.isNotBlank()) {
             postJson("http://$hubIp:${LanHubServer.PORT}/pair", body, null, timeoutMs = 1_800)
         } else if (GuardEngine.isOnWifi(ctx)) {
-            // В одной Wi-Fi достаточно ввести только 6-значный код: ищем хаб через NSD/mDNS.
+            // On the same Wi-Fi, entering just the 6-digit code is enough: discover the hub via NSD/mDNS.
             val discovered = discoverHubIp(ctx, 2_500L)
             if (discovered != null) {
                 Log.i(TAG, "Хаб найден в локальной сети через NSD: $discovered")
@@ -72,8 +72,8 @@ object LanCameraClient {
         }
         var usedP2p = false
         if (!res.optBoolean("ok") && !p2pAddrJson.isNullOrBlank()) {
-            // За время ожидания LAN-таймаута фоновый цикл мог переключить клиентский узел —
-            // перед самым запросом берём актуальный живой порт именно для этого адреса «мозга».
+            // During the LAN timeout the background loop may have restarted the client node —
+            // fetch the current live port for this hub address right before sending.
             val activePort = P2pTransport.ensureClient(ctx, p2pAddrJson).optInt("port", 0)
             if (activePort > 0) {
                 Log.i(TAG, "Прямой адрес «мозга» недоступен — пробуем через P2P-туннель")
@@ -113,7 +113,7 @@ object LanCameraClient {
                 res.optString("hub_endpoint_id").takeIf { it.isNotBlank() }?.let {
                     editor.putString("hub_endpoint_id", it)
                 }
-                // Сохраняем адреса остальных камер системы для прямого P2P-взаимодействия без посредника.
+                // Save the other system cameras' addresses for direct P2P communication without a middleman.
                 ticket.optJSONArray("peers")?.let { peers ->
                     editor.putString("peer_directory", peers.toString())
                 }
@@ -148,16 +148,16 @@ object LanCameraClient {
     fun isPaired(ctx: Context): Boolean {
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         if (prefs.getString("hub_ip", null) != null) return true
-        // При сопряжении по P2P без общего Wi-Fi или после авто-failover hub_ip может быть пустым.
+        // After P2P pairing without a shared Wi-Fi or after an automatic failover, hub_ip may be empty.
         if (prefs.getString("local_role", "Hub") != "Camera") return false
         return !SecretStore(ctx).getSecret("hub_shared_secret").isNullOrBlank() ||
             !prefs.getString("hub_endpoint_id", "").isNullOrBlank()
     }
 
     /**
-     * Локальный сетевой отпечаток для подсказки объекта (мультиобъектность 0.1).
-     * Использует только IPv4-адрес шлюза текущей сети из LinkProperties — геолокация
-     * и разрешение на чтение SSID/BSSID не требуются.
+     * Local network fingerprint for site hinting (multi-site 0.1).
+     * Uses only the current network's IPv4 gateway from LinkProperties — no location
+     * or SSID/BSSID read permission is required.
      */
     fun currentNetworkHint(ctx: Context): JSONObject {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -183,7 +183,7 @@ object LanCameraClient {
             .put("gateway_ip", gateway)
     }
 
-    /** Для роли Console: получить состояние и список камер с головного устройства по LAN или P2P. */
+    /** For the Console role: fetch state and camera list from the head node over LAN or P2P. */
     fun fetchHubState(ctx: Context): JSONObject {
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         val hub = JSONObject()
@@ -199,10 +199,10 @@ object LanCameraClient {
         ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
-    /** Вызов на подключённой камере с головного устройства: LAN напрямую или через P2P-туннель. */
+    /** Call a connected camera from the head node: direct LAN or via the P2P tunnel. */
     fun callCamera(ctx: Context, device: JSONObject, path: String, body: JSONObject, secret: String): JSONObject {
         if (path.startsWith("/remote/") && !body.has("hub_epoch")) {
-            // Подписываем команду эпохой и ID отправителя, чтобы камера могла отсеять старый хаб (fencing).
+            // Stamp the command with the epoch and sender ID so the camera can reject an old hub (fencing).
             val sync = JSONObject(NativeBridge.getHubSyncJson())
             val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             body.put("hub_epoch", sync.optLong("epoch", 1L))
@@ -212,7 +212,7 @@ object LanCameraClient {
         val ip = device.optString("address", "").takeIf {
             it.isNotBlank() && it != "127.0.0.1" && it != "localhost" && it != LanHubServer.localIp
         }
-        // Если устройство не в Wi-Fi (например, «мозг» ушёл на 4G), не ждём 20-секундного таймаута LAN.
+        // If the device is not on Wi-Fi (e.g. the hub switched to 4G), skip the 20-second LAN timeout.
         val onWifi = GuardEngine.isOnWifi(ctx)
         if (ip != null && onWifi) {
             val res = LinkQualityMonitor.measure(id) {
@@ -230,11 +230,11 @@ object LanCameraClient {
         return JSONObject().put("ok", false).put("error", "Камера недоступна по сети")
     }
 
-    /** Потоковая отправка склеенного ролика на головное устройство для пересылки в Telegram. */
+    /** Stream-uploads the merged clip to the head node for forwarding to Telegram. */
     fun uploadEventVideo(ctx: Context, file: File, alertId: String): Boolean =
         uploadVideoStream(ctx, file, "/remote/event_video", mapOf("X-Nokcam-Alert-Id" to alertId))
 
-    /** Потоковая отправка живого 15-секундного фрагмента по кнопке «Вживую» из Telegram (Б17). */
+    /** Stream-uploads a live 15-second clip on the "Live" button from Telegram (B17). */
     fun uploadLiveClip(ctx: Context, file: File): Boolean {
         val deviceId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             .getString("device_id", "cam") ?: "cam"
@@ -286,7 +286,7 @@ object LanCameraClient {
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         val store = SecretStore(ctx)
         store.getSecret("hub_shared_secret")?.takeIf { it.isNotBlank() }?.let { return it }
-        // Однократная миграция ключа из старых открытых настроек в Keystore.
+        // One-time migration of the key from legacy plaintext preferences into the Keystore.
         return prefs.getString("shared_secret", null)?.takeIf { it.isNotBlank() }?.also {
             store.putSecret("hub_shared_secret", it)
             prefs.edit().remove("shared_secret").apply()
@@ -300,7 +300,7 @@ object LanCameraClient {
         val seq = CameraOutbox.nextSeq(app)
         Thread {
             try {
-                // Ответ на адресный снимок из Telegram отправляем сразу, не дожидаясь досылки старой очереди.
+                // Send the response to a targeted Telegram snapshot immediately, without waiting for the old backlog to flush.
                 if (kind == "snapshot" && sendEventNow(app, seq, kind, thumbFile)) {
                     prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
                 } else {
@@ -333,7 +333,7 @@ object LanCameraClient {
             .put("event_seq", seq)
             .put("kind", kind)
             .put("thumb_b64", b64)
-        // При работе через 4G/чужую сеть hub_ip может быть пустым или устаревшим — сразу идём в P2P-туннель.
+        // On 4G or another network, hub_ip may be empty or stale — go straight to the P2P tunnel.
         var res = if (!hubIp.isNullOrBlank() && GuardEngine.isOnWifi(ctx)) {
             postJson("http://$hubIp:${LanHubServer.PORT}/event", body, secret, timeoutMs = 1_800)
         } else {
@@ -357,7 +357,7 @@ object LanCameraClient {
         val app = ctx.applicationContext
         val prefs = app.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         if (!isPaired(app)) return false
-        // Во время активного эфира сам видеопоток подтверждает живость канала — не мешаем ему лишними пингами.
+        // During an active live stream, the video stream itself proves the channel is alive — do not interfere with extra pings.
         if (H264StreamSession.active) {
             prefs.edit().putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
             return true
@@ -369,7 +369,7 @@ object LanCameraClient {
         val localArmed = try {
             org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off") != "off"
         } catch (e: Exception) { false }
-        // Лёгкая телеметрия камеры для сводного /status на хабе (заряд, температура, свободное место, модель, объективы).
+        // Lightweight camera telemetry for the hub's aggregated /status (battery, temperature, free storage, model, lenses).
         val telemetry = try {
             val pwr = GuardEngine.readPowerStatus()
             val lenses = GuardEngine.listCameras().map { cam ->
@@ -405,7 +405,7 @@ object LanCameraClient {
             pingBase("http://$hubIp:${LanHubServer.PORT}", 1_800)?.let { resp ->
                 val responderId = resp.optString("hub_endpoint_id", "")
                 if (knownHubId.isNotEmpty() && responderId.isNotEmpty() && responderId != knownHubId) {
-                    // Роутер выдал старый IP хаба другому устройству — не принимаем его за наш «мозг».
+                    // The router reassigned the hub's old IP to another device — do not treat it as our hub.
                     Log.w(TAG, "По адресу $hubIp отвечает другой узел ($responderId) — сбрасываем устаревший hub_ip")
                     prefs.edit().remove("hub_ip").apply()
                     false
@@ -423,9 +423,9 @@ object LanCameraClient {
                     syncJson = it; true
                 } ?: false
                 if (!ok) {
-                    // Не уничтожаем P2P-узел при единичном таймауте: iroh сам мигрирует
-                    // между Wi-Fi и 4G и переподключается через релеи. Пересоздание узла
-                    // здесь обрывало живую миграцию и превращало моргание сети в долгий разрыв.
+                    // Do not destroy the P2P node on a single timeout: iroh migrates between
+                    // Wi-Fi and 4G and reconnects via relays on its own. Recreating the node here
+                    // interrupted live migration and turned a brief network blip into a long outage.
                     Log.w(TAG, "P2P-пинг до «мозга» не прошёл — узел сохранён, повторим на следующем тике")
                 }
             }
@@ -466,8 +466,8 @@ object LanCameraClient {
         json.optString("hub_endpoint_id").takeIf { it.isNotBlank() }?.let {
             editor.putString("hub_endpoint_id", it)
         }
-        // Если «мозг» перезапустился или сменил NAT-порт (Wi-Fi ↔ 4G), его ответ /ping
-        // приносит свежий P2P-адрес — пересоздаём клиентский туннель без повторного сопряжения.
+        // If the hub restarted or changed its NAT port (Wi-Fi <-> 4G), its /ping response
+        // carries a fresh P2P address — recreate the client tunnel without re-pairing.
         json.optString("p2p_addr").takeIf { it.startsWith("{") && it.contains("\"id\"") }?.let { freshHubP2p ->
             val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             if (prefs.getString("hub_p2p", "") != freshHubP2p) {
@@ -484,7 +484,7 @@ object LanCameraClient {
             val list = (0 until arr.length()).map { arr.getString(it) }
             editor.putString("successor_order", org.json.JSONArray(list).toString())
         }
-        // Обновляем список соседних камер: уже подключённые устройства узнают о новых камерах без повторного сопряжения.
+        // Update the peer camera list: already connected devices learn about new cameras without re-pairing.
         json.optJSONArray("devices")?.let { arr ->
             val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             val localId = prefs.getString("device_id", "").orEmpty()
@@ -503,7 +503,7 @@ object LanCameraClient {
         editor.apply()
     }
 
-    /** Ищет хаб в локальной Wi-Fi сети через системный NsdManager (API 24+). */
+    /** Discovers the hub on the local Wi-Fi network via the system NsdManager (API 24+). */
     private fun discoverHubIp(ctx: Context, timeoutMs: Long): String? {
         val mgr = try {
             ctx.getSystemService(Context.NSD_SERVICE) as? android.net.nsd.NsdManager

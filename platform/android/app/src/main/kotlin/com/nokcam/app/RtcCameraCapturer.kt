@@ -31,9 +31,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Аппаратный захват камеры для WebRTC: CameraX Preview отдаёт кадры напрямую в GPU-текстуру
- * SurfaceTextureHelper, минуя Bitmap и попиксельную конвертацию цвета на процессоре.
- * Конвейер CameraX -> SurfaceTextureHelper -> MediaCodec (H.264) работает на графическом ядре.
+ * Hardware camera capture for WebRTC: CameraX Preview delivers frames directly into a SurfaceTextureHelper
+ * GPU texture, bypassing Bitmaps and per-pixel CPU color conversion.
+ * The CameraX -> SurfaceTextureHelper -> MediaCodec (H.264) pipeline runs on the GPU.
  */
 @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
 class RtcCameraCapturer(
@@ -113,7 +113,7 @@ class RtcCameraCapturer(
                     }
                     val tex = frame.buffer as? TextureBufferImpl
                     if (tex != null) {
-                        // Поворот на -90° вокруг центра переводит альбомный сенсор в вертикальный буфер без искажения пропорций.
+                        // A -90-degree rotation around the center maps the landscape sensor into a portrait buffer without distortion.
                         val portrait = sensorRotationDegrees % 180 != 0
                         val rotated = tex.applyTransformMatrix(
                             rotationMatrix(0),
@@ -129,7 +129,7 @@ class RtcCameraCapturer(
                 }
 
                 val selector = buildSelector(camProvider)
-                // CameraX ожидает разрешение в координатах сенсора (всегда альбомные).
+                // CameraX expects the resolution in sensor coordinates (always landscape).
                 val longSide = maxOf(width, height)
                 val shortSide = minOf(width, height)
                 val resolutionSelector = ResolutionSelector.Builder()
@@ -207,7 +207,7 @@ class RtcCameraCapturer(
                 null
             }
         } catch (e: UnsupportedOperationException) {
-            // applicationContext не привязан к дисплею на Android 11+ — берём системный WindowManager.
+            // applicationContext is not bound to a display on Android 11+ — use the system WindowManager.
             null
         } ?: @Suppress("DEPRECATION") wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
         if (rotation == Surface.ROTATION_0 &&

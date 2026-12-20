@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Проверяет, что база устройств и правила производителей упакованы в APK и корректно читаются. */
+/** Verifies that the device database and OEM rules are packaged in the APK and read correctly. */
 @RunWith(AndroidJUnit4::class)
 class DeviceAdvisorTest {
     @Test

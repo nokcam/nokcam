@@ -11,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.TimeZone
 
-/** Сбор аппаратного профиля устройства для адаптивного конфига от координатора (ТЗ, 4.2 и 4.5). */
+/** Collects the device hardware profile for adaptive configuration from the coordinator (spec, 4.2 and 4.5). */
 object DeviceCapabilities {
     fun freeStorageMb(): Long {
         val stat = StatFs(Environment.getDataDirectory().path)

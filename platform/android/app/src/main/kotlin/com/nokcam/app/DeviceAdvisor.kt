@@ -11,7 +11,7 @@ import android.util.Log
 import org.json.JSONObject
 import java.io.File
 
-/** Сопоставляет устройство с базой моделей и правил производителя, подсказывает настройки фоновой работы. */
+/** Maps the device to the model database and OEM rules, suggesting background operation settings. */
 object DeviceAdvisor {
     private const val TAG = "nokcam"
     @Volatile private var index: JSONObject? = null
@@ -82,7 +82,7 @@ object DeviceAdvisor {
             .put("rooted", detectRoot())
     }
 
-    /** Анонимный технический отчёт по явному запросу пользователя: без IP, серийников, имён мест и секретов. */
+    /** Anonymous technical report upon explicit user request: no IPs, serial numbers, place names, or secrets. */
     fun diagnosticReportJson(ctx: Context): JSONObject {
         val adv = adviceJson(ctx)
         val soc = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE
@@ -112,7 +112,7 @@ object DeviceAdvisor {
         return Build.TAGS?.contains("test-keys") == true
     }
 
-    /** Открывает экран автозапуска, оверлея, полноэкранных вызовов или батареи с безопасным откатом. */
+    /** Opens autostart, overlay, full-screen intent, or battery settings with a safe fallback. */
     fun openOemSettings(ctx: Context, kind: String): Boolean {
         loadAssets(ctx)
         val family = adviceJson(ctx).optString("family")
@@ -168,7 +168,7 @@ object DeviceAdvisor {
             }
         }
 
-        // Сначала пробуем OEM-компонент из правил, затем запасные activity (по мотивам AutoStarter).
+        // Try the OEM component from the rules first, then fallback activities (inspired by AutoStarter).
         val candidates = mutableListOf<String>()
         val primary = rule?.optString(if (kind == "autostart") "autostart_intent" else "battery_intent").orEmpty()
         if (primary.contains("/")) candidates.add(primary)

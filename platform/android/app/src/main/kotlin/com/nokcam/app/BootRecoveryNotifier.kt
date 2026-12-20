@@ -11,10 +11,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
 /**
- * Полноэкранный вызов для восстановления охраны на Android 14/15+:
- * из BOOT_COMPLETED запуск FGS типа camera/microphone запрещён, поэтому система
- * на короткое время выводит окно приложения поверх блокировки, откуда GuardService
- * стартует легально, а затем окно сворачивается и экран гаснет.
+ * Full-screen intent for guard recovery on Android 14/15+:
+ * starting a camera/microphone FGS from BOOT_COMPLETED is forbidden, so the system
+ * briefly brings the app window above the lock screen, where GuardService
+ * starts legally, and then the window minimizes and the screen turns off.
  */
 object BootRecoveryNotifier {
     private const val TAG = "nokcam"
@@ -27,7 +27,7 @@ object BootRecoveryNotifier {
         return nm.canUseFullScreenIntent()
     }
 
-    /** Срочное уведомление BOOT-01 до первой разблокировки PIN после перезагрузки. */
+    /** Urgent BOOT-01 notification before the first PIN unlock after a reboot. */
     fun notifyLockedBoot(ctx: Context) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

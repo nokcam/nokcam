@@ -15,7 +15,7 @@ import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 
-/** Супераварийный канал без интернета: исходящие SMS, голосовой звонок и входящие SMS-команды. */
+/** Last-resort offline channel: outgoing SMS, voice call, and incoming SMS commands. */
 object EmergencyCellular {
     private const val TAG = "nokcam"
     const val RATE_LIMIT_MS = 15 * 60_000L
@@ -40,16 +40,16 @@ object EmergencyCellular {
         )
     }
 
-    @Suppress("DEPRECATION") // Нужен синхронный снимок сетей без регистрации колбэка.
+    @Suppress("DEPRECATION") // Synchronous network snapshot is required without registering a callback.
     fun hasInternet(ctx: Context): Boolean {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        // VALIDATED отличает реальный выход в интернет от подключения к роутеру без WAN или точке доступа.
+        // VALIDATED distinguishes real internet access from a router without WAN or a local hotspot.
         return cm.allNetworks.any { net ->
             cm.getNetworkCapabilities(net)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
         }
     }
 
-    /** Отправка аварийного SMS и/или звонка, если функция включена и есть сотовая сеть без интернета. */
+    /** Sends an emergency SMS and/or places a call if the feature is enabled and cellular service is available without internet. */
     @SuppressLint("MissingPermission")
     fun sendEmergencyAlert(ctx: Context, placeName: String, reason: String) {
         val cfg = readConfig(ctx)
@@ -114,7 +114,7 @@ object EmergencyCellular {
 
     private fun normalizeNumber(raw: String): String = raw.filter { it.isDigit() }
 
-    /** Возвращает текст ответа на команду STATUS / ARM / DISARM <пин> или null, если SMS следует игнорировать. */
+    /** Returns the reply text for a STATUS / ARM / DISARM <pin> command, or null if the SMS should be ignored. */
     fun handleCommand(ctx: Context, rawSender: String, rawBody: String): String? {
         val cfg = readConfig(ctx)
         if (!cfg.enabled || cfg.trustedNumbers.isEmpty()) return null
@@ -165,7 +165,7 @@ object EmergencyCellular {
     }
 }
 
-/** Принимает команды STATUS / ARM / DISARM <пин> только с доверенных номеров. */
+/** Accepts STATUS / ARM / DISARM <pin> commands only from trusted numbers. */
 class SmsCommandReceiver : BroadcastReceiver() {
     private val tag = "nokcam"
 

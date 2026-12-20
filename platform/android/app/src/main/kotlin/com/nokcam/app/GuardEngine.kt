@@ -15,14 +15,14 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Общий движок охраны на уровне приложения: владеет камерой, сиреной и опросом Telegram.
- * Переживает закрытие MainActivity, чтобы охрана и сирена не зависели от открытого WebView.
+ * App-wide guard engine: owns the camera, siren, and Telegram polling.
+ * Survives MainActivity closure so guard and siren do not depend on an open WebView.
  */
 @SuppressLint("StaticFieldLeak")
 object GuardEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
-    // Отдельный поток для long polling Telegram: ожидание getUpdates до 15 с не должно задерживать тревоги и P2P на ioExecutor.
+    // Dedicated thread for Telegram long polling: waiting up to 15 s on getUpdates must not delay alerts and P2P on ioExecutor.
     private val tgExecutor = Executors.newSingleThreadExecutor()
     private var appContext: Context? = null
     private var cameraController: CameraController? = null
@@ -36,7 +36,7 @@ object GuardEngine {
     private val soundMonitor = SoundLevelMonitor { db, hour ->
         val spike = NativeBridge.processSoundLevel(db, hour)
         if (spike) {
-            // Шорох ночью: подсвечиваем сцену фонариком на 7 с, чтобы детектор увидел движение.
+            // Rustle at night: light up the scene with the flashlight for 7 s so the detector can see motion.
             setTorch(true, 7_000L)
         }
     }
@@ -52,7 +52,7 @@ object GuardEngine {
     @Volatile private var lastTgOkAt = 0L
     @Volatile private var lastTgError: String? = null
 
-    // Последний кадр превью для сеанса «Вживую» (ТЗ, п. 5.5).
+    // Latest preview frame for the live view session (spec, sec. 5.5).
     @Volatile private var latestLiveJpeg: ByteArray? = null
     @Volatile private var latestLiveAtMs = 0L
     @Volatile private var liveSessionActive = false
@@ -81,7 +81,7 @@ object GuardEngine {
         updateSmoothLoop()
     }
 
-    /** Плавное цветное превью главного экрана через MJPEG: 20 к/с на нормальном железе, 6 к/с на слабом. */
+    /** Smooth color home-screen preview via MJPEG: 20 fps on normal hardware, 6 fps on low-end. */
     fun isHomePreviewActive(): Boolean = homePreviewActive
 
     fun setHomePreviewActive(active: Boolean) {
@@ -90,18 +90,18 @@ object GuardEngine {
         updateSmoothLoop()
     }
 
-    /** Локальный MJPEG-стрим WebView приостанавливается при выключенном экране или сворачивании. */
+    /** Local WebView MJPEG stream is paused when the screen is off or the app is minimized. */
     fun setLocalMjpegActive(active: Boolean) {
         localMjpegActive = active
         updateSmoothLoop()
     }
 
-    // Локальное превью нужно только когда Activity на переднем плане и экран включён.
-    // Иначе за погашенным экраном продолжает крутиться чтение Bitmap и сжатие JPEG 20 к/с.
+    // Local preview is needed only when the Activity is in the foreground with the screen on.
+    // Otherwise Bitmap reads and 20 fps JPEG compression keep running behind the turned-off screen.
     private fun isHomePreviewNeeded(): Boolean = homePreviewActive && uiForeground
 
     private fun updateSmoothLoop() {
-        // При аппаратном захвате WebRTC или H.264 кадры идут напрямую из CameraX, без чтения Bitmap в UI-потоке.
+        // With WebRTC or H.264 hardware capture, frames come straight from CameraX without reading Bitmaps on the UI thread.
         val hardwareActive = WebRtcSession.isHardwareCaptureActive() || H264StreamSession.active
         val rtcNeedsCpuFallback = WebRtcSession.isOutgoingActive() && !hardwareActive
         val shouldRun = (isHomePreviewNeeded() || liveSessionActive || rtcNeedsCpuFallback) && hasCameraPermission()
@@ -132,7 +132,7 @@ object GuardEngine {
                             if (scaled !== bmp) scaled.recycle()
                         }
                     } catch (e: java.util.concurrent.TimeoutException) {
-                        // Камера ещё не успела отдать первый кадр после старта — повторим на следующем тике.
+                        // Camera has not delivered the first frame since start yet — retry on the next tick.
                     } catch (e: Exception) {
                         Log.w("nokcam", "Не удалось снять кадр превью", e)
                     }
@@ -156,7 +156,7 @@ object GuardEngine {
     @Volatile var clockSkewMs = 0L
         private set
 
-    /** Сверка часов устройства с заголовком Date сервера (ТЗ, п. 3.3 и 5.10 TIME-01). */
+    /** Checks device clock against the server's Date header (spec, sec. 3.3 and 5.10 TIME-01). */
     private fun checkClockSkew(ctx: Context) {
         try {
             val conn = java.net.URL("https://api.telegram.org").openConnection() as java.net.HttpURLConnection
@@ -178,7 +178,7 @@ object GuardEngine {
         }
     }
 
-    /** Резолвим api.telegram.org штатным API Android: системный getaddrinfo из Rust сбоит после переподключения Wi-Fi. */
+    /** Resolve api.telegram.org via the Android API: Rust's system getaddrinfo fails after Wi-Fi reconnects. */
     private fun ensureTelegramIp() {
         val now = System.currentTimeMillis()
         if (cachedTgIp != null && now - cachedTgIpAt < 5 * 60_000L) return
@@ -229,12 +229,12 @@ object GuardEngine {
         NativeBridge.initRuntime(File(app.filesDir, "events").absolutePath, flash)
         P2pTransport.init(app)
         registerNetworkMonitor(app)
-        // WebRTC инициализируется лениво при первом открытии «Вживую», чтобы не держать нативный стек в памяти на 2 ГБ устройствах.
+        // WebRTC is initialized lazily on the first live view to avoid keeping the native stack in memory on 2 GB devices.
 
         val owner = ServiceLifecycleOwner().also { it.start() }
         serviceOwner = owner
         val pv = PreviewView(app).apply {
-            // COMPATIBLE (TextureView): быстрый getBitmap без блокировки главного потока PixelCopy.
+            // COMPATIBLE (TextureView): fast getBitmap without blocking the main thread on PixelCopy.
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             visibility = android.view.View.GONE
         }
@@ -275,9 +275,9 @@ object GuardEngine {
                 LanCameraClient.sendEvent(app, "motion", thumb)
             },
             onPreviewFrame = { base64, motion ->
-                // Кадры анализатора (ч/б 160×90) идут только в сетку масок зон и детектор.
-                // Буфер latestLiveJpeg заполняется исключительно цветным циклом PreviewView,
-                // иначе в эфире чередуются цветные и ч/б кадры разного масштаба и ориентации.
+                // Analyzer frames (B&W 160x90) go only to the zone mask grid and detector.
+                // The latestLiveJpeg buffer is filled exclusively by the color PreviewView loop;
+                // otherwise the stream alternates color and B&W frames at different scales and orientations.
                 mainHandler.post {
                     webView?.evaluateJavascript(
                         "window.onPreviewFrame && window.onPreviewFrame('$base64', $motion)",
@@ -294,7 +294,7 @@ object GuardEngine {
         }
         started = true
         motionMonitor = MotionSensorMonitor(app) { alertId ->
-            // Камеру тронули или ударили: подсвечиваем сцену, делаем снимок и запускаем запись.
+            // Camera was touched or hit: light up the scene, take a snapshot, and start recording.
             cameraController?.let { controller ->
                 controller.setTorch(true, 5_000L)
                 controller.takeManualSnapshot { file ->
@@ -355,7 +355,7 @@ object GuardEngine {
         cameraController?.takeManualSnapshot(onSaved)
     }
 
-    /** Копия последнего 15-секундного сегмента кольцевого буфера для отправки живого фрагмента в Telegram (Б17). */
+    /** Copy of the latest 15-second ring buffer segment to send a live clip to Telegram (B17). */
     fun captureLiveClipCopy(): java.io.File? {
         val ctx = appContext ?: return null
         val src = cameraController?.latestRingSegment() ?: return null
@@ -366,17 +366,17 @@ object GuardEngine {
         }.getOrNull()
     }
 
-    /** Текущий кадр PreviewView для лёгкой обложки на главной (вызывать из главного потока). */
+    /** Current PreviewView frame for the lightweight home cover (must be called on the main thread). */
     fun currentPreviewBitmap(): android.graphics.Bitmap? = previewView?.bitmap
 
-    /** Уведомить открытый WebView об успешном сопряжении из debug-эндпоинта стенда. */
+    /** Notify the open WebView of a successful pairing from the test stand debug endpoint. */
     fun notifyLanPaired(res: org.json.JSONObject) {
         webView?.post {
             webView?.evaluateJavascript("window.onLanPaired && window.onLanPaired($res)", null)
         }
     }
 
-    /** Преемник уступил роль вышестоящему хабу: переключаем настройки и возвращаем клиентский туннель. */
+    /** Successor stepped down to a senior hub: update settings and restore the client tunnel. */
     fun onSteppedDownToCamera(ctx: Context) {
         ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             .edit().putString("local_role", "Camera").putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
@@ -391,7 +391,7 @@ object GuardEngine {
     private var pendingLocalArm: Runnable? = null
     @Volatile private var armGeneration = 0L
 
-    /** Отложенная постановка локальной камеры после выхода владельца. Любая команда «Снять» отменяет её. */
+    /** Delayed local camera arming after the owner leaves. Any disarm command cancels it. */
     fun scheduleLocalArm(delayMs: Long) {
         synchronized(pendingArmLock) {
             cancelPendingLocalArmLocked()
@@ -419,12 +419,12 @@ object GuardEngine {
         pendingLocalArm = null
     }
 
-    /** Снять охрану на текущем узле, отменить отложенную постановку и разослать снятие всем камерам. */
+    /** Disarm the current node, cancel pending local arm, and broadcast disarm to all cameras. */
     fun disarmAll(ctx: Context) {
         setGuardEverywhere(ctx, armed = false, localDelaySecs = 0)
     }
 
-    /** Предупреждение владельцу: камера снялась с охраны без разрешённой команды. */
+    /** Warn the owner: the camera was disarmed without an authorized command. */
     fun warnUnauthorizedDisarm(ctx: Context, deviceName: String) {
         val token = SecretStore(ctx).getToken() ?: return
         val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
@@ -432,7 +432,7 @@ object GuardEngine {
         sendTg(ctx, token, ownerId, "⚠️ Камера «$deviceName» снята с охраны без команды владельца. Проверьте устройство.", tech = false)
     }
 
-    /** Разрешено ли на этой камере локальное снятие охраны (по умолчанию выключено). */
+    /** Whether local disarm is allowed on this camera (disabled by default). */
     fun isLocalDisarmAllowed(ctx: Context): Boolean =
         ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("allow_local_disarm", false)
 
@@ -440,7 +440,7 @@ object GuardEngine {
         ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).edit().putBoolean("allow_local_disarm", allowed).apply()
     }
 
-    /** Режим обманки: на экране камеры «снята», а ядро продолжает охранять после команды хаба. */
+    /** Decoy mode: the camera screen shows "disarmed" while the core keeps guarding after the hub command. */
     fun isDecoyDisarmed(ctx: Context): Boolean =
         ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("decoy_disarmed", false)
 
@@ -450,7 +450,7 @@ object GuardEngine {
 
     private var aiEventCounter = 0
 
-    /** Локальный ИИ-фильтр «человек / питомец» (Б8): выключен по умолчанию, работает только по событиям. */
+    /** Local AI "person / pet" filter (B8): disabled by default, runs only on events. */
     fun isAiFilterEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("ai_filter_enabled", false)
 
@@ -459,7 +459,7 @@ object GuardEngine {
         if (!enabled) AiEventClassifier.reset()
     }
 
-    /** Поставить или снять охрану на всех камерах системы и на локальном узле. */
+    /** Arm or disarm all system cameras and the local node. */
     fun setGuardEverywhere(ctx: Context, armed: Boolean, localDelaySecs: Int): org.json.JSONObject {
         cancelPendingLocalArm()
         if (!armed) {
@@ -483,7 +483,7 @@ object GuardEngine {
                 targets.add(d)
             }
             total = targets.size
-            // Сетевые вызовы — только вне главного потока.
+            // Network calls must run off the main thread.
             if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
                 for (d in targets) {
                     val r = LanCameraClient.callCamera(ctx, d, "/remote/guard", org.json.JSONObject().put("armed", armed), secret)
@@ -522,9 +522,9 @@ object GuardEngine {
     }
 
     /**
-     * Код восстановления головного устройства с камеры (Б14): позволяет новому устройству после
-     * полной переустановки принять ту же систему и разослать камерам свой новый P2P-адрес.
-     * Секрет не логируется.
+     * Head node recovery code from a camera (B14): lets a new device after a full reinstall
+     * adopt the same system and send cameras its new P2P address.
+     * The secret is never logged.
      */
     fun exportHubRecoveryCode(ctx: Context): org.json.JSONObject {
         return try {
@@ -539,7 +539,7 @@ object GuardEngine {
             val selfId = lan.getString("device_id", "").orEmpty()
             val selfP2p = P2pTransport.clientPeerAddrJson() ?: P2pTransport.peerAddrJson().orEmpty()
             val selfKey = try { org.json.JSONObject(selfP2p).optString("id", "") } catch (_: Exception) { "" }
-            // Владелец открыл перенос на разблокированной камере: 10 минут принимаем новый ключ головного устройства.
+            // Owner started a transfer on an unlocked camera: accept a new head node key for 10 minutes.
             NativeBridge.allowHubRecoveryWindow(10 * 60_000L)
             val peers = org.json.JSONArray()
             var selfAdded = false
@@ -556,7 +556,7 @@ object GuardEngine {
                 }
             }
             if (!selfAdded && selfId.isNotEmpty()) {
-                // Все обязательные поля PeerDevice в Rust, иначе importHubDevices пропустит запись.
+                // All required PeerDevice fields in Rust, otherwise importHubDevices skips the entry.
                 peers.put(org.json.JSONObject()
                     .put("id", selfId)
                     .put("name", sync.optString("place_name", android.os.Build.MODEL))
@@ -588,7 +588,7 @@ object GuardEngine {
         }
     }
 
-    /** Обновляет запись текущей системы в профиле владельца (без записи на диск, если ничего не изменилось). */
+    /** Updates the current system entry in the owner profile (skips disk write if nothing changed). */
     fun syncOwnerProfile(ctx: Context) {
         try {
             val state = org.json.JSONObject(NativeBridge.homeStateJson())
@@ -608,7 +608,7 @@ object GuardEngine {
         }
     }
 
-    /** Назначает нераспределённое устройство в объект и уведомляет камеру о её новой зоне. */
+    /** Assigns an unassigned device to a site and notifies the camera of its new zone. */
     fun assignUnassignedDevice(ctx: Context, deviceId: String, siteId: String, name: String, zone: String): org.json.JSONObject {
         return try {
             val profileBefore = org.json.JSONObject(NativeBridge.profileStateJson())
@@ -633,7 +633,7 @@ object GuardEngine {
         }
     }
 
-    /** Вход на новом устройстве по QR-токену профиля `NOKACC1`: пульт владельца или нераспределённая камера. */
+    /** Join on a new device via the `NOKACC1` profile QR token: owner console or unassigned camera. */
     fun joinProfileToken(ctx: Context, rawToken: String, pool: String): org.json.JSONObject {
         return try {
             val parsed = org.json.JSONObject(NativeBridge.parseProfileTicket(rawToken.trim()))
@@ -657,7 +657,7 @@ object GuardEngine {
                 if (isUnassigned) "unassigned" else null,
             )
             if (res.optBoolean("ok")) {
-                // Убираем автосозданный пустой локальный объект по умолчанию, если устройство только что вошло в чужой профиль.
+                // Remove the auto-created empty local default site if the device just joined someone else's profile.
                 try {
                     val before = org.json.JSONObject(NativeBridge.profileStateJson())
                     val ownSite = (0 until (before.optJSONArray("sites")?.length() ?: 0))
@@ -665,12 +665,12 @@ object GuardEngine {
                         .firstOrNull { it.optBoolean("is_current") && it.optString("system_id") != site.optString("system_id") && it.optInt("peer_count") == 0 }
                     if (ownSite != null) NativeBridge.deleteSite(ownSite.optString("id"))
                 } catch (_: Exception) {}
-                // Сохраняем профиль и другие объекты владельца в локальном профиле.
+                // Save the owner's profile and other sites locally.
                 NativeBridge.saveOwnerProfile(
                     ticket.optString("display_name", ""),
                     ticket.optString("email", ""),
                 )
-                // Сохраняем все объекты профиля с их ключами и адресами хабов из токена.
+                // Import all profile sites with their keys and hub addresses from the token.
                 NativeBridge.importProfileSites(sites.toString())
                 NativeBridge.setActiveSite(site.optString("site_id"))
                 if (!isUnassigned) {
@@ -800,7 +800,7 @@ object GuardEngine {
         }
     }
 
-    /** Обновить кэш камер выбранного удалённого объекта на пульте через его хаб (LAN/P2P). */
+    /** Refresh the cached camera list of the selected remote site on the console via its hub (LAN/P2P). */
     fun refreshRemoteSite(ctx: Context, siteId: String) {
         ioExecutor.execute {
             try {
@@ -863,7 +863,7 @@ object GuardEngine {
         }
     }
 
-    /** Перенести назначенную камеру из одного объекта профиля в другой. */
+    /** Transfer an assigned camera from one profile site to another. */
     fun transferCameraToSite(ctx: Context, deviceId: String, fromSiteId: String, toSiteId: String, name: String, zone: String): org.json.JSONObject {
         val fromInfo = org.json.JSONObject(NativeBridge.switchActiveSiteHub(fromSiteId))
         val toInfo = org.json.JSONObject(NativeBridge.switchActiveSiteHub(toSiteId))
@@ -903,7 +903,7 @@ object GuardEngine {
 
     @Volatile private var lastArchiveSyncAtMs = 0L
 
-    /** Дельта-синхронизация журнала событий на VPS раз в 5 минут (только новые event_id + миниатюры). */
+    /** Delta-syncs the event log to the VPS every 5 minutes (only new event_ids + thumbnails). */
     private fun syncArchiveIfDue(ctx: Context, host: String, secret: String, now: Long) {
         if (now - lastArchiveSyncAtMs < 5 * 60_000L) return
         lastArchiveSyncAtMs = now
@@ -928,7 +928,7 @@ object GuardEngine {
         }
     }
 
-    /** Перезапускает P2P-узел после получения нового адреса/токена собственного релея с VPS. */
+    /** Restarts the P2P node after receiving a new self-hosted relay address/token from the VPS. */
     private fun restartP2pForRelayChange(ctx: Context) {
         if (LanCameraClient.isPaired(ctx)) {
             val hubAddr = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
@@ -1032,7 +1032,7 @@ object GuardEngine {
             val order = json.optJSONArray("successor_order") ?: org.json.JSONArray()
             val peers = json.optJSONArray("peers") ?: org.json.JSONArray()
             NativeBridge.adoptSystemTicket("Hub", systemId, secret, epoch, order.toString(), System.currentTimeMillis())
-            // Синхронизируем секрет в памяти HTTP-сервера: после переустановки там лежал секрет пустой системы.
+            // Sync the in-memory HTTP server secret: after a reinstall it held the empty system's secret.
             LanHubServer.setSecret(secret)
             val imported = NativeBridge.importHubDevices(peers.toString())
             ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
@@ -1068,7 +1068,7 @@ object GuardEngine {
         }
     }
 
-    /** Узел принял роль головного: поднимаем сервер и P2P-координатор. При авто-failover сохраняем клиентский туннель для возврата прежнего хаба. */
+    /** Node took over as head: start the server and P2P coordinator. On automatic failover, keep the client tunnel so the previous hub can return. */
     @JvmOverloads
     fun onBecameHub(ctx: Context, keepClientTunnel: Boolean = false) {
         val state = org.json.JSONObject(NativeBridge.homeStateJson())
@@ -1098,8 +1098,8 @@ object GuardEngine {
     }
 
     /**
-     * Передача управления выбранной камере по PIN владельца.
-     * Вызывать из фонового потока: сначала новый узел принимает роль с эпохой +1, затем старый уступает.
+     * Transfers control to the selected camera using the owner's PIN.
+     * Must be called from a background thread: the new node takes over at epoch +1 first, then the old one steps down.
      */
     fun transferHubTo(ctx: Context, targetDeviceId: String): org.json.JSONObject {
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
@@ -1124,7 +1124,7 @@ object GuardEngine {
         }
         if (localId.isNotEmpty()) newOrder.put(localId)
 
-        // Передаём управление ботом новому головному (токен идёт только по защищённому shared_secret каналу).
+        // Hand over bot control to the new head node (the token travels only over the protected shared_secret channel).
         val tgPrefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
         val peerDevices = org.json.JSONArray()
         for (i in 0 until devices.length()) {
@@ -1135,7 +1135,7 @@ object GuardEngine {
             .put("hub_id", targetDeviceId)
             .put("epoch", newEpoch)
             .put("successor_order", newOrder)
-            // Переносим реестр камер старого хаба, чтобы новый головной сразу видел всю систему.
+            // Carry over the old hub's camera registry so the new head node sees the whole system immediately.
             .put("peer_devices", peerDevices)
         SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() }?.let { token ->
             becomeReq.put("bot_token", token)
@@ -1165,7 +1165,7 @@ object GuardEngine {
 
     @Volatile private var lastHubAnnounceAtMs = 0L
 
-    /** Оживший хаб уведомляет известные камеры о своём присутствии для разрешения иерархии по эпохам и рангам. */
+    /** A revived hub announces itself to known cameras to resolve hierarchy by epochs and ranks. */
     internal fun announceHubPresence(ctx: Context) {
         val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
         val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") ?: return
@@ -1184,7 +1184,7 @@ object GuardEngine {
                         .put("system_id", sync.optString("system_id", ""))
                         .put("epoch", sync.optLong("epoch", 1L))
                         .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray())
-                        // Передаём актуальный P2P-адрес хаба (включая релей после перехода на 4G).
+                        // Send the current hub P2P address (including the relay after switching to 4G).
                         .put("hub_p2p", P2pTransport.peerAddrJson() ?: ""),
                     secret,
                 )
@@ -1192,14 +1192,14 @@ object GuardEngine {
                     Log.w("nokcam", "Камера ${d.optString("id")} не приняла hub_claim: ${resp.optString("error", "нет ответа")}")
                 }
                 if (resp.optBoolean("ok") && resp.optBoolean("stepped_down") && resp.has("adopted_epoch")) {
-                    // Камера-временный хаб уступила нам роль по возобновлению сессии — принимаем её эпоху.
+                    // The temporary hub camera handed back the role on session resume — adopt its epoch.
                     val adopted = resp.optLong("adopted_epoch", 0L)
                     if (NativeBridge.adoptRemoteEpoch(adopted)) {
                         prefs.edit().putLong("epoch", adopted).apply()
                         Log.i("nokcam", "Временный хаб вернул управление — принята эпоха $adopted")
                     }
                 }
-                // Если преемник уже принял роль хаба с большей эпохой — возвращаем управление ему.
+                // If a successor already took over as hub at a higher epoch — return control to it.
                 if (resp.optBoolean("ok") && !resp.optBoolean("stepped_down") && resp.optBoolean("is_hub")) {
                     val peerEpoch = resp.optLong("current_epoch", 0L)
                     val orderArr = resp.optJSONArray("successor_order") ?: org.json.JSONArray()
@@ -1225,7 +1225,7 @@ object GuardEngine {
         }
     }
 
-    /** Отслеживаем переключения Wi-Fi ↔ 4G: даём iroh время на миграцию и сразу обновляем адреса у соседей. */
+    /** Tracks Wi-Fi <-> 4G switches: give iroh time to migrate and immediately refresh addresses on peers. */
     private fun registerNetworkMonitor(app: Context) {
         if (networkCallback != null) return
         val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -1297,7 +1297,7 @@ object GuardEngine {
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
     }
 
-    /** Включена ли запись звука в настройках охраны (нужен тип FGS microphone на Android 14+). */
+    /** Whether audio recording is enabled in guard settings (requires the microphone FGS type on Android 14+). */
     fun isRecordAudioEnabled(): Boolean = recordAudioWanted
 
     fun setPreviewEnabled(enabled: Boolean) {
@@ -1305,14 +1305,14 @@ object GuardEngine {
         applyPreviewEnabled()
     }
 
-    /** Учитывает видимость Activity: в фоне локальное превью не должно гонять кадры в WebView. */
+    /** Tracks Activity visibility: in the background, local preview must not push frames to the WebView. */
     fun setUiForeground(foreground: Boolean) {
         uiForeground = foreground
         applyPreviewEnabled()
         updatePreviewStreamBinding()
     }
 
-    /** Видоискатель CameraX нужен только на включённом экране или при живом эфире; детектору и записи он не нужен. */
+    /** The CameraX viewfinder is needed only with the screen on or during a live stream; detection and recording do not need it. */
     private fun updatePreviewStreamBinding() {
         val needed = uiForeground || liveSessionActive ||
             WebRtcSession.isOutgoingActive() || H264StreamSession.active
@@ -1346,7 +1346,7 @@ object GuardEngine {
         audioController?.stopSiren()
     }
 
-    /** Проигрывание голосового сообщения, присланного из приложения по LAN/P2P-туннелю. */
+    /** Plays a voice message sent from the app over the LAN/P2P tunnel. */
     fun playRemoteVoice(file: java.io.File) {
         mainHandler.post { audioController?.playVoiceFile(file) }
     }
@@ -1364,20 +1364,20 @@ object GuardEngine {
     @Volatile private var lastWebhookFlushMs = 0L
     @Volatile private var lastCloudHealthMs = 0L
 
-    /** Отправка сообщения в Telegram: технические уведомления можно сделать тихими (без звука). */
+    /** Sends a Telegram message: technical notifications can be sent silently (no sound). */
     private fun sendTg(ctx: Context, token: String, chatId: Long, text: String, tech: Boolean = false): Boolean {
         val silent = tech && ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getBoolean("tech_silent", true)
         try { NativeBridge.enqueueWebhooks("nokcam", text, if (tech) "normal" else "urgent") } catch (_: Exception) {}
         return NativeBridge.sendTelegramMessage(token, chatId, text, silent)
     }
 
-    /** Детектор закрытого объектива (LENS-01): в освещённом помещении кадр не должен быть полностью чёрным. */
+    /** Lens cover detector (LENS-01): in a lit room the frame must not be completely black. */
     private fun checkLensCover(ctx: Context) {
         if (!lightSensorRegistered) {
             val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
             val sensor = sm.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT)
             if (sensor == null) {
-                ambientLux = -2f // Датчика света нет — не делаем ложных выводов о темноте.
+                ambientLux = -2f // No light sensor — avoid false darkness conclusions.
                 lightSensorRegistered = true
             } else {
                 val listener = object : android.hardware.SensorEventListener {
@@ -1391,7 +1391,7 @@ object GuardEngine {
                 try {
                     sm.registerListener(listener, sensor, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
                 } catch (e: IllegalStateException) {
-                    // Страховка от лимита 128 слушателей на старых прошивках: снимаем прежний и повторяем один раз.
+                    // Guard against the 128-listener limit on older firmware: unregister the previous one and retry once.
                     Log.w("nokcam", "Датчик света: повторная регистрация после IllegalStateException: ${e.message}")
                     runCatching { sm.unregisterListener(listener) }
                     try {
@@ -1426,7 +1426,7 @@ object GuardEngine {
                         )
                     }
                 }
-                // Сопряжённая камера сообщает о проблеме обзора на хаб со снимком из буфера.
+                // A paired camera reports the obstructed view issue to the hub with a buffered snapshot.
                 val role = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                     .getString("local_role", "Hub")
                 if (role == "Camera" && LanCameraClient.isPaired(ctx)) {
@@ -1452,13 +1452,13 @@ object GuardEngine {
 
     private fun tickCoreAndTelegram() {
         val ctx = appContext ?: return
-        // Досчёт отсчёта 60 с в ядре по абсолютному времени + синхронизация настроек в прослойку.
+        // Advance the 60 s countdown in the core using wall-clock time + sync settings into the wrapper.
         try {
             val state = org.json.JSONObject(NativeBridge.homeStateJson())
             val settings = state.optJSONObject("settings")
             val guardMode = state.optString("guard", "off")
-            // Держим флаг для BootReceiver/GuardWatchdog всегда свежим: охрану могли включить через
-            // armNow(), /remote/guard или Telegram, когда onResume() активности не вызывался.
+            // Keep the flag for BootReceiver/GuardWatchdog fresh: guard may have been armed via
+            // armNow(), /remote/guard, or Telegram without the Activity's onResume() being called.
             ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
                 .edit().putBoolean("guard_armed", guardMode != "off").apply()
             if (settings != null) {
@@ -1472,7 +1472,7 @@ object GuardEngine {
                 )
                 cameraController?.torchDurationMs = settings.optJSONObject("night_config")?.optLong("torch_duration_ms", 7_000L) ?: 7_000L
             }
-            // Автовозобновление камеры после перезагрузки или перезапуска процесса без открытия окна.
+            // Auto-resume the camera after reboot or process restart without opening the UI.
             cameraController?.setRingBufferEnabled(guardMode != "off")
             val pwr = readPowerStatusCached()
             updateLowBatterySleep(ctx, pwr, guardMode)
@@ -1491,7 +1491,7 @@ object GuardEngine {
                     .toString(),
             )
             NativeBridge.setLocalModel(DeviceCapabilities.friendlyModelName(), DeviceCapabilities.freeStorageMb())
-            // Если ядро включило аварийную запись по таймауту без реакции — запускаем её в прослойке.
+            // If the core triggered emergency recording on an unanswered alert timeout — start it in the wrapper.
             val activeAlerts = state.optJSONArray("active_alerts")
             var hasEmergencyAlert = false
             if (activeAlerts != null) {
@@ -1504,14 +1504,14 @@ object GuardEngine {
                     }
                 }
             }
-            // Когда аварийные тревоги закрыты (из UI или Telegram), выходим из 60-секундного режима в кольцевой буфер.
+            // When emergency alerts are closed (from UI or Telegram), exit 60-second mode back to the ring buffer.
             if (!hasEmergencyAlert && cameraController?.isEmergencyRecording() == true) {
                 cameraController?.setEmergencyRecording(false)
             }
             if (guardMode != "off" && !cameraRunning && hasCameraPermission()) {
                 mainHandler.post { startCamera() }
             } else if (guardMode == "off" && cameraRunning && webView == null) {
-                // Снятая охрана без открытого окна не должна держать камеру и службу в фоне.
+                // Disarmed guard with no open window must not keep the camera and service running in the background.
                 mainHandler.post {
                     stopCamera()
                     appContext?.let { GuardService.stop(it) }
@@ -1524,19 +1524,19 @@ object GuardEngine {
             if (needHearing) soundMonitor.start() else soundMonitor.stop()
             if (guardMode == "armed") motionMonitor?.start() else motionMonitor?.stop()
             if (guardMode == "armed" && cameraRunning) checkLensCover(ctx)
-            // Сторож зависшей камеры (ТЗ, п. 5.10 CAM-01): нет кадров > 12 с при активной охране.
-            // Во время WebRTC или H.264-эфира вторая сессия CameraX может приостанавливать ImageAnalysis —
-            // сам эфир уже подтверждает, что сенсор камеры работает, поэтому автопереключение не трогаем.
+            // Camera stall watchdog (spec, sec. 5.10 CAM-01): no frames for > 12 s while armed.
+            // During a WebRTC or H.264 stream, a second CameraX session may pause ImageAnalysis —
+            // the stream itself already proves the camera sensor is working, so leave auto-switching alone.
             if (guardMode == "armed" && cameraRunning && !WebRtcSession.isOutgoingActive() && !H264StreamSession.active) {
                 val now = System.currentTimeMillis()
                 val lastFrame = cameraController?.lastAnalysisAtMs ?: 0L
-                // Сбрасываем счётчик ошибок только после 10 с стабильной работы, а не на первых кадрах до REJECT HAL.
+                // Reset the error counter only after 10 s of stable operation, not on the first frames before a HAL REJECT.
                 if (lastFrame > 0L && now - lastFrame < 3_000L && now - cameraStartedAtMs > 10_000L) cameraStallCount = 0
-                // Если HAL отклонил открытие камеры при загрузке (REJECT), кадров не будет вообще (lastFrame == 0).
+                // If the HAL rejected opening the camera at startup (REJECT), there are no frames at all (lastFrame == 0).
                 val noFramesEver = lastFrame == 0L && cameraStartedAtMs > 0L && now - cameraStartedAtMs > 15_000L
                 val stalled = lastFrame > 0L && now - lastFrame > 12_000L
                 if (noFramesEver || stalled) {
-                    // Если видоискатель был отвязан для экономии — возвращаем его: на части HAL это восстанавливает кадры.
+                    // If the viewfinder was unbound to save power — rebind it: on some HALs this restores frames.
                     if (cameraController?.isPreviewBound() == false) {
                         Log.w("nokcam", "CAM-01: возвращаем Preview в сессию перед перезапуском")
                         cameraController?.forcePreviewForRecovery()
@@ -1551,7 +1551,7 @@ object GuardEngine {
                     } else {
                         cameraStallCount = 0
                         val cams = cameraController?.listCameras().orEmpty()
-                        // Не крутим объективы по кругу: переключаем не чаще одного раза в 15 минут.
+                        // Do not cycle lenses in a loop: switch at most once every 15 minutes.
                         if (cams.size > 1 && now - lastLensSwitchAtMs > 15 * 60_000L) {
                             lastLensSwitchAtMs = now
                             Log.w("nokcam", "CAM-01: перезапуск не помог — переключаемся на вторую камеру")
@@ -1570,7 +1570,7 @@ object GuardEngine {
                         }
                     }
                 } else if (lastFrame > 0L && now - lastFrame < 3_000L && now - cameraStartedAtMs > 60_000L) {
-                    // Полный сброс счётчиков и флага уведомления только после минуты стабильной съёмки.
+                    // Full reset of counters and the notification flag only after a minute of stable capture.
                     cameraStallNotified = false
                 }
             }
@@ -1578,10 +1578,10 @@ object GuardEngine {
                 lastClockCheckAt = System.currentTimeMillis()
                 ioExecutor.execute { checkClockSkew(ctx) }
             }
-            // Поддерживаем P2P-канал без VPS: статус iroh опрашиваем только в фоне,
-            // чтобы синхронный JNI-вызов никогда не блокировал главный поток UI и съём кадров.
-            // Координатор головного устройства с зарегистрированными камерами живёт и при снятой охране,
-            // иначе камеры теряют связь с «мозгом», пока его собственная камера отдыхает.
+            // Maintain the serverless P2P channel: poll iroh status only in the background
+            // so a synchronous JNI call never blocks the main UI and capture thread.
+            // The head node coordinator with registered cameras stays alive even when disarmed;
+            // otherwise cameras lose contact with the hub while its own camera is idle.
             val hasCameras = state.optJSONArray("devices")?.let { arr ->
                 (0 until arr.length()).any { arr.optJSONObject(it)?.optString("role") != "Console" }
             } == true
@@ -1596,8 +1596,8 @@ object GuardEngine {
                             }
                             if (paired) P2pTransport.restoreIfNeeded(ctx)
                         } else if (hasCameras && !paired) {
-                            // Раз в минуту объявляемся камерам: если на хабе сменился P2P-ключ,
-                            // камеры получат новый hub_p2p без ручного пересопряжения.
+                            // Announce to cameras once a minute: if the hub's P2P key changed,
+                            // cameras receive the new hub_p2p without manual re-pairing.
                             val now = System.currentTimeMillis()
                             if (now - lastHubAnnounceAtMs > 60_000L) {
                                 lastHubAnnounceAtMs = now
@@ -1611,13 +1611,13 @@ object GuardEngine {
                     }
                 }
             }
-            // Проверка живости «мозга» раз в 10 с для цепного переключения.
+            // Check hub liveness every 10 s for chain failover.
             if (LanCameraClient.isPaired(ctx) && System.currentTimeMillis() % 10_000L < 2_100L) {
                 ioExecutor.execute {
                     val pingOk = LanCameraClient.pingHub(ctx)
-                    // Если хаб молчит >45 с и этот узел следующий в очереди — принимаем роль головного.
-                    // Но только если собственная сеть стабильна ≥30 с и у нас есть выход в интернет:
-                    // иначе при переключении Wi-Fi ↔ 4G или пропаже своего WAN камера создавала бы ложный хаб.
+                    // If the hub has been silent for >45 s and this node is next in line — take over as head.
+                    // But only if our own network has been stable for >=30 s and we have internet access:
+                    // otherwise a Wi-Fi <-> 4G switch or our own WAN loss would spawn a false hub.
                     val now = System.currentTimeMillis()
                     val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                     val lastSeen = prefs.getLong("hub_last_seen_ms", 0L)
@@ -1628,7 +1628,7 @@ object GuardEngine {
                             return@execute
                         }
                         val localId = prefs.getString("device_id", "").orEmpty().orEmpty()
-                        // Проверяем, жив ли кто-то из предшественников в очереди, чтобы каскад мог перейти дальше.
+                        // Check whether any predecessors in the queue are alive so the cascade can move further down.
                         val reachable = org.json.JSONArray()
                         val orderJson = org.json.JSONObject(NativeBridge.getHubSyncJson()).optJSONArray("successor_order")
                         val dir = org.json.JSONArray(prefs.getString("peer_directory", "[]") ?: "[]")
@@ -1649,7 +1649,7 @@ object GuardEngine {
                             }
                         }
                         if (reachable.length() == 0 && localId.isNotEmpty()) {
-                            // Все предшественники молчат — текущий узел является первым доступным в очереди.
+                            // All predecessors are silent — the current node is the first reachable in the queue.
                             reachable.put(localId)
                         }
                         if (localId.isNotEmpty() && NativeBridge.checkHubFailover(localId, reachable.toString(), now)) {
@@ -1659,7 +1659,7 @@ object GuardEngine {
                     }
                 }
             }
-            // Сторож камер на хабе: предупреждаем, если камера молчит >5 минут, и сообщаем о возвращении.
+            // Hub camera watchdog: warn if a camera has been silent for >5 minutes, and report when it recovers.
             if (guardMode == "armed" && ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("local_role", "Hub") == "Hub" && System.currentTimeMillis() % 60_000L < 2_100L) {
                 ioExecutor.execute {
                     try {
@@ -1685,12 +1685,12 @@ object GuardEngine {
                     }
                 }
             }
-            // Дежурный снимок-обложка плитки раз в 5 минут, пока охрана активна (без записи в ленту событий).
+            // Standby tile cover snapshot every 5 minutes while armed (not written to the event feed).
             if (guardMode == "armed" && System.currentTimeMillis() - lastCoverRefreshMs > 5 * 60_000L) {
                 lastCoverRefreshMs = System.currentTimeMillis()
                 ioExecutor.execute { requestStandbyCovers(ctx) }
             }
-            // Досылка копий записей на NAS / WebDAV / SMB / S3 раз в 15 с (ТЗ, 5.6).
+            // Flush backup copies to NAS / WebDAV / SMB / S3 every 15 s (spec, sec. 5.6).
             if (System.currentTimeMillis() % 15_000L < 2_100L) {
                 val pending = org.json.JSONObject(NativeBridge.listBackupTargets()).optLong("pending_bytes", 0L)
                 if (pending > 0L) ioExecutor.execute { NativeBridge.processBackupQueue(isOnWifi(ctx), 3) }
@@ -1706,7 +1706,7 @@ object GuardEngine {
             tgExecutor.execute { syncVpsHub(ctx) }
         }
         syncOwnerProfile(ctx)
-        // Очередь вебхуков и проверка здоровья облачного пула (раз в 15 минут).
+        // Webhook queue and cloud pool health check (every 15 minutes).
         if (System.currentTimeMillis() - lastWebhookFlushMs > 15_000L) {
             lastWebhookFlushMs = System.currentTimeMillis()
             ioExecutor.execute {
@@ -1736,7 +1736,7 @@ object GuardEngine {
         val isHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             .getString("local_role", "Hub") == "Hub"
         if (token == null) {
-            // Без Telegram устройство всё равно «на связи», если у него есть интернет или живой P2P-туннель до «мозга».
+            // Without Telegram the device is still "online" if it has internet or a live P2P tunnel to the hub.
             val linked = EmergencyCellular.hasInternet(ctx) || P2pTransport.clientStatus().optBoolean("running")
             NativeBridge.setConnectionState(linked, readUnsentAlerts(ctx).size)
             return
@@ -1760,7 +1760,7 @@ object GuardEngine {
                             .getString("local_zone", "").orEmpty()
                         val zonePrefix = if (zone.isNotBlank() && zone != "Основная") "$zone · " else ""
                         var caption = "🚨 Движение · $zonePrefix$place"
-                        // Б8: 1 кадр из 3 событий через локальный ИИ; при ошибке/таймауте — обычная громкая тревога.
+                        // B8: run 1 in 3 event frames through local AI; on error/timeout, send a normal loud alert.
                         if (isAiFilterEnabled(ctx)) {
                             aiEventCounter++
                             if (aiEventCounter % 3 == 1) {
@@ -1774,7 +1774,7 @@ object GuardEngine {
                                             val ruName = if (ai.label == "cat") "кошка" else "собака"
                                             caption = "🐾 Питомец ($ruName, ${(ai.confidence * 100).toInt()} %) · $zonePrefix$place"
                                         }
-                                        else -> Unit // uncertain/other/unknown — оставляем обычную тревогу
+                                        else -> Unit // uncertain/other/unknown — keep the regular alert
                                     }
                                 }
                             }
@@ -1795,12 +1795,12 @@ object GuardEngine {
         }
         tgExecutor.execute {
             try {
-                // Перепроверяем роль прямо перед запросом: узел мог уступить управление, пока задача ждала в очереди.
+                // Re-check the role right before polling: the node may have stepped down while the task waited in the queue.
                 val stillHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                     .getString("local_role", "Hub") == "Hub"
                 if (!isHub || !stillHub) {
-                    // На сопряжённой камере «связь» — это живой канал до головного устройства (P2P/LAN),
-                    // а не доступность Telegram API. Автономная камера без хаба смотрит на наличие интернета.
+                    // On a paired camera, "online" means a live link to the head node (P2P/LAN),
+                    // not Telegram API reachability. A standalone camera with no hub checks for internet.
                     val lanPrefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                     val linked = if (LanCameraClient.isPaired(ctx)) {
                         System.currentTimeMillis() - lanPrefs.getLong("hub_last_seen_ms", 0L) < 30_000L
@@ -1821,11 +1821,11 @@ object GuardEngine {
                     noteOutageStart(ctx)
                     val errText = response.optString("error", "неизвестная ошибка")
                     if (errText.contains("409")) {
-                        // Другой узел ещё дожимает getUpdates после смены роли — короткая пауза вместо гонки запросов.
+                        // Another node is still finishing getUpdates after a role change — pause briefly instead of racing requests.
                         fatalTgUntil = System.currentTimeMillis() + 5_000L
                         Log.w("nokcam", "Telegram 409 Conflict при смене хаба — пауза опроса на 5 с")
                     } else if (response.optBoolean("fatal")) {
-                        // Отозванный ключ или заблокированный бот: не долбимся каждые 2 с, повтор через минуту.
+                        // Revoked token or blocked bot: do not hammer every 2 s, retry after a minute.
                         fatalTgUntil = System.currentTimeMillis() + 60_000L
                         Log.w("nokcam", "Фатальная ошибка Telegram — повтор опроса через 60 с")
                     }
@@ -1837,7 +1837,7 @@ object GuardEngine {
                 }
                 NativeBridge.setConnectionState(lastTgError == null, readUnsentAlerts(ctx).size)
                 if (response.optBoolean("ok")) {
-                    // Версия меню: 2 — добавлена команда /guard (панель охраны по камерам).
+                    // Menu version: 2 adds the /guard command (per-camera guard panel).
                     if (prefs.getInt("bot_menu_version", 0) < 2) {
                         try {
                             val menuRes = org.json.JSONObject(NativeBridge.configureTelegramMenu(token))
@@ -1890,8 +1890,8 @@ object GuardEngine {
                                         .firstOrNull { it.optString("id") == devId }
                                 }
                                 if (targetDev != null) {
-                                    // Помечаем точечное решение владельца заранее, чтобы /ping камеры
-                                    // не был принят за несанкционированное снятие охраны.
+                                    // Mark the owner's per-camera choice upfront so the camera's /ping
+                                    // is not treated as an unauthorized disarm.
                                     NativeBridge.setPeerManualGuard(devId, devArmed)
                                     val r = LanCameraClient.callCamera(
                                         ctx, targetDev, "/remote/guard",
@@ -1996,19 +1996,19 @@ object GuardEngine {
 
     @Volatile private var lastAutoVideoSentAtMs = 0L
 
-    /** Поднимает временный HTTPS-туннель без регистрации и присылает кнопку живого просмотра в Telegram (Б17). */
+    /** Starts a temporary HTTPS tunnel without registration and sends a live view button to Telegram (B17). */
     private fun openTelegramLiveTunnel(ctx: Context, token: String, cmd: org.json.JSONObject) {
         val target = cmd.optString("target", "hub")
         val chatId = cmd.optLong("chat_id", 0L)
         if (chatId == 0L) return
-        // Страховка: туннель не должен открываться в мёртвый локальный порт.
+        // Safety check: the tunnel must not point to a dead local port.
         if (!LanHubServer.isRunning()) {
             Log.w("nokcam", "Локальный сервер хаба не слушал порт перед открытием туннеля — перезапускаем")
             LanHubServer.start(ctx)
         }
         val publicBase = LiveTunnel.start(LanHubServer.PORT)
         if (publicBase == null) {
-            // Туннельный сервис недоступен — честно откатываемся на живой 15-секундный фрагмент.
+            // Tunnel service unavailable — fall back cleanly to a live 15-second clip.
             NativeBridge.sendTelegramMessage(token, chatId, "Временный туннель сейчас недоступен — присылаю живой видеофрагмент.", false)
             if (target == "hub") {
                 val clip = captureLiveClipCopy()
@@ -2070,7 +2070,7 @@ object GuardEngine {
         }
     }
 
-    /** Адресная команда из Telegram на выбранную камеру через LAN или P2P-туннель (Б15). */
+    /** Targeted command from Telegram to a selected camera over LAN or P2P tunnel (B15). */
     private fun handleTelegramRemoteCommand(ctx: Context, token: String, cmd: org.json.JSONObject) {
         val deviceId = cmd.optString("device_id")
         val kind = cmd.optString("action")
@@ -2166,7 +2166,7 @@ object GuardEngine {
         }
     }
 
-    /** Снимок с камеры по запросу из Telegram: пересылаем владельцу без создания события тревоги. */
+    /** Snapshot from a camera requested via Telegram: forward to the owner without creating an alert event. */
     internal fun notifyPeerSnapshot(ctx: Context, deviceId: String, savedPath: String) {
         val token = SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() } ?: return
         val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
@@ -2193,7 +2193,7 @@ object GuardEngine {
         }
     }
 
-    /** Живой видеофрагмент с камеры по кнопке «Вживую»: пересылаем владельцу в Telegram. */
+    /** Live video clip from a camera on the "Live" button: forward to the owner in Telegram. */
     internal fun notifyPeerLiveClip(ctx: Context, deviceId: String, savedPath: String) {
         val token = SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() } ?: return
         val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
@@ -2220,7 +2220,7 @@ object GuardEngine {
         }
     }
 
-    /** Принятое от камеры техническое предупреждение (закрытый объектив, помеха обзора): шлём в Telegram от имени хаба. */
+    /** Tech warning received from a camera (lens cover, view obstruction): send to Telegram on behalf of the hub. */
     internal fun notifyPeerTechIssue(ctx: Context, deviceId: String, kind: String, thumbPath: String) {
         if (kind != "lens_cover") return
         val token = SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() } ?: return
@@ -2253,7 +2253,7 @@ object GuardEngine {
         }
     }
 
-    /** Принятый от камеры ролик: сохраняем в реестр события хаба (для кнопки «Прислать ролик») и шлём в Telegram. */
+    /** Clip received from a camera: save to the hub's event record (for the "Send clip" button) and send to Telegram. */
     internal fun ingestPeerVideo(ctx: Context, alertId: String, file: java.io.File) {
         val saved = java.io.File(ctx.filesDir, "events/videos/peer_$alertId.mp4")
         try {
@@ -2280,7 +2280,7 @@ object GuardEngine {
         }
     }
 
-    /** Отправляет склеенный ролик события в Telegram вслед за мгновенным снимком (не чаще 1 раза в 30 с). */
+    /** Sends the merged event clip to Telegram after the instant snapshot (at most once per 30 s). */
     private fun maybeSendEventVideoToTelegram(ctx: Context, alertId: String, file: java.io.File) {
         val now = System.currentTimeMillis()
         if (now - lastAutoVideoSentAtMs < 30_000L) return
@@ -2290,8 +2290,8 @@ object GuardEngine {
         val role = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             .getString("local_role", "Hub")
         if (role == "Camera" && LanCameraClient.isPaired(ctx)) {
-            // Узел работает камерой в системе: ролик всегда сначала уходит на головное устройство,
-            // даже если на камере остался токен бота от старой автономной настройки.
+            // Node acts as a camera in the system: the clip always goes to the head node first,
+            // even if the camera still holds a bot token from an old standalone setup.
             lastAutoVideoSentAtMs = now
             ioExecutor.execute {
                 try {
@@ -2314,13 +2314,13 @@ object GuardEngine {
                 val ok = NativeBridge.sendTelegramVideo(token, ownerId, "🎥 Ролик события · $place", file.absolutePath)
                 if (!ok) Log.w("nokcam", "Не удалось отправить ролик события $alertId в Telegram")
             } catch (t: Throwable) {
-                // Ошибка отправки ролика (включая UnsatisfiedLinkError на старом .so) не должна ронять охрану.
+                // Clip send failures (including UnsatisfiedLinkError on an old .so) must not crash the guard.
                 Log.e("nokcam", "Ошибка отправки ролика события $alertId: ${t.message}")
             }
         }
     }
 
-    /** Неотправленные при обрыве тревоги хранятся на диске: свежие первыми, до 20 штук. */
+    /** Alerts unsent due to an outage are persisted on disk: newest first, up to 20 items. */
     @Synchronized
     private fun queueUnsentAlert(ctx: Context, alertId: String, path: String, thumb: String) {
         val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
@@ -2362,7 +2362,7 @@ object GuardEngine {
         ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).edit().putString("unsent_alerts", arr.toString()).apply()
     }
 
-    /** Раз в сутки проверяет свежий выпуск на GitHub (ТЗ, п. 5.13); установку подтверждает человек. */
+    /** Checks GitHub for a new release once a day (spec, sec. 5.13); installation is confirmed by the user. */
     private fun maybeCheckAppUpdate(ctx: Context) {
         val prefs = ctx.getSharedPreferences("nokcam_update", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
@@ -2389,7 +2389,7 @@ object GuardEngine {
         }.start()
     }
 
-    /** Ежесуточная «отметка жизни» и недельная сводка простыми словами (ТЗ, п. 5.4 и 5.5). */
+    /** Daily "I'm alive" heartbeat and plain-language weekly summary (spec, sec. 5.4 and 5.5). */
     private fun maybeSendReports(ctx: Context, token: String, ownerId: Long) {
         val prefs = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
@@ -2464,7 +2464,7 @@ object GuardEngine {
         sendTg(ctx, token, ownerId, text, tech = true)
     }
 
-    /** Активно ли Wi-Fi соединение (для режима копирования «только по Wi-Fi»). */
+    /** Whether Wi-Fi is connected (for the "Wi-Fi only" backup mode). */
     internal fun isOnWifi(ctx: Context): Boolean {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
@@ -2475,7 +2475,7 @@ object GuardEngine {
         return cm.activeNetworkInfo?.type == android.net.ConnectivityManager.TYPE_WIFI
     }
 
-    /** Состояние питания: если на кабеле (например, USB ноутбука) заряд падает — кабель не справляется. */
+    /** Power status: if the battery drains while plugged in (e.g. laptop USB), the cable is insufficient. */
     data class PowerStatus(
         val levelPct: Int,
         val plugged: Boolean,
@@ -2487,7 +2487,7 @@ object GuardEngine {
     @Volatile private var lowBatterySleep = false
     fun isLowBatterySleep(): Boolean = lowBatterySleep
 
-    /** Порог 22% из диапазона 20–25%: гасим камеру и запись, сохраняя заряд до возврата питания. */
+    /** 22% threshold within 20–25%: shut down camera and recording to save charge until power returns. */
     private fun updateLowBatterySleep(ctx: Context, pwr: PowerStatus, guardMode: String) {
         val prefs = ctx.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
         if (!pwr.plugged && pwr.levelPct in 1..22 && !lowBatterySleep) {
@@ -2497,7 +2497,7 @@ object GuardEngine {
                 .putLong("outage_started_ms", System.currentTimeMillis())
                 .apply()
             stopCamera()
-            GuardService.start(ctx) // пересоздать уведомление и отпустить WakeLock
+            GuardService.start(ctx) // recreate the notification and release the WakeLock
             val token = SecretStore(ctx).getToken()
             val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
             if (token != null && ownerId != 0L) {
@@ -2516,7 +2516,7 @@ object GuardEngine {
         }
     }
 
-    /** Выход из сна по разряду: возвращаем охрану и сообщаем владельцу, что свет вернулся. */
+    /** Wake up from low-battery sleep: restore guard and notify the owner that power is back. */
     fun onPowerRestored(ctx: Context) {
         val prefs = ctx.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
         val wasSleeping = lowBatterySleep || prefs.getBoolean("low_battery_sleep", false)
@@ -2554,7 +2554,7 @@ object GuardEngine {
     @Volatile private var cachedPowerStatus: PowerStatus? = null
     @Volatile private var lastPowerReadAtMs = 0L
 
-    /** Чтение батареи раз в 15 с вместо каждых 2 с: не дёргаем system_server лишними Binder-вызовами. */
+    /** Read battery every 15 s instead of every 2 s: avoid extra Binder calls to system_server. */
     private fun readPowerStatusCached(): PowerStatus {
         val now = System.currentTimeMillis()
         val cached = cachedPowerStatus
@@ -2593,7 +2593,7 @@ object GuardEngine {
             } else if (now - since >= 5 * 60_000L) {
                 val startLevel = prefs.getInt("start_level", pct)
                 if (pct > startLevel + 1 && insufficient) {
-                    // Заряд восстановился — снимаем ранее выставленное предупреждение о слабом кабеле.
+                    // Charge recovered — clear the previously set weak cable warning.
                     insufficient = false
                     prefs.edit().putBoolean("insufficient", false).putLong("plugged_since", now).putInt("start_level", pct).apply()
                 } else if (pct < startLevel - 1) {

@@ -28,9 +28,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Аппаратный H.264-стрим поверх обычного HTTP-канала (LAN или P2P-туннель iroh).
- * CameraX Preview пишет кадры напрямую в входную Surface аппаратного MediaCodec — без Bitmap и CPU.
- * Поворот кадра передаётся метаданными в заголовке, чтобы не тратить GPU на поворот текстуры.
+ * Hardware H.264 stream over a plain HTTP channel (LAN or iroh P2P tunnel).
+ * CameraX Preview writes frames directly into the hardware MediaCodec input Surface — no Bitmap or CPU copies.
+ * Frame rotation is passed as header metadata to avoid spending GPU time rotating the texture.
  */
 @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
 object H264StreamSession {
@@ -68,10 +68,10 @@ object H264StreamSession {
 
     private data class EncodedFrame(val data: ByteArray, val ptsUs: Long, val flags: Int)
 
-    /** Пишет поток NOKH в HTTP-ответ до закрытия сокета клиентом. Вызывать из фонового потока. */
+    /** Writes the NOKH stream into the HTTP response until the client closes the socket. Must be called from a background thread. */
     @Synchronized
     fun streamTo(ctx: Context, output: OutputStream) {
-        // Новый зритель перехватывает эфир: старая сессия могла ещё не заметить обрыв своего сокета.
+        // A new viewer takes over the stream: the old session may not have noticed its socket closed yet.
         if (running.get()) {
             Log.i(TAG, "H.264: новый зритель перехватывает предыдущую сессию")
             stop()
@@ -95,7 +95,7 @@ object H264StreamSession {
             GuardEngine.startCamera()
             startEncoderAndCamera(ctx.applicationContext)
             val audioThread = startAudio(ctx.applicationContext, mySessionId)
-            // Даём AAC-кодеку до 500 мс выдать AudioSpecificConfig для заголовка потока.
+            // Give the AAC codec up to 500 ms to emit AudioSpecificConfig for the stream header.
             val cfgDeadline = System.currentTimeMillis() + 500L
             while (audioConfig == null && audioThread != null && System.currentTimeMillis() < cfgDeadline) {
                 Thread.sleep(25)
@@ -158,7 +158,7 @@ object H264StreamSession {
         } catch (e: Exception) {
             Log.i(TAG, "H.264-поток завершён: ${e.javaClass.simpleName}: ${e.message}")
         } finally {
-            // Завершённая старая сессия не должна гасить уже запущенную новую.
+            // A finished old session must not tear down a newly started one.
             if (currentSessionId == mySessionId) {
                 active = false
                 stopInternal()
@@ -168,11 +168,11 @@ object H264StreamSession {
 
     private fun writeHeader(out: DataOutputStream) {
         out.write("NOKH".toByteArray(Charsets.US_ASCII))
-        out.writeByte(1) // версия протокола
+        out.writeByte(1) // protocol version
         writeConfigFrame(out)
     }
 
-    /** Пакет типа 1 (конфигурация) в общем 14-байтном заголовке — отправляется и при повороте камеры на лету. */
+    /** Type 1 (config) packet with the shared 14-byte header — also sent when the camera rotates live. */
     private fun writeConfigFrame(out: DataOutputStream) {
         val json = JSONObject()
             .put("codec", codecString)
@@ -193,8 +193,8 @@ object H264StreamSession {
             }
             .toString()
             .toByteArray(Charsets.UTF_8)
-        out.writeByte(1) // тип: конфигурация
-        out.writeByte(0) // флаги
+        out.writeByte(1) // type: config
+        out.writeByte(0) // flags
         out.writeLong(0L) // pts
         out.writeInt(json.size)
         out.write(json)
@@ -203,8 +203,8 @@ object H264StreamSession {
 
     private fun startEncoderAndCamera(ctx: Context) {
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        // Некоторые кодеки (Snapdragon 865 на POCO F3) отклоняют KEY_LATENCY или AVCProfileMain —
-        // пробуем по шагам, но битрейт и 16:9 всегда сохраняем.
+        // Some codecs (Snapdragon 865 on POCO F3) reject KEY_LATENCY or AVCProfileMain —
+        // retry in steps, always keeping the bitrate and 16:9 resolution.
         val attempts = listOf(true, false)
         var configured = false
         for (withExtras in attempts) {
@@ -212,7 +212,7 @@ object H264StreamSession {
                 val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, WIDTH, HEIGHT).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
-                    // На Snapdragon 865 без явного режима VBR/CBR кодек игнорирует лимит и жмёт в ~2,5 Мбит/с.
+                    // On Snapdragon 865, without an explicit VBR/CBR mode the codec ignores the limit and encodes at ~2.5 Mbps.
                     setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
                     setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
@@ -354,7 +354,7 @@ object H264StreamSession {
                         pendingConfig = bytes
                         codecString = parseAvcCodecString(bytes) ?: codecString
                     } else {
-                        // Если кодек не прислал SPS/PPS отдельным буфером, они уже внутри keyframe (Annex B).
+                        // If the codec did not send SPS/PPS in a separate buffer, they are already inside the keyframe (Annex B).
                         val payload = if (isKey && pendingConfig != null && !containsSps(bytes)) {
                             pendingConfig!! + bytes
                         } else {
@@ -381,7 +381,7 @@ object H264StreamSession {
         }
     }
 
-    /** Если зритель не успевает читать, не копим задержку: сбрасываем P-кадры до ближайшего ключевого. */
+    /** If the viewer cannot keep up, drop P-frames until the nearest keyframe instead of accumulating latency. */
     private fun enqueueFrame(frame: EncodedFrame, isKey: Boolean) {
         if (frameQueue.offer(encodePacket(frame))) return
         droppedFrames++
@@ -389,7 +389,7 @@ object H264StreamSession {
             frameQueue.clear()
             frameQueue.offer(encodePacket(frame))
         } else if (frameQueue.size >= 10) {
-            // Сеть отстаёт больше чем на ~300 мс: очищаем очередь и просим свежий ключевой кадр.
+            // Network is lagging by more than ~300 ms: clear the queue and request a fresh keyframe.
             frameQueue.clear()
             requestSyncFrame()
         }
@@ -417,7 +417,7 @@ object H264StreamSession {
         }
     }
 
-    /** Запускает захват микрофона и аппаратный AAC-LC 48 кГц моно (пакеты типа 3 в потоке NOKH). */
+    /** Starts microphone capture and hardware AAC-LC 48 kHz mono encoding (type 3 packets in the NOKH stream). */
     private fun startAudio(ctx: Context, mySessionId: Long): Thread? {
         val granted = ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -495,7 +495,7 @@ object H264StreamSession {
     private fun encodePacket(frame: EncodedFrame, type: Int = 2): ByteArray {
         val out = java.io.ByteArrayOutputStream(14 + frame.data.size)
         val data = DataOutputStream(out)
-        data.writeByte(type) // 2 — видеокадр H.264, 3 — звуковой кадр AAC
+        data.writeByte(type) // 2 — H.264 video frame, 3 — AAC audio frame
         data.writeByte(frame.flags)
         data.writeLong(frame.ptsUs)
         data.writeInt(frame.data.size)
@@ -539,7 +539,7 @@ object H264StreamSession {
 
     private fun stopInternal() {
         running.set(false)
-        frameQueue.offer(ByteArray(0)) // разбудить poll, если поток ещё ждёт
+        frameQueue.offer(ByteArray(0)) // wake up poll if the thread is still waiting
         val finish = Runnable {
             try { orientationListener?.disable() } catch (e: Exception) { Log.w(TAG, "H.264: ошибка disable ориентации", e) }
             orientationListener = null

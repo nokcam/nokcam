@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Открытый HTTP нужен только для локальных камер, P2P-туннеля и домашнего WebDAV/SMB. -->
+<!-- Cleartext HTTP is required only for local cameras, the P2P tunnel, and home WebDAV/SMB. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>

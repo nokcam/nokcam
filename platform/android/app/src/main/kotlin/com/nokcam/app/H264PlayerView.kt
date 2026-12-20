@@ -21,10 +21,10 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Нативный низколатентный плеер потока NOKH (H.264 + AAC) поверх HTTP/LAN/P2P-туннеля.
- * Работает на Android 7.0+ без WebView: видео декодируется аппаратным MediaCodec в TextureView,
- * поворот кадра выполняется матрицей текстуры, звук выводится в отдельном потоке через AudioTrack.
- * При отставании от реального времени пропускает P-кадры до ближайшего ключевого, не копя задержку.
+ * Native low-latency player for the NOKH stream (H.264 + AAC) over HTTP/LAN/P2P tunnel.
+ * Runs on Android 7.0+ without WebView: video is decoded by hardware MediaCodec into a TextureView,
+ * frame rotation is applied via the texture matrix, and audio plays on a separate thread via AudioTrack.
+ * When falling behind real time, drops P-frames until the next keyframe instead of accumulating latency.
  */
 class H264PlayerView @JvmOverloads constructor(
     context: Context,
@@ -66,7 +66,7 @@ class H264PlayerView @JvmOverloads constructor(
 
     fun isMuted(): Boolean = muted
 
-    /** Сохраняет пропорции повёрнутого кадра, чтобы текстура не растягивалась по горизонтали или вертикали. */
+    /** Preserves the rotated frame's aspect ratio so the texture is not stretched horizontally or vertically. */
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val maxW = MeasureSpec.getSize(widthMeasureSpec)
         val maxH = MeasureSpec.getSize(heightMeasureSpec)
@@ -110,7 +110,7 @@ class H264PlayerView @JvmOverloads constructor(
             if (input.readUnsignedByte() != 1) throw IllegalStateException("Неподдерживаемая версия NOKH")
 
             if (input.readUnsignedByte() != 1) throw IllegalStateException("Ожидался заголовок конфигурации")
-            input.readUnsignedByte() // флаги
+            input.readUnsignedByte() // flags
             input.readLong() // pts
             val cfgLen = input.readInt()
             val cfgBytes = ByteArray(cfgLen)
@@ -153,7 +153,7 @@ class H264PlayerView @JvmOverloads constructor(
 
                 when (type) {
                     1 -> {
-                        // Обновление конфигурации на лету (например, камеру повернули во время эфира).
+                        // Live config update (e.g. the camera was rotated during the stream).
                         val cfg = JSONObject(String(payload, Charsets.UTF_8))
                         val newRot = cfg.optInt("rotation", rotationDegrees)
                         if (newRot != rotationDegrees) {
@@ -171,7 +171,7 @@ class H264PlayerView @JvmOverloads constructor(
                             startPtsUs = ptsUs
                             startWallMs = System.currentTimeMillis()
                         }
-                        // Сбрасываем P-кадры только если декодер реально занят, а не из-за дрейфа часов PTS.
+                        // Drop P-frames only if the decoder is actually busy, not because of PTS clock drift.
                         var inputIdx = v.dequeueInputBuffer(0L)
                         if (inputIdx < 0) {
                             if (!isKey) {
@@ -204,7 +204,7 @@ class H264PlayerView @JvmOverloads constructor(
                     }
                     3 -> {
                         if (audioQueue.offer(payload)) {
-                            // Очередь звука ограничена: при переполнении выбрасываем старейший пакет.
+                            // The audio queue is bounded: drop the oldest packet on overflow.
                         } else {
                             audioQueue.poll()
                             audioQueue.offer(payload)
@@ -213,7 +213,7 @@ class H264PlayerView @JvmOverloads constructor(
                 }
                 val now = System.currentTimeMillis()
                 if (now - statAt >= 1_000L) {
-                    // Если байты идут, а декодер не выдал ни кадра за 5 с — сигнализируем о зависании.
+                    // If bytes are flowing but the decoder has produced no frames for 5 s, report a stall.
                     if (firstFrameNotified && statFrames == 0 && now - lastRenderedAtMs > 5_000L) {
                         throw IllegalStateException("Декодер не выводит кадры более 5 с")
                     }
@@ -314,8 +314,8 @@ class H264PlayerView @JvmOverloads constructor(
         val vw = textureView.width.toFloat()
         val vh = textureView.height.toFloat()
         if (vw <= 0 || vh <= 0) return
-        // TextureView растягивает буфер 16:9 на вертикальную вью 9:16 до применения матрицы.
-        // Перед поворотом возвращаем прямоугольнику исходные пропорции, чтобы после поворота он совпал с вью.
+        // TextureView stretches the 16:9 buffer onto the portrait 9:16 view before the matrix is applied.
+        // Restore the rectangle's original aspect ratio before rotating so it matches the view afterwards.
         val matrix = Matrix()
         if (rotationDegrees % 180 != 0) {
             val ratio = vw / vh

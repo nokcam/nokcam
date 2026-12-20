@@ -13,7 +13,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 
-/** Сторож фоновой охраны: будильник перезапуска и постоянная задача пробуждения при подаче зарядки. */
+/** Background guard watchdog: restart alarm and persistent wake-on-charge job. */
 object GuardWatchdog {
     private const val TAG = "nokcam"
     const val WATCHDOG_INTERVAL_MS = 15 * 60_000L
@@ -44,11 +44,11 @@ object GuardWatchdog {
         am.cancel(watchdogIntent(ctx))
     }
 
-    /** Регистрирует персистентную задачу: система сама запустит процесс при подключении зарядки. */
+    /** Registers a persistent job: the system launches the process itself when power is connected. */
     fun ensureWakeOnChargeJob(ctx: Context) {
         val bat = ctx.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         if ((bat?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0) {
-            return // Кабель уже подключён — ждём следующего отключения питания.
+            return // Power is already connected — wait for the next unplug event.
         }
         val js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
         if (js.getPendingJob(WAKE_ON_CHARGE_JOB_ID) != null) return
@@ -91,7 +91,7 @@ class GuardWatchdogReceiver : BroadcastReceiver() {
     }
 }
 
-/** Срабатывает системным JobScheduler при появлении зарядки, даже если процесс был выгружен. */
+/** Triggered by the system JobScheduler when power is connected, even if the process was killed. */
 class WakeOnChargeJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         val ctx = applicationContext
