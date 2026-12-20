@@ -33,6 +33,7 @@ Date: 20.12.2026. Compiled from AlfredCamera support docs, IP Webcam / iCam / Ha
 - **Android 7 (API 24) WebView:** no modern JS (`?.`, `??`, numeric separators) — enforced by CI syntax guard and ES5 UI.
 - **Clock jumps after reboot without internet:** can break TLS validation and timestamp ordering; desktop watchdog uses monotonic deltas (`clock_skew_does_not_pause_polling`).
 - **Camera contention:** another app (QR scanner, video call) opening the camera triggers `ERROR_CAMERA_IN_USE` / `ERROR_MAX_CAMERAS_IN_USE` — handled under G1 backoff and owner alerts.
+- **Large-archive I/O under the core mutex (found on POCO F3, 20.12):** polling storage info every few seconds used to run `find_unfinished()` under the global runtime mutex, and `has_mp4_moov` called `fs::read(path)` on every MP4 (21 GB / 2,274 clips). Flash I/O starved the main thread (`processMotionSensor`) for >20 s, triggering HyperOS ANR kills and starving the camera HAL into `ERROR_CAMERA_DEVICE` loops. Fix: read only the 64 KiB header and scan the filesystem outside the runtime mutex.
 
 ## References
 

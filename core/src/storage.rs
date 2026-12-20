@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -50,6 +51,7 @@ impl Default for StorageQuota {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct EventStorage {
     root: PathBuf,
     quota: StorageQuota,
@@ -190,10 +192,13 @@ impl EventStorage {
 /// Quick MP4 check: whether the `moov` atom is present (without it, players cannot open the file).
 /// We write metadata at the start of the file (faststart), so checking the file headers is sufficient.
 pub fn has_mp4_moov(path: &Path) -> bool {
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(file) = fs::File::open(path) else {
         return false;
     };
-    let head = &bytes[..bytes.len().min(65_536)];
+    let mut head = Vec::with_capacity(65_536);
+    if file.take(65_536).read_to_end(&mut head).is_err() {
+        return false;
+    }
     head.windows(4).any(|w| w == b"moov")
 }
 
@@ -254,5 +259,23 @@ mod tests {
         assert_eq!(unfinished.len(), 2);
         assert!(unfinished.iter().any(|p| p.ends_with("broken.mp4")));
         assert!(unfinished.iter().any(|p| p.ends_with("crash.mp4.tmp")));
+    }
+
+    #[test]
+    fn large_mp4_checks_only_header_and_not_whole_file() {
+        let tmp = TempDir::new().unwrap();
+        let storage = EventStorage::new(tmp.path(), StorageQuota::default()).unwrap();
+        let mut large = Vec::with_capacity(4 * 1024 * 1024 + 12);
+        large.extend_from_slice(b"\x00\x00\x00\x08moov");
+        large.resize(4 * 1024 * 1024, 0xAB);
+        fs::write(storage.videos_dir().join("large.mp4"), &large).unwrap();
+        assert!(has_mp4_moov(&storage.videos_dir().join("large.mp4")));
+        assert!(storage.find_unfinished().unwrap().is_empty());
+
+        large[4..8].copy_from_slice(b"free");
+        fs::write(storage.videos_dir().join("large_broken.mp4"), &large).unwrap();
+        let unfinished = storage.find_unfinished().unwrap();
+        assert_eq!(unfinished.len(), 1);
+        assert!(unfinished[0].ends_with("large_broken.mp4"));
     }
 }

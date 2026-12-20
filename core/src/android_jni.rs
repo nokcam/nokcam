@@ -4146,14 +4146,17 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_storageInfoJson(
     let Some(cell) = runtime().get() else {
         return std::ptr::null_mut();
     };
-    let Ok(rt) = cell.lock() else {
-        return std::ptr::null_mut();
+    let (storage, quota_mb) = {
+        let Ok(rt) = cell.lock() else {
+            return std::ptr::null_mut();
+        };
+        (rt.storage().clone(), rt.settings.quota_mb)
     };
-    let used = rt.storage().used_bytes().unwrap_or(0);
-    let unfinished = rt.storage().find_unfinished().map(|v| v.len()).unwrap_or(0);
+    // Scanning the archive can take hundreds of milliseconds on flash storage; never hold the runtime mutex.
+    let used = storage.used_bytes().unwrap_or(0);
+    let unfinished = storage.find_unfinished().map(|v| v.len()).unwrap_or(0);
     let json = format!(
-        r#"{{"ok":true,"used_bytes":{used},"quota_mb":{},"unfinished":{unfinished}}}"#,
-        rt.settings.quota_mb
+        r#"{{"ok":true,"used_bytes":{used},"quota_mb":{quota_mb},"unfinished":{unfinished}}}"#
     );
     to_jstring(env, json)
 }
