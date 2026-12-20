@@ -350,7 +350,12 @@ object LanHubServer {
                                     .put("system_id", sync.optString("system_id", ""))
                                     .put("hub_endpoint_id", P2pTransport.status().optString("endpoint_id"))
                                     .put("p2p_addr", P2pTransport.peerAddrJson() ?: "")
-                                    .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray()),
+                                    .put("successor_order", sync.optJSONArray("successor_order") ?: org.json.JSONArray())
+                                    // Replicate VPS coordinates and bot credentials so any camera can take over seamlessly.
+                                    .put("vps_host", SecretStore(ctx).getSecret("vps_host").orEmpty())
+                                    .put("vps_active", GuardEngine.isVpsHubActive(ctx))
+                                    .put("bot_token", SecretStore(ctx).getToken().orEmpty())
+                                    .put("owner_chat_id", ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)),
                             )
                         }
                     }

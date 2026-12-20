@@ -24,6 +24,8 @@ object GuardEngine {
     private val ioExecutor = Executors.newSingleThreadExecutor()
     // Dedicated thread for Telegram long polling: waiting up to 15 s on getUpdates must not delay alerts and P2P on ioExecutor.
     private val tgExecutor = Executors.newSingleThreadExecutor()
+    // Isolated from tgExecutor so a slow Telegram long poll never starves the VPS heartbeat.
+    private val vpsSyncExecutor = Executors.newSingleThreadExecutor()
     private var appContext: Context? = null
     private var cameraController: CameraController? = null
     private var audioController: AudioController? = null
@@ -750,7 +752,9 @@ object GuardEngine {
         val interval = if (failedOver) 60_000L else 15_000L
         if (now - lastVpsSyncAtMs < interval) return
         lastVpsSyncAtMs = now
-        val host = prefs.getString("host", "").orEmpty()
+        val host = prefs.getString("host", "").orEmpty().ifBlank {
+            SecretStore(ctx).getSecret("vps_host").orEmpty()
+        }
         val secret = SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
         if (host.isBlank() || secret.isBlank()) return
         syncArchiveIfDue(ctx, host, secret, now)
@@ -1092,6 +1096,12 @@ object GuardEngine {
         if (!keepClientTunnel) P2pTransport.stop()
         LanHubServer.start(ctx)
         P2pTransport.ensureHub(ctx)
+        if (!SecretStore(ctx).getSecret("vps_host").isNullOrBlank() && SecretStore(ctx).getToken() != null) {
+            ctx.getSharedPreferences("nokcam_vps", Context.MODE_PRIVATE).edit()
+                .putBoolean("hub_active", true)
+                .putInt("failures", 0)
+                .apply()
+        }
         webView?.post {
             webView?.evaluateJavascript("window.onHubRoleChanged && window.onHubRoleChanged()", null)
         }
@@ -1702,8 +1712,9 @@ object GuardEngine {
         // VPS hub health sync and senior-node failover run independently of Telegram configuration.
         val isLocalHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             .getString("local_role", "Hub") == "Hub"
-        if (isLocalHub && (isVpsHubActive(ctx) || isVpsFailedOver(ctx))) {
-            tgExecutor.execute { syncVpsHub(ctx) }
+        val hasVps = SecretStore(ctx).getSecret("vps_host")?.isNotBlank() == true
+        if (isLocalHub && (hasVps || isVpsHubActive(ctx) || isVpsFailedOver(ctx))) {
+            vpsSyncExecutor.execute { syncVpsHub(ctx) }
         }
         syncOwnerProfile(ctx)
         // Webhook queue and cloud pool health check (every 15 minutes).
@@ -2487,10 +2498,11 @@ object GuardEngine {
     @Volatile private var lowBatterySleep = false
     fun isLowBatterySleep(): Boolean = lowBatterySleep
 
-    /** 22% threshold within 20–25%: shut down camera and recording to save charge until power returns. */
+    /** 22% threshold within 20–25%: shut down camera and recording to save charge until power returns.
+     *  Also triggers when plugged into a weak USB port (`pwr.insufficient`) that cannot keep up with load. */
     private fun updateLowBatterySleep(ctx: Context, pwr: PowerStatus, guardMode: String) {
         val prefs = ctx.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
-        if (!pwr.plugged && pwr.levelPct in 1..22 && !lowBatterySleep) {
+        if (pwr.levelPct in 1..22 && (!pwr.plugged || pwr.insufficient) && !lowBatterySleep) {
             lowBatterySleep = true
             prefs.edit()
                 .putBoolean("low_battery_sleep", true)
@@ -2501,17 +2513,22 @@ object GuardEngine {
             val token = SecretStore(ctx).getToken()
             val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
             if (token != null && ownerId != 0L) {
+                val reason = if (pwr.insufficient) {
+                    "кабель не справляется с питанием — подключите к розетке"
+                } else {
+                    "питание отключено"
+                }
                 ioExecutor.execute {
                     sendTg(
                         ctx,
                         token,
                         ownerId,
-                        "🔋 Заряд ${pwr.levelPct} % — камера перешла в глубокий сон для экономии. Проснётся сама при подключении питания.",
+                        "🔋 Заряд ${pwr.levelPct} % ($reason) — камера перешла в глубокий сон для экономии. Проснётся сама при заряде выше 25 %.",
                         tech = true,
                     )
                 }
             }
-        } else if (lowBatterySleep && (pwr.plugged || pwr.levelPct > 25)) {
+        } else if (lowBatterySleep && pwr.levelPct > 25) {
             onPowerRestored(ctx)
         }
     }
@@ -2520,6 +2537,13 @@ object GuardEngine {
     fun onPowerRestored(ctx: Context) {
         val prefs = ctx.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
         val wasSleeping = lowBatterySleep || prefs.getBoolean("low_battery_sleep", false)
+        if (wasSleeping) {
+            val pwr = readPowerStatus()
+            if (pwr.levelPct in 1..25 && (!pwr.plugged || pwr.insufficient)) {
+                Log.i("nokcam", "Пробуждение отложено: слабый кабель, заряд ${pwr.levelPct} %")
+                return
+            }
+        }
         lowBatterySleep = false
         if (!wasSleeping) {
             GuardService.start(ctx)

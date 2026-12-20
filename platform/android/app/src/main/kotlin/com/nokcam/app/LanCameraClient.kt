@@ -484,6 +484,19 @@ object LanCameraClient {
             val list = (0 until arr.length()).map { arr.getString(it) }
             editor.putString("successor_order", org.json.JSONArray(list).toString())
         }
+        // Receive VPS coordinates and bot credentials from the hub so a successor can take over at any time.
+        json.optString("vps_host").takeIf { it.isNotBlank() }?.let { vpsHost ->
+            SecretStore(ctx).putSecret("vps_host", vpsHost)
+        }
+        json.optString("bot_token").takeIf { it.isNotBlank() }?.let { token ->
+            if (SecretStore(ctx).getToken() != token) {
+                SecretStore(ctx).putToken(token)
+            }
+        }
+        if (json.optLong("owner_chat_id", 0L) != 0L) {
+            ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).edit()
+                .putLong("owner_chat_id", json.optLong("owner_chat_id", 0L)).apply()
+        }
         // Update the peer camera list: already connected devices learn about new cameras without re-pairing.
         json.optJSONArray("devices")?.let { arr ->
             val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
