@@ -41,11 +41,22 @@ static TURN_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 static BOT_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static BOT_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Maximum silence from the Android head node after a bot takeover before the VPS resumes polling.
+const ANDROID_HUB_SYNC_TIMEOUT_MS: i64 = 90_000;
+
+/// Returns true when the VPS paused its bot for a newer Android epoch but the head node went silent.
+fn android_hub_sync_timed_out(bot_paused: bool, last_hub_sync_ms: i64, now_ms: i64) -> bool {
+    bot_paused
+        && last_hub_sync_ms > 0
+        && now_ms.saturating_sub(last_hub_sync_ms) > ANDROID_HUB_SYNC_TIMEOUT_MS
+}
+
 struct AppState {
     rt: Arc<Mutex<CoreRuntime>>,
     data_dir: PathBuf,
     http_port: u16,
     started_at: Instant,
+    last_hub_sync_ms: std::sync::atomic::AtomicI64,
     seen_events: Mutex<HashSet<String>>,
     pair_failures: Mutex<HashMap<String, (u32, i64)>>,
     p2p: Mutex<Option<Arc<P2pNode>>>,
@@ -1059,6 +1070,9 @@ async fn hub_sync(
         if rt.devices.shared_secret.is_empty() || token != rt.devices.shared_secret {
             return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
         }
+        state
+            .last_hub_sync_ms
+            .store(now, std::sync::atomic::Ordering::Relaxed);
         // If the Android head node reclaimed the bot while this VPS was asleep/unreachable,
         // its epoch is strictly newer: adopt the fresh snapshot and step down as bot poller.
         if let (Some(epoch), Some(snap)) = (req.leader_epoch, req.snapshot)
@@ -1129,6 +1143,9 @@ async fn hub_delegate(
     if rt.devices.shared_secret.is_empty() || token != rt.devices.shared_secret {
         return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
     }
+    state
+        .last_hub_sync_ms
+        .store(now, std::sync::atomic::Ordering::Relaxed);
     match import_hub_snapshot(&mut rt, &req.snapshot, now) {
         Ok(count) => {
             BOT_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1730,6 +1747,7 @@ async fn main() {
         data_dir: data_dir.clone(),
         http_port: port,
         started_at: Instant::now(),
+        last_hub_sync_ms: std::sync::atomic::AtomicI64::new(now_ms()),
         seen_events: Mutex::new(HashSet::new()),
         pair_failures: Mutex::new(HashMap::new()),
         p2p: Mutex::new(None),
@@ -1811,6 +1829,18 @@ async fn main() {
             ticker.tick().await;
             let now = now_ms();
             let mut notices: Vec<String> = Vec::new();
+            if android_hub_sync_timed_out(
+                BOT_PAUSED.load(std::sync::atomic::Ordering::Relaxed),
+                watchdog_state
+                    .last_hub_sync_ms
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                now,
+            ) {
+                BOT_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+                println!(
+                    "Android-хаб молчит >90 с после перехвата — VPS возвращает себе опрос Telegram-бота"
+                );
+            }
             {
                 let mut rt = watchdog_state.rt.lock().expect("ядро не отравлено");
                 let stale: Vec<String> = rt
@@ -2033,4 +2063,44 @@ async fn main() {
     )
     .await
     .expect("HTTP-сервер завершился без ошибок");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ANDROID_HUB_SYNC_TIMEOUT_MS, android_hub_sync_timed_out};
+
+    #[test]
+    fn active_bot_never_triggers_orphan_recovery() {
+        assert!(!android_hub_sync_timed_out(false, 1_000, 500_000));
+    }
+
+    #[test]
+    fn paused_bot_without_any_sync_does_not_flap() {
+        assert!(!android_hub_sync_timed_out(true, 0, 500_000));
+    }
+
+    #[test]
+    fn paused_bot_recovers_after_android_hub_goes_silent() {
+        let last_sync = 10_000;
+        assert!(!android_hub_sync_timed_out(
+            true,
+            last_sync,
+            last_sync + 45_000
+        ));
+        assert!(!android_hub_sync_timed_out(
+            true,
+            last_sync,
+            last_sync + ANDROID_HUB_SYNC_TIMEOUT_MS
+        ));
+        assert!(android_hub_sync_timed_out(
+            true,
+            last_sync,
+            last_sync + ANDROID_HUB_SYNC_TIMEOUT_MS + 1
+        ));
+    }
+
+    #[test]
+    fn clock_skew_does_not_pause_polling() {
+        assert!(!android_hub_sync_timed_out(true, 50_000, 10_000));
+    }
 }
