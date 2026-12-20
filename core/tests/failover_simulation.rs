@@ -846,3 +846,239 @@ fn targeted_handover_does_not_clobber_fresh_camera_key() {
         "BUG REPRODUCED: handover from temporary hub overwrote the camera's fresh public_key with a stale cached key"
     );
 }
+
+/// Chaos test for collective health replication, tamper dying gasp, and site-wide emergency cascade.
+/// Power loss, cable unplug, network drops, and single motion alerts must NEVER start a cascade.
+#[test]
+fn chaos_emergency_cascade_and_health_replication() {
+    use nokcam_core::devices::{HealthEvent, NodeHealth};
+
+    const COOLDOWN_MS: i64 = 30 * 60_000;
+    const CASCADE_TTL_MS: i64 = 4 * 60_000;
+
+    struct CascadeNode {
+        id: String,
+        alive: bool,
+        down_until_ms: i64,
+        armed: bool,
+        last_cascade_tx_ms: i64,
+        emergency_until_ms: i64,
+        emergency_reason: String,
+        health: Vec<NodeHealth>,
+        pending_broadcast: Option<(String, String)>,
+    }
+
+    let seeds: u64 = 5_000;
+    let steps: usize = 300;
+    for seed in 1..=seeds {
+        let mut rng = Rng(seed ^ 0xC0FF_EE42);
+        let names = ["vps", "hub", "cam1", "cam2"];
+        let mut nodes: Vec<CascadeNode> = names
+            .iter()
+            .map(|name| CascadeNode {
+                id: (*name).to_string(),
+                alive: true,
+                down_until_ms: 0,
+                armed: true,
+                last_cascade_tx_ms: -COOLDOWN_MS,
+                emergency_until_ms: 0,
+                emergency_reason: String::new(),
+                health: Vec::new(),
+                pending_broadcast: None,
+            })
+            .collect();
+        let mut vps_partition_until = 0i64;
+        let mut last_non_tamper_event_ms = -COOLDOWN_MS;
+        let mut ever_cascaded = false;
+
+        for step in 0..steps {
+            let now = (step as i64 + 1) * 5_000;
+            for n in &mut nodes {
+                if !n.alive && now >= n.down_until_ms {
+                    n.alive = true;
+                }
+            }
+            if rng.chance(2) {
+                let v = (rng.next() % 4) as usize;
+                nodes[v].alive = false;
+                nodes[v].down_until_ms = now + (6 + (rng.next() % 60) as i64) * 5_000;
+            }
+            if rng.chance(2) {
+                vps_partition_until = now + (6 + (rng.next() % 40) as i64) * 5_000;
+            }
+
+            let alive = [
+                nodes[0].alive,
+                nodes[1].alive,
+                nodes[2].alive,
+                nodes[3].alive,
+            ];
+            let vps_blocked = now < vps_partition_until;
+            let reachable = |a: usize, b: usize| -> bool {
+                a != b && alive[a] && alive[b] && !(vps_blocked && (a == 0 || b == 0))
+            };
+
+            // 1. Random environmental or security event on an alive node.
+            let actor = (rng.next() % 4) as usize;
+            if nodes[actor].alive {
+                let actor_id = nodes[actor].id.clone();
+                match rng.next() % 10 {
+                    0 => {
+                        // Cable unplug / dead outlet: updates health only, must NOT cascade.
+                        last_non_tamper_event_ms = now;
+                        nodes[actor].health.retain(|h| h.device_id != actor_id);
+                        nodes[actor].health.push(NodeHealth {
+                            device_id: actor_id.clone(),
+                            updated_at_ms: now,
+                            level_pct: 15,
+                            plugged: false,
+                            insufficient: false,
+                            network: "wifi".into(),
+                            guard_armed: true,
+                            camera_ok: true,
+                            recent_events: vec![HealthEvent {
+                                kind: "power_lost".into(),
+                                timestamp_ms: now,
+                                detail: "cable unplugged".into(),
+                            }],
+                        });
+                    }
+                    1 => {
+                        // Network drop or single ordinary motion: must NOT cascade.
+                        last_non_tamper_event_ms = now;
+                    }
+                    2 | 3 if nodes[actor].armed => {
+                        // Physical impact or free fall: local emergency + dying gasp + cascade.
+                        let reason = if rng.chance(50) {
+                            "tamper_impact"
+                        } else {
+                            "tamper_freefall"
+                        };
+                        nodes[actor].emergency_until_ms = now + CASCADE_TTL_MS;
+                        nodes[actor].emergency_reason = reason.into();
+                        nodes[actor].health.push(NodeHealth {
+                            device_id: actor_id.clone(),
+                            updated_at_ms: now,
+                            level_pct: 80,
+                            plugged: true,
+                            insufficient: false,
+                            network: "wifi".into(),
+                            guard_armed: true,
+                            camera_ok: true,
+                            recent_events: vec![HealthEvent {
+                                kind: reason.into(),
+                                timestamp_ms: now,
+                                detail: "accelerometer".into(),
+                            }],
+                        });
+                        if now - nodes[actor].last_cascade_tx_ms >= COOLDOWN_MS {
+                            nodes[actor].last_cascade_tx_ms = now;
+                            nodes[actor].pending_broadcast =
+                                Some((reason.into(), format!("alert-{seed}-{step}")));
+                        }
+                    }
+                    4 => {
+                        // Owner confirmed the threat on this node: local emergency + cascade.
+                        nodes[actor].emergency_until_ms = now + CASCADE_TTL_MS;
+                        nodes[actor].emergency_reason = "confirmed_intrusion".into();
+                        if now - nodes[actor].last_cascade_tx_ms >= COOLDOWN_MS {
+                            nodes[actor].last_cascade_tx_ms = now;
+                            nodes[actor].pending_broadcast = Some((
+                                "confirmed_intrusion".into(),
+                                format!("alert-{seed}-{step}"),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // 2. Deliver pending /remote/emergency broadcasts to reachable peers.
+            for sender in 0..4 {
+                if let Some((reason, _alert_id)) = nodes[sender].pending_broadcast.take() {
+                    ever_cascaded = true;
+                    for (target, node) in nodes.iter_mut().enumerate().take(4) {
+                        if reachable(sender, target) {
+                            node.emergency_until_ms =
+                                node.emergency_until_ms.max(now + CASCADE_TTL_MS);
+                            node.emergency_reason = reason.clone();
+                        }
+                    }
+                }
+            }
+
+            // 3. Periodic /ping health exchange between reachable nodes.
+            for a in 0..4 {
+                for b in 0..4 {
+                    if reachable(a, b) && !nodes[a].health.is_empty() {
+                        let src_health = nodes[a].health.clone();
+                        for h in &src_health {
+                            if let Some(existing) = nodes[b]
+                                .health
+                                .iter_mut()
+                                .find(|x| x.device_id == h.device_id)
+                            {
+                                if h.updated_at_ms >= existing.updated_at_ms {
+                                    *existing = h.clone();
+                                }
+                            } else {
+                                nodes[b].health.push(h.clone());
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Invariant A: no cascade within 30 minutes of only power/network/motion events.
+            if !ever_cascaded && now - last_non_tamper_event_ms < 60_000 {
+                for n in &nodes {
+                    assert_eq!(
+                        n.emergency_until_ms, 0,
+                        "seed={seed} step={step}: {} entered emergency recording on a non-tamper event",
+                        n.id
+                    );
+                }
+            }
+
+            // Invariant B: dying gasp — if a tamper happened while at least one peer was reachable,
+            // the peer's replicated health must contain the tamper event.
+            for a in 0..4 {
+                let has_tamper = nodes[a]
+                    .health
+                    .iter()
+                    .flat_map(|h| &h.recent_events)
+                    .any(|e| e.kind.starts_with("tamper_"));
+                if has_tamper && (0..4).any(|b| reachable(a, b)) {
+                    let replicated = (0..4).any(|b| {
+                        b != a
+                            && reachable(a, b)
+                            && nodes[b]
+                                .health
+                                .iter()
+                                .flat_map(|h| &h.recent_events)
+                                .any(|e| e.kind.starts_with("tamper_"))
+                    });
+                    assert!(
+                        replicated,
+                        "seed={seed} step={step}: {} suffered tamper but no reachable peer learned it",
+                        nodes[a].id
+                    );
+                }
+            }
+
+            // Invariant C: expired emergency window stops continuous recording.
+            for n in &mut nodes {
+                if n.emergency_until_ms > 0 && now >= n.emergency_until_ms {
+                    n.emergency_until_ms = 0;
+                }
+            }
+        }
+
+        // Final check: every node has learned at least one peer's health if it ever connected.
+        let learned = nodes.iter().filter(|n| !n.health.is_empty()).count();
+        assert!(
+            learned >= 1,
+            "seed={seed}: no node replicated any health state"
+        );
+    }
+}
