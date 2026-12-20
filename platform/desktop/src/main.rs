@@ -423,7 +423,17 @@ async fn pair(
             )
             .map(|(peer, mut ticket)| {
                 if let Some(cfg) = ticket.config.as_mut() {
+                    let relay = vps_relay_options();
                     cfg.ice_servers = vps_ice_servers();
+                    cfg.relay_url = relay.relay_url;
+                    cfg.relay_token = relay.relay_token;
+                    cfg.vps_active = !BOT_PAUSED.load(std::sync::atomic::Ordering::Relaxed);
+                    if let Ok(creds) = state.bot_credentials.lock() {
+                        if let Some((token, chat_id)) = creds.as_ref() {
+                            cfg.bot_token = Some(token.clone());
+                            cfg.owner_chat_id = Some(*chat_id);
+                        }
+                    }
                 }
                 (peer, ticket)
             })

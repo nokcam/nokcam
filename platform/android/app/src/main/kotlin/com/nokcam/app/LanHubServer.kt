@@ -401,14 +401,23 @@ object LanHubServer {
                                 setSecret(ticket?.optString("shared_secret") ?: "")
                                 val lanPrefs = ctx.getSharedPreferences(P2pTransport.PREFS, android.content.Context.MODE_PRIVATE)
                                 val relayUrl = lanPrefs.getString("relay_url", "").orEmpty()
-                                if (relayUrl.isNotBlank()) {
-                                    val cfg = ticket?.optJSONObject("config")
-                                    if (cfg != null) {
+                                val cfg = ticket?.optJSONObject("config")
+                                if (cfg != null) {
+                                    if (relayUrl.isNotBlank()) {
                                         cfg.put("relay_url", relayUrl)
                                         cfg.put("relay_token", lanPrefs.getString("relay_token", ""))
                                         val ice = lanPrefs.getString("ice_servers_json", "").orEmpty()
                                         if (ice.isNotBlank()) cfg.put("ice_servers", org.json.JSONArray(ice))
                                     }
+                                    SecretStore(ctx).getSecret("vps_host")?.takeIf { it.isNotBlank() }?.let {
+                                        cfg.put("vps_host", it)
+                                    }
+                                    cfg.put("vps_active", GuardEngine.isVpsHubActive(ctx))
+                                    SecretStore(ctx).getToken()?.takeIf { it.isNotBlank() }?.let {
+                                        cfg.put("bot_token", it)
+                                    }
+                                    val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+                                    if (ownerId != 0L) cfg.put("owner_chat_id", ownerId)
                                 }
                                 // Pass the hub's P2P node address so the camera gets it even without a QR scan (manual code or NSD).
                                 P2pTransport.peerAddrJson()?.let { result.put("hub_p2p", it) }

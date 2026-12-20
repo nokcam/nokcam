@@ -174,6 +174,18 @@ pub struct SystemConfig {
     /// Shared access token for the self-hosted iroh relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_token: Option<String>,
+    /// Optional VPS head-node address so every paired node can sync or fail over immediately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vps_host: Option<String>,
+    /// Whether the VPS currently owns Telegram bot polling.
+    #[serde(default)]
+    pub vps_active: bool,
+    /// Telegram bot token replicated over the protected pairing channel for seamless hub takeover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_token: Option<String>,
+    /// Owner chat ID paired with the bot token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_chat_id: Option<i64>,
 }
 
 /// ICE server configuration for WebRTC (STUN or TURN).
@@ -211,6 +223,10 @@ impl SystemConfig {
             ice_servers: Vec::new(),
             relay_url: None,
             relay_token: None,
+            vps_host: None,
+            vps_active: false,
+            bot_token: None,
+            owner_chat_id: None,
         }
     }
 }
@@ -351,9 +367,12 @@ impl DeviceRegistry {
         if !is_console && !self.successor_order.contains(&peer.id) {
             self.successor_order.push(peer.id.clone());
         }
-        let config = req.profile.map(|p| {
-            SystemConfig::for_device(self.current_epoch, self.successor_order.clone(), &p)
-        });
+        let profile = req.profile.unwrap_or_default();
+        let config = Some(SystemConfig::for_device(
+            self.current_epoch,
+            self.successor_order.clone(),
+            &profile,
+        ));
         let peers = self
             .devices
             .iter()
@@ -1173,5 +1192,33 @@ mod tests {
         assert!(reg.should_auto_arm_peer("cam-1", true));
         // A disarmed zone is not armed.
         assert!(!reg.should_auto_arm_peer("cam-1", false));
+    }
+
+    #[test]
+    fn pairing_ticket_carries_full_failover_package() {
+        let mut cfg = SystemConfig::for_device(7, vec!["cam-2".into()], &DeviceProfile::default());
+        cfg.relay_url = Some("http://203.0.113.10:3340".into());
+        cfg.relay_token = Some("relay-secret".into());
+        cfg.vps_host = Some("203.0.113.10".into());
+        cfg.vps_active = true;
+        cfg.bot_token = Some("123456:bot-secret".into());
+        cfg.owner_chat_id = Some(42);
+
+        let json = serde_json::to_value(&cfg).expect("config serializes");
+        assert_eq!(json["vps_host"], "203.0.113.10");
+        assert_eq!(json["vps_active"], true);
+        assert_eq!(json["bot_token"], "123456:bot-secret");
+        assert_eq!(json["owner_chat_id"], 42);
+        assert_eq!(json["relay_url"], "http://203.0.113.10:3340");
+
+        // Older hubs omit these fields: deserialization must stay backward-compatible.
+        let legacy: SystemConfig = serde_json::from_str(
+            r#"{"epoch":1,"successor_order":[],"analysis_fps":4,"prefer_webrtc":true,"clip_secs":15,"timezone":"UTC"}"#,
+        )
+        .expect("legacy config deserializes");
+        assert_eq!(legacy.vps_host, None);
+        assert!(!legacy.vps_active);
+        assert_eq!(legacy.bot_token, None);
+        assert_eq!(legacy.owner_chat_id, None);
     }
 }

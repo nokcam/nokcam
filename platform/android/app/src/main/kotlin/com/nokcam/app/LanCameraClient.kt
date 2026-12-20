@@ -128,6 +128,23 @@ object LanCameraClient {
                         .putString("ice_servers_json", cfg.optJSONArray("ice_servers")?.toString() ?: "")
                     WebRtcSession.setIceServersJson(cfg.optJSONArray("ice_servers")?.toString())
                     P2pTransport.applyRelayConfig(ctx, cfg)
+                    cfg.optString("vps_host").takeIf { it.isNotBlank() }?.let { vpsHost ->
+                        SecretStore(ctx).putSecret("vps_host", vpsHost)
+                    }
+                    cfg.optString("bot_token").takeIf { it.isNotBlank() }?.let { token ->
+                        SecretStore(ctx).putToken(token)
+                    }
+                    if (cfg.optLong("owner_chat_id", 0L) != 0L) {
+                        ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).edit()
+                            .putLong("owner_chat_id", cfg.optLong("owner_chat_id", 0L)).apply()
+                    }
+                    if (cfg.optBoolean("vps_active", false)) {
+                        ctx.getSharedPreferences("nokcam_vps", Context.MODE_PRIVATE).edit()
+                            .putBoolean("hub_active", true)
+                            .putBoolean("failed_over", false)
+                            .putInt("failures", 0)
+                            .apply()
+                    }
                 }
                 ticket.optString("profile_secret").takeIf { it.isNotBlank() }?.let {
                     ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
