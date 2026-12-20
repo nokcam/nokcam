@@ -1001,9 +1001,45 @@ object GuardEngine {
         }
     }
 
-    /** Returns bot ownership to the recovered VPS (the senior node in the failover chain). */
-    private fun delegateBackToVps(ctx: Context, host: String, secret: String, snapshot: org.json.JSONObject) {
+    /** Pauses or resumes the VPS bot for a planned one-click server update from the app. */
+    fun setVpsMaintenance(ctx: Context, enabled: Boolean): org.json.JSONObject {
+        val host = SecretStore(ctx).getSecret("vps_host").orEmpty().trim()
+        val secret = LanHubServer.sharedSecret.ifBlank {
+            SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
+        }
+        if (host.isBlank() || secret.isBlank()) {
+            return org.json.JSONObject().put("ok", false).put("error", "VPS is not configured")
+        }
         var conn: java.net.HttpURLConnection? = null
+        return try {
+            conn = java.net.URL("http://$host:8080/api/hub/maintenance").openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 4_000
+            conn.readTimeout = 5_000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("X-Nokcam-Token", secret)
+            conn.outputStream.bufferedWriter(Charsets.UTF_8).use {
+                it.write(org.json.JSONObject().put("enabled", enabled).put("ttl_secs", 600).toString())
+            }
+            val text = (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (!enabled) {
+                ctx.getSharedPreferences("nokcam_vps", Context.MODE_PRIVATE).edit()
+                    .putLong("cooldown_until_ms", 0L).apply()
+                lastVpsSyncAtMs = 0L
+            }
+            org.json.JSONObject(text.ifBlank { "{\"ok\":false}" })
+        } catch (e: Exception) {
+            Log.w("nokcam", "VPS maintenance mode failed: ${e.message}")
+            org.json.JSONObject().put("ok", false).put("error", e.message ?: "network error")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /** Returns bot ownership to the recovered VPS (the senior node in the failover chain). */
+    private fun delegateBackToVps(ctx: Context, host: String, secret: String, snapshot: org.json.JSONObject) {        var conn: java.net.HttpURLConnection? = null
         try {
             conn = java.net.URL("http://$host:8080/api/hub/delegate").openConnection() as java.net.HttpURLConnection
             conn.requestMethod = "POST"

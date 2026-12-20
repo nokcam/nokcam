@@ -45,8 +45,15 @@ static BOT_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 const ANDROID_HUB_SYNC_TIMEOUT_MS: i64 = 90_000;
 
 /// Returns true when the VPS paused its bot for a newer Android epoch but the head node went silent.
-fn android_hub_sync_timed_out(bot_paused: bool, last_hub_sync_ms: i64, now_ms: i64) -> bool {
+/// During a planned head-node update (`maintenance_until_ms`), orphan recovery is suppressed until the deadline.
+fn android_hub_sync_timed_out(
+    bot_paused: bool,
+    last_hub_sync_ms: i64,
+    maintenance_until_ms: i64,
+    now_ms: i64,
+) -> bool {
     bot_paused
+        && now_ms >= maintenance_until_ms
         && last_hub_sync_ms > 0
         && now_ms.saturating_sub(last_hub_sync_ms) > ANDROID_HUB_SYNC_TIMEOUT_MS
 }
@@ -57,6 +64,7 @@ struct AppState {
     http_port: u16,
     started_at: Instant,
     last_hub_sync_ms: std::sync::atomic::AtomicI64,
+    maintenance_until_ms: std::sync::atomic::AtomicI64,
     seen_events: Mutex<HashSet<String>>,
     pair_failures: Mutex<HashMap<String, (u32, i64)>>,
     p2p: Mutex<Option<Arc<P2pNode>>>,
@@ -70,6 +78,8 @@ struct AppState {
 #[derive(Serialize)]
 struct StatusResponse {
     ok: bool,
+    version: &'static str,
+    protocol_version: u32,
     system_id: String,
     epoch: u64,
     device_count: usize,
@@ -81,6 +91,7 @@ struct StatusResponse {
     turn_running: bool,
     bot_running: bool,
     bot_paused: bool,
+    maintenance_until_ms: i64,
 }
 
 fn vps_relay_options() -> P2pRelayOptions {
@@ -309,6 +320,8 @@ async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> 
         .and_then(|slot| slot.as_ref().map(|node| node.status()));
     Json(StatusResponse {
         ok: true,
+        version: env!("CARGO_PKG_VERSION"),
+        protocol_version: 1,
         system_id: reg.system_id.clone(),
         epoch: reg.current_epoch,
         device_count: reg.devices.len(),
@@ -323,6 +336,9 @@ async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> 
         turn_running: TURN_RUNNING.load(std::sync::atomic::Ordering::Relaxed),
         bot_running: BOT_STARTED.load(std::sync::atomic::Ordering::Relaxed),
         bot_paused: BOT_PAUSED.load(std::sync::atomic::Ordering::Relaxed),
+        maintenance_until_ms: state
+            .maintenance_until_ms
+            .load(std::sync::atomic::Ordering::Relaxed),
     })
 }
 
@@ -1246,6 +1262,51 @@ async fn hub_delegate(
     }
 }
 
+#[derive(Deserialize)]
+struct HubMaintenanceRequest {
+    enabled: bool,
+    ttl_secs: Option<i64>,
+}
+
+/// Opens or closes a planned-update window: the bot is paused cleanly while the Android hub
+/// updates the server container over SSH, and the window auto-expires if the updater crashes.
+async fn hub_maintenance(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<HubMaintenanceRequest>,
+) -> Response {
+    let token = headers
+        .get("x-nokcam-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let rt = state.rt.lock().expect("ядро не отравлено");
+    if rt.devices.shared_secret.is_empty() || token != rt.devices.shared_secret {
+        return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    drop(rt);
+    let now = now_ms();
+    if req.enabled {
+        let ttl = req.ttl_secs.unwrap_or(600).clamp(30, 900);
+        let until = now + ttl * 1_000;
+        state
+            .maintenance_until_ms
+            .store(until, std::sync::atomic::Ordering::Relaxed);
+        BOT_PAUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+        state
+            .last_hub_sync_ms
+            .store(now, std::sync::atomic::Ordering::Relaxed);
+        println!("Режим обновления сервера: бот на паузе на {ttl} с");
+        Json(serde_json::json!({"ok": true, "maintenance_until_ms": until})).into_response()
+    } else {
+        state
+            .maintenance_until_ms
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        BOT_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+        println!("Режим обновления сервера завершён — опрос бота возобновлён");
+        Json(serde_json::json!({"ok": true, "maintenance_until_ms": 0})).into_response()
+    }
+}
+
 async fn post_event(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1838,6 +1899,7 @@ async fn main() {
         http_port: port,
         started_at: Instant::now(),
         last_hub_sync_ms: std::sync::atomic::AtomicI64::new(now_ms()),
+        maintenance_until_ms: std::sync::atomic::AtomicI64::new(0),
         seen_events: Mutex::new(HashSet::new()),
         pair_failures: Mutex::new(HashMap::new()),
         p2p: Mutex::new(None),
@@ -1923,6 +1985,9 @@ async fn main() {
                 BOT_PAUSED.load(std::sync::atomic::Ordering::Relaxed),
                 watchdog_state
                     .last_hub_sync_ms
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                watchdog_state
+                    .maintenance_until_ms
                     .load(std::sync::atomic::Ordering::Relaxed),
                 now,
             ) {
@@ -2109,6 +2174,7 @@ async fn main() {
         .route("/api/bot/configure", post(configure_bot))
         .route("/api/hub/sync", post(hub_sync))
         .route("/api/hub/delegate", post(hub_delegate))
+        .route("/api/hub/maintenance", post(hub_maintenance))
         .route("/api/events", get(recent_events))
         .route(
             "/api/webhooks",
@@ -2161,12 +2227,12 @@ mod tests {
 
     #[test]
     fn active_bot_never_triggers_orphan_recovery() {
-        assert!(!android_hub_sync_timed_out(false, 1_000, 500_000));
+        assert!(!android_hub_sync_timed_out(false, 1_000, 0, 500_000));
     }
 
     #[test]
     fn paused_bot_without_any_sync_does_not_flap() {
-        assert!(!android_hub_sync_timed_out(true, 0, 500_000));
+        assert!(!android_hub_sync_timed_out(true, 0, 0, 500_000));
     }
 
     #[test]
@@ -2175,23 +2241,52 @@ mod tests {
         assert!(!android_hub_sync_timed_out(
             true,
             last_sync,
+            0,
             last_sync + 45_000
         ));
         assert!(!android_hub_sync_timed_out(
             true,
             last_sync,
+            0,
             last_sync + ANDROID_HUB_SYNC_TIMEOUT_MS
         ));
         assert!(android_hub_sync_timed_out(
             true,
             last_sync,
+            0,
             last_sync + ANDROID_HUB_SYNC_TIMEOUT_MS + 1
         ));
     }
 
     #[test]
     fn clock_skew_does_not_pause_polling() {
-        assert!(!android_hub_sync_timed_out(true, 50_000, 10_000));
+        assert!(!android_hub_sync_timed_out(true, 50_000, 0, 10_000));
+    }
+
+    #[test]
+    fn maintenance_window_blocks_orphan_recovery_until_expiry() {
+        let last_sync = 10_000;
+        let maintenance_until = last_sync + 600_000;
+        let after_timeout = last_sync + ANDROID_HUB_SYNC_TIMEOUT_MS + 60_000;
+        assert!(!android_hub_sync_timed_out(
+            true,
+            last_sync,
+            maintenance_until,
+            after_timeout
+        ));
+        assert!(android_hub_sync_timed_out(
+            true,
+            last_sync,
+            maintenance_until,
+            maintenance_until
+        ));
+        // Closing maintenance early re-enables recovery immediately.
+        assert!(android_hub_sync_timed_out(
+            true,
+            last_sync,
+            0,
+            after_timeout
+        ));
     }
 
     #[test]

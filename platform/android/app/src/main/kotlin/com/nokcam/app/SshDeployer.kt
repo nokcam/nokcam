@@ -319,33 +319,52 @@ object SshDeployer {
                     return JSONObject().put("ok", code == 0).put("output", out).put("error", if (code == 0) "" else out).toString()
                 }
                 "update" -> {
+                    // Capture the current image ID so we can roll back if the new build fails its health check.
+                    val prevImage = exec(session, "docker inspect -f '{{.Image}}' nokcam-server 2>/dev/null || true").second.trim()
                     if (hubSnapshotB64.isNotEmpty()) {
-                        // Read the current secrets from the server upfront: $(grep ...) inside base64 is not expanded.
-                        val existingSecret = exec(
-                            session,
-                            "grep '^NOKCAM_TURN_SECRET=' ~/nokcam/deploy/.env 2>/dev/null | head -n 1 | cut -d= -f2- | tr -cd 'a-f0-9'",
-                            timeoutMs = 15_000,
-                        ).second.trim().let { if (it.length >= 16) it else ByteArray(24).also { b -> SecureRandom().nextBytes(b) }.joinToString("") { x -> "%02x".format(x) } }
-                        val relaySecret = exec(
-                            session,
-                            "grep '^NOKCAM_RELAY_TOKEN=' ~/nokcam/deploy/.env 2>/dev/null | head -n 1 | cut -d= -f2- | tr -cd 'a-f0-9'",
-                            timeoutMs = 15_000,
-                        ).second.trim().let { if (it.length >= 16) it else ByteArray(24).also { b -> SecureRandom().nextBytes(b) }.joinToString("") { x -> "%02x".format(x) } }
-                        val envContent = "NOKCAM_TURN_USER=nokcam\nNOKCAM_TURN_SECRET=$existingSecret\n" +
-                            "NOKCAM_RELAY_URL=http://$host:3340\nNOKCAM_RELAY_TOKEN=$relaySecret\n" +
-                            "NOKCAM_TURN_EXTERNAL_IP=$host\nNOKCAM_PUBLIC_HOST=$host\n" +
+                        // Patch only the updated keys in .env instead of overwriting the file,
+                        // so TURN secret, relay token and custom variables stay intact.
+                        val patch = "NOKCAM_PUBLIC_HOST=$host\n" +
                             "NOKCAM_TG_TOKEN=$tgToken\nNOKCAM_TG_OWNER_ID=$tgOwnerId\nNOKCAM_HUB_IMPORT_B64=$hubSnapshotB64\n"
-                        val b64Env = android.util.Base64.encodeToString(envContent.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
-                        exec(session, "cd ~/nokcam/deploy && echo '$b64Env' | base64 -d > .env && chmod 600 .env", timeoutMs = 20_000)
+                        val b64Patch = android.util.Base64.encodeToString(patch.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                        val patchCmd = "cd ~/nokcam/deploy && cp .env .env.bak-update && " +
+                            "echo '$b64Patch' | base64 -d > /tmp/nokcam_update.env && " +
+                            "while IFS='=' read -r k v; do [ -z \"\$k\" ] && continue; " +
+                            "if grep -q \"^\$k=\" .env; then sed -i \"s|^\$k=.*|\$k=\$v|\" .env; " +
+                            "else printf '%s=%s\\n' \"\$k\" \"\$v\" >> .env; fi; done < /tmp/nokcam_update.env && " +
+                            "rm -f /tmp/nokcam_update.env && chmod 600 .env"
+                        val (envCode, envOut) = exec(session, patchCmd, timeoutMs = 30_000)
+                        if (envCode != 0) {
+                            return JSONObject().put("ok", false).put("error", "Не удалось обновить конфигурацию: ${envOut.takeLast(200)}").toString()
+                        }
                     }
+                    val image = "NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest"
                     val (code, out) = exec(
                         session,
                         "cd ~/nokcam && git pull --ff-only && cd deploy && " +
-                            "NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest $docker compose --profile relay pull nokcam iroh-relay && " +
-                            "NOKCAM_SERVER_IMAGE=ghcr.io/nokcam/nokcam/nokcam-server:latest $docker compose --profile relay up -d --no-build && sleep 4 && curl -fsS http://127.0.0.1:8080/api/status",
+                            "$image $docker compose pull nokcam && $image $docker compose up -d --no-build nokcam && " +
+                            "sleep 4 && curl -fsS --max-time 8 http://127.0.0.1:8080/api/status",
                         timeoutMs = 240_000,
                     )
-                    return JSONObject().put("ok", code == 0).put("output", out).put("error", if (code == 0) "" else out.takeLast(400)).toString()
+                    val healthy = code == 0 && out.contains("\"ok\":true")
+                    if (!healthy && prevImage.isNotBlank()) {
+                        Log.w(TAG, "Обновление VPS не прошло проверку здоровья — откат на предыдущий образ")
+                        exec(
+                            session,
+                            "cd ~/nokcam/deploy && cp .env.bak-update .env 2>/dev/null; " +
+                                "docker tag $prevImage ghcr.io/nokcam/nokcam/nokcam-server:latest && " +
+                                "$image $docker compose up -d --force-recreate --no-build nokcam",
+                            timeoutMs = 90_000,
+                        )
+                    }
+                    val statusJson = if (healthy) {
+                        runCatching { JSONObject(out.trim().substring(out.indexOf("{"))) }.getOrNull()
+                    } else null
+                    return JSONObject().put("ok", healthy)
+                        .put("output", if (healthy) "Обновлено до версии ${statusJson?.optString("version", "0.1")}" else out.takeLast(300))
+                        .put("status", statusJson ?: JSONObject())
+                        .put("rolled_back", !healthy && prevImage.isNotBlank())
+                        .put("error", if (healthy) "" else out.takeLast(400)).toString()
                 }
                 "relay_on" -> {
                     val (code, out) = exec(

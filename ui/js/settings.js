@@ -687,12 +687,21 @@
     vpsManage: function (action, confirmed) {
       var ru = state.lang === "ru";
       if ((action === "reboot" || action === "uninstall") && !confirmed) { NokcamUI.vpsConfirm(action); return; }
-      NK.openSheet('<h2>' + (ru ? "Выполняется…" : "Working…") + '</h2><p class="muted">' + esc(action) + '</p>');
+      var workingText = action === "update"
+        ? (ru ? "Сервер временно передаёт управление приложению и обновляется. Камеры продолжают работать." : "The server is handing over control and updating. Cameras keep working.")
+        : action;
+      NK.openSheet('<h2>' + (ru ? "Выполняется…" : "Working…") + '</h2><p class="muted">' + esc(workingText) + '</p>');
       setTimeout(function () {
         var res = JSON.parse(bridge.manageVps(action, action === "uninstall"));
+        var okText = action === "update"
+          ? esc(res.output || (ru ? "Сервер обновлён" : "Server updated"))
+          : esc(res.output || "OK");
+        var errText = res.rolled_back
+          ? (ru ? "Не удалось проверить новую версию — возвращена предыдущая. " : "Health check failed — rolled back. ") + esc(res.error || "")
+          : esc(res.error || "Error");
         NK.openSheet(
           '<h2>' + (res.ok ? (ru ? "Готово" : "Done") : (ru ? "Ошибка" : "Error")) + '</h2>' +
-          '<p class="muted" style="white-space:pre-wrap">' + esc(res.ok ? (res.output || "OK") : (res.error || "Error")) + '</p>' +
+          '<p class="muted" style="white-space:pre-wrap">' + (res.ok ? okText : errText) + '</p>' +
           '<button class="btn" onclick="NokcamUI.openVpsSheet()">' + (ru ? "Назад к VPS" : "Back to VPS") + '</button>'
         );
       }, 50);

@@ -649,15 +649,25 @@ class MainActivity : FragmentActivity() {
             } else ""
             val tgToken = if (action == "update") secretStore.getToken().orEmpty() else ""
             val tgOwnerId = if (action == "update") getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L) else 0L
-            val result = SshDeployer.manage(
-                host, port, user, key, passphrase, password,
-                pinnedHostKey = secretStore.getSecret("vps_host_key"),
-                action = action,
-                hubSnapshotB64 = snapshotB64,
-                tgToken = tgToken,
-                tgOwnerId = tgOwnerId,
-                purge = purge,
-            )
+            if (action == "update") {
+                // Ask the VPS to pause the bot cleanly before replacing its container; auto-expires in 10 min.
+                GuardEngine.setVpsMaintenance(applicationContext, true)
+            }
+            val result = try {
+                SshDeployer.manage(
+                    host, port, user, key, passphrase, password,
+                    pinnedHostKey = secretStore.getSecret("vps_host_key"),
+                    action = action,
+                    hubSnapshotB64 = snapshotB64,
+                    tgToken = tgToken,
+                    tgOwnerId = tgOwnerId,
+                    purge = purge,
+                )
+            } finally {
+                if (action == "update") {
+                    GuardEngine.setVpsMaintenance(applicationContext, false)
+                }
+            }
             if (action == "uninstall" && org.json.JSONObject(result).optBoolean("ok")) {
                 GuardEngine.setVpsHubActive(applicationContext, false, host)
             }
