@@ -1619,4 +1619,26 @@ mod tests {
         restored.update_node_health(stale);
         assert_eq!(restored.peer_health[0].updated_at_ms, 1_060);
     }
+
+    #[test]
+    fn returning_camera_higher_epoch_converges_via_ping_epoch() {
+        let mut hub = DeviceRegistry {
+            local_role: DeviceRole::Hub,
+            current_epoch: 151,
+            ..DeviceRegistry::default()
+        };
+        let mut cam = DeviceRegistry {
+            local_role: DeviceRole::Camera,
+            current_epoch: 156,
+            ..DeviceRegistry::default()
+        };
+        // Before the camera reports its epoch, the older hub is rejected as stale.
+        assert!(!cam.note_hub_alive(hub.current_epoch, 1_000));
+        // Hub adopts the camera's reported epoch from POST /ping, then the camera accepts it.
+        assert!(hub.adopt_remote_epoch(cam.current_epoch));
+        assert_eq!(hub.current_epoch, 156);
+        assert_eq!(hub.local_role, DeviceRole::Hub);
+        assert!(cam.note_hub_alive(hub.current_epoch, 2_000));
+        assert_eq!(cam.local_role, DeviceRole::Camera);
+    }
 }

@@ -297,6 +297,10 @@ object LanHubServer {
                             respond(s.getOutputStream(), 403, JSONObject().put("ok", false))
                         } else {
                             val req = try { JSONObject(body) } catch (e: Exception) { JSONObject() }
+                            // If a returning camera carries a newer epoch (e.g. from an earlier temporary hub role),
+                            // converge the hub's epoch upward instead of letting the camera reject us forever.
+                            val camEpoch = req.optLong("epoch", 0L)
+                            if (camEpoch > 0L) NativeBridge.adoptRemoteEpoch(camEpoch)
                             val devId = req.optString("device_id")
                             if (devId.isNotEmpty()) {
                                 NativeBridge.notePeerAddress(devId, req.optString("p2p_addr"))

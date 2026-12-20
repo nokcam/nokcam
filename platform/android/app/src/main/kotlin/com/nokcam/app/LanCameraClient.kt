@@ -408,6 +408,7 @@ object LanCameraClient {
             if (deviceId.isNotEmpty() && camP2p.isNotEmpty() && !secret.isNullOrEmpty()) {
                 val body = JSONObject()
                     .put("device_id", deviceId)
+                    .put("epoch", JSONObject(NativeBridge.getHubSyncJson()).optLong("epoch", 1L))
                     .put("p2p_addr", camP2p)
                     .put("guard_armed", localArmed)
                     .put("local_disarm_allowed", GuardEngine.isLocalDisarmAllowed(app))
