@@ -226,12 +226,8 @@ object GuardEngine {
         val hasCamPerm = androidx.core.content.ContextCompat.checkSelfPermission(
             app, android.Manifest.permission.CAMERA,
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        val cameras = if (hasCamPerm) {
-            try {
-                androidx.camera.lifecycle.ProcessCameraProvider.getInstance(app).get().availableCameraInfos
-            } catch (e: Exception) { emptyList() }
-        } else emptyList()
-        val flash = cameras.any { it.hasFlashUnit() }
+        // Query flash availability via CameraManager instead of blocking the main thread on CameraX startup.
+        val flash = hasCamPerm && hasFlashUnit(app)
         NativeBridge.initRuntime(File(app.filesDir, "events").absolutePath, flash)
         P2pTransport.init(app)
         registerNetworkMonitor(app)
@@ -1410,6 +1406,18 @@ object GuardEngine {
             ctx,
             android.Manifest.permission.CAMERA,
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Lightweight static flash query without initializing the CameraX pipeline. */
+    private fun hasFlashUnit(ctx: Context): Boolean = try {
+        val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+        cm.cameraIdList.any { id ->
+            cm.getCameraCharacteristics(id)
+                .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        }
+    } catch (e: Exception) {
+        Log.w("nokcam", "Не удалось проверить вспышку через CameraManager: ${e.message}")
+        false
     }
 
     /** Whether audio recording is enabled in guard settings (requires the microphone FGS type on Android 14+). */

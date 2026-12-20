@@ -433,6 +433,7 @@ class VideoRecorder(
             mainHandler.removeCallbacks(rotateSegment)
             recording?.stop()
             recording = null
+            videoCapture = null
             stoppingRing = null
             recordingIsRing = false
             recordingStartedAtMs = 0L
