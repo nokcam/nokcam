@@ -125,6 +125,13 @@ def main() -> int:
 
     failures = 0
     for s in serials:
+        if not is_service_running(s):
+            print(
+                f"REFUSED: GuardService is not running on {s}. "
+                "Pair and arm the emulator first (see scripts/lab-auto-pair.py and /hub/camera/guard).",
+                flush=True,
+            )
+            return 2
         adb(s, "logcat", "-c", check=False)
         for rnd in range(1, args.rounds + 1):
             for name in args.scenarios.split(","):
