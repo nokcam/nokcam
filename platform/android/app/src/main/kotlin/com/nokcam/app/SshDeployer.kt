@@ -231,6 +231,7 @@ object SshDeployer {
             }
 
             val envContent = "NOKCAM_TURN_USER=nokcam\nNOKCAM_TURN_SECRET=$turnSecret\nNOKCAM_TURN_EXTERNAL_IP=$externalIp\n" +
+                "NOKCAM_PUBLIC_HOST=$externalIp\n" +
                 "NOKCAM_RELAY_URL=http://$externalIp:3340\nNOKCAM_RELAY_TOKEN=$relayToken\n" +
                 "NOKCAM_TG_TOKEN=$tgToken\nNOKCAM_TG_OWNER_ID=$tgOwnerId\nNOKCAM_HUB_IMPORT_B64=$hubSnapshotB64\n"
             val b64Env = android.util.Base64.encodeToString(envContent.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
@@ -332,7 +333,8 @@ object SshDeployer {
                         ).second.trim().let { if (it.length >= 16) it else ByteArray(24).also { b -> SecureRandom().nextBytes(b) }.joinToString("") { x -> "%02x".format(x) } }
                         val envContent = "NOKCAM_TURN_USER=nokcam\nNOKCAM_TURN_SECRET=$existingSecret\n" +
                             "NOKCAM_RELAY_URL=http://$host:3340\nNOKCAM_RELAY_TOKEN=$relaySecret\n" +
-                            "NOKCAM_TURN_EXTERNAL_IP=$host\nNOKCAM_TG_TOKEN=$tgToken\nNOKCAM_TG_OWNER_ID=$tgOwnerId\nNOKCAM_HUB_IMPORT_B64=$hubSnapshotB64\n"
+                            "NOKCAM_TURN_EXTERNAL_IP=$host\nNOKCAM_PUBLIC_HOST=$host\n" +
+                            "NOKCAM_TG_TOKEN=$tgToken\nNOKCAM_TG_OWNER_ID=$tgOwnerId\nNOKCAM_HUB_IMPORT_B64=$hubSnapshotB64\n"
                         val b64Env = android.util.Base64.encodeToString(envContent.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
                         exec(session, "cd ~/nokcam/deploy && echo '$b64Env' | base64 -d > .env && chmod 600 .env", timeoutMs = 20_000)
                     }

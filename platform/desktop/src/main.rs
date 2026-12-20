@@ -366,9 +366,32 @@ async fn create_offer(State(state): State<Arc<AppState>>) -> Response {
     .into_response()
 }
 
+fn vps_public_host(headers: &HeaderMap) -> Option<String> {
+    for key in ["NOKCAM_PUBLIC_HOST", "NOKCAM_TURN_EXTERNAL_IP"] {
+        if let Ok(raw) = std::env::var(key) {
+            let host = raw.trim().trim_matches(['[', ']']).to_string();
+            if !host.is_empty() && host != "127.0.0.1" && host != "localhost" && host != "::1" {
+                return Some(host);
+            }
+        }
+    }
+    let authority = headers.get(axum::http::header::HOST)?.to_str().ok()?;
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next()?.to_string()
+    } else {
+        authority.split(':').next()?.trim().to_string()
+    };
+    if host.is_empty() || host == "127.0.0.1" || host == "localhost" || host == "::1" {
+        None
+    } else {
+        Some(host)
+    }
+}
+
 async fn pair(
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<PairRequest>,
 ) -> Response {
     let ip = addr.ip().to_string();
@@ -427,6 +450,7 @@ async fn pair(
                     cfg.ice_servers = vps_ice_servers();
                     cfg.relay_url = relay.relay_url;
                     cfg.relay_token = relay.relay_token;
+                    cfg.vps_host = vps_public_host(&headers);
                     cfg.vps_active = !BOT_PAUSED.load(std::sync::atomic::Ordering::Relaxed);
                     if let Ok(creds) = state.bot_credentials.lock() {
                         if let Some((token, chat_id)) = creds.as_ref() {
