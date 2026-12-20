@@ -417,6 +417,7 @@ object GuardEngine {
     /** Successor stepped down to a senior hub: update settings and restore the client tunnel. */
     @Volatile private var cachedLocalIps: List<String> = emptyList()
     @Volatile private var localIpsReadAtMs = 0L
+    @Volatile private var lastNsdRepairAtMs = 0L
 
     /** Self-heal a camera's hub address if it still points to a former hub (e.g. its own IP). */
     fun repairStaleHubAddress(ctx: Context) {
@@ -448,7 +449,15 @@ object GuardEngine {
                     DiagLog.event("hub_addr_repaired", org.json.JSONObject().put("senior", seniorId))
                     Log.i("nokcam", "Восстановлен адрес старшего хаба после смены роли")
                 } else if (currentIp.isNotEmpty()) {
-                    prefs.edit().remove("hub_ip").apply()
+                    // Local registry may still list this former hub first: discover the live hub via NSD.
+                    if (now - lastNsdRepairAtMs > 30_000L) {
+                        lastNsdRepairAtMs = now
+                        if (LanCameraClient.rediscoverHubOnLan(ctx)) {
+                            DiagLog.event("hub_addr_repaired", org.json.JSONObject().put("via", "nsd"))
+                        } else {
+                            prefs.edit().remove("hub_ip").apply()
+                        }
+                    }
                 }
                 break
             }

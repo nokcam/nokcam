@@ -581,7 +581,14 @@ object LanCameraClient {
                                 override fun onResolveFailed(serviceInfo: android.net.nsd.NsdServiceInfo, errorCode: Int) = Unit
                                 override fun onServiceResolved(serviceInfo: android.net.nsd.NsdServiceInfo) {
                                     val host = serviceInfo.host?.hostAddress
-                                    if (!host.isNullOrBlank()) found.offer(host)
+                                    if (host.isNullOrBlank()) return
+                                    // Ignore our own NSD advertisement: a camera must never elect itself as the hub.
+                                    val isSelf = runCatching {
+                                        java.net.NetworkInterface.getNetworkInterfaces().toList()
+                                            .flatMap { it.inetAddresses.toList() }
+                                            .any { !it.isLoopbackAddress && it.hostAddress == host }
+                                    }.getOrDefault(false)
+                                    if (!isSelf) found.offer(host)
                                 }
                             })
                         } catch (e: Exception) {
