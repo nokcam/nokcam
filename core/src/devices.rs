@@ -590,7 +590,12 @@ impl DeviceRegistry {
                     if peer.telemetry.is_some() {
                         existing.telemetry = peer.telemetry;
                     }
-                    if !peer.public_key.is_empty() && peer.public_key != existing.public_key {
+                    let existing_is_placeholder =
+                        existing.public_key.is_empty() || existing.public_key.starts_with("local-");
+                    if !peer.public_key.is_empty()
+                        && peer.public_key != existing.public_key
+                        && (existing_is_placeholder || peer.epoch > existing.epoch)
+                    {
                         existing.public_key = peer.public_key;
                     }
                 }
@@ -602,7 +607,7 @@ impl DeviceRegistry {
                 }
                 existing.name = peer.name;
                 existing.zone = peer.zone;
-                existing.epoch = peer.epoch;
+                existing.epoch = existing.epoch.max(peer.epoch);
             } else {
                 self.devices.push(peer);
             }
