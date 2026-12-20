@@ -15,6 +15,8 @@ The license of each dependency is reviewed before it is added (spec, section 4.8
 | `bip39` (`3`) | Generating and verifying 24-word encryption key recovery phrases | MIT |
 | `smb2` (`0.44`) | Writing backups to SMB2/3 shares | MIT |
 | `tar`, `flate2`, `zip` (`4`) | Archives for data packages and diagnostic reports | MIT OR Apache-2.0 |
+| `lettre` (`0.11`) + `rustls` | Optional SMTP email alerts and daily/weekly digests via VPS | MIT |
+| `reqwest` (`0.13`) + `tokio-websockets` | HTTPS and WebSocket clients for P2P/WebRTC signaling and webhooks | MIT OR Apache-2.0 |
 | `jni` (`0.21`, Android only) | Kotlin ↔ Rust bridge | MIT OR Apache-2.0 |
 | `tempfile` (dev) | Atomic writes and test isolation | MIT OR Apache-2.0 |
 

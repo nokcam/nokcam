@@ -77,4 +77,4 @@ python scripts/lab/server.py --host 0.0.0.0 --port 8899
 
 ## License
 
-[AGPL-3.0](LICENSE)
+[AGPL-3.0](LICENSE) · [Privacy Policy](PRIVACY.md) · [Third-party notices](docs/DEPENDENCIES.md)
