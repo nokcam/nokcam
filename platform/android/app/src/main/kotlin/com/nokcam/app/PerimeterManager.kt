@@ -20,6 +20,20 @@ object PerimeterManager {
     private var routerLostAtMs = 0L
     private var internetAvailable = false
 
+    private val stopScanOnRouterReturn = Runnable {
+        val ctx = appContext ?: return@Runnable
+        if (internetAvailable && HotspotManager.isHosting()) {
+            HotspotManager.stop(ctx)
+            Log.i(TAG, "Роутер стабилен — аварийная точка доступа выключена")
+            DiagLog.event("ap_host_stop_router_recovered")
+        }
+    }
+
+    private fun onRouterValidated() {
+        handler.removeCallbacks(stopScanOnRouterReturn)
+        handler.postDelayed(stopScanOnRouterReturn, 30_000L)
+    }
+
     private val failoverCheck = object : Runnable {
         override fun run() {
             val ctx = appContext ?: return
@@ -75,27 +89,34 @@ object PerimeterManager {
                         ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != false
                 ) {
                     internetAvailable = true
-                if (routerLostAtMs > 0L) {
-                    val downSec = (System.currentTimeMillis() - routerLostAtMs) / 1000
-                    Log.i(TAG, "Роутер вернулся в сеть после $downSec с")
-                    DiagLog.event("router_recovered", JSONObject().put("down_sec", downSec))
-                }
+                    if (routerLostAtMs > 0L) {
+                        val downSec = (System.currentTimeMillis() - routerLostAtMs) / 1000
+                        Log.i(TAG, "Роутер вернулся в сеть после $downSec с")
+                        DiagLog.event("router_recovered", JSONObject().put("down_sec", downSec))
+                    }
                     routerLostAtMs = 0L
                     handler.removeCallbacks(failoverCheck)
+                    onRouterValidated()
                 }
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 internetAvailable = validated
-                if (!validated && routerLostAtMs == 0L) {
-                    routerLostAtMs = System.currentTimeMillis()
-                    handler.postDelayed(failoverCheck, ROUTER_GRACE_MS)
+                if (validated) {
+                    onRouterValidated()
+                } else {
+                    handler.removeCallbacks(stopScanOnRouterReturn)
+                    if (routerLostAtMs == 0L) {
+                        routerLostAtMs = System.currentTimeMillis()
+                        handler.postDelayed(failoverCheck, ROUTER_GRACE_MS)
+                    }
                 }
             }
 
             override fun onLost(network: Network) {
                 internetAvailable = false
+                handler.removeCallbacks(stopScanOnRouterReturn)
                 if (routerLostAtMs == 0L) {
                     routerLostAtMs = System.currentTimeMillis()
                     DiagLog.event("router_lost", JSONObject().put("source", "onLost"))
@@ -115,6 +136,7 @@ object PerimeterManager {
 
     fun stop(ctx: Context) {
         handler.removeCallbacks(failoverCheck)
+        handler.removeCallbacks(stopScanOnRouterReturn)
         callback?.let { cb ->
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             runCatching { cm.unregisterNetworkCallback(cb) }
