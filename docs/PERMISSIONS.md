@@ -38,7 +38,7 @@ nokcam does not collect location data, does not share data with third parties, a
 | Permission | Android versions | Why it is needed | If denied |
 |---|---|---|---|
 | `POST_NOTIFICATIONS` | 13+ (API 33+) | Notifications for alarms, low battery, overheating, and service status. | Alarms are not shown in the notification shade; Telegram continues to work. |
-| `WAKE_LOCK` | 7.0+ | Keeping the CPU and Wi-Fi awake while armed; releasing the lock at 22% battery. | The OEM firmware may suspend the camera when the screen is off. |
+| `WAKE_LOCK` | 7.0+ | Keeping the CPU and Wi-Fi awake while armed; releasing the lock at 20% battery (wakes at 35%). | The OEM firmware may suspend the camera when the screen is off. |
 | `RECEIVE_BOOT_COMPLETED` | 7.0+ | Restoring guard after reboot and scheduling a wake-up task on power connection. | The app must be opened manually after a reboot. |
 | `FOREGROUND_SERVICE` | 7.0+ | Persistent guard service with a notification. | The system will more frequently kill the camera in the background. |
 | `FOREGROUND_SERVICE_CAMERA` | 10+ (API 29+) | Recording and analyzing video in the background while guard is active. | Background camera access is restricted on Android 10+. |
@@ -67,6 +67,15 @@ The app programmatically checks whether the device is ready for 24/7 security mo
 | Screen PIN/biometrics | 23+ | `KeyguardManager.isDeviceSecure()` — on Android 14+, honestly warns that one unlock will be required after reboot |
 | OEM autostart | all | Detected against a database of 6,000 models (`DeviceAdvisor`); opens the autostart screen on Xiaomi/Oppo/Vivo/Huawei/Samsung with fallbacks |
 | Anonymous compatibility report | all | Manual submission with a field preview (model, SoC, OS version, permission statuses) — no IPs, serial numbers, or keys |
+
+## OEM Background-Killer Checklist (24/7 Reliability)
+
+Stock Android battery-optimization exemption alone is not sufficient on heavily customized firmware (see [dontkillmyapp.com](https://dontkillmyapp.com/)):
+
+- **Xiaomi / POCO (MIUI & HyperOS 1.0–2.x):** enable **Autostart**, set Battery Saver to **No restrictions**, and **lock nokcam in Recents** (pull down on the app card). HyperOS can otherwise kill the camera foreground service on screen-off or swipe-away. On Android 14+ devices, also grant "Display over other apps" so guard can auto-recover after reboot without a PIN.
+- **Samsung One UI:** exclude nokcam from **Sleeping apps** and **Deep sleeping apps**, and disable "Put unused apps to sleep" if the camera is dedicated.
+- **Oppo / Vivo / OnePlus / Huawei:** allow **Auto-launch** and **Background activity / Run in background**, and disable aggressive battery cleanup for nokcam.
+- **Thermal protection:** on 24/7 charging, remove thick cases and avoid soft surfaces; nokcam reads `PowerManager.thermalStatus` (API 29+, battery temperature fallback on API 24–28), reduces detector FPS on `MODERATE`/`SEVERE`, and pauses the camera on `CRITICAL` until it cools down.
 
 ## 5. Optional Offline Backup: SMS and Call
 
