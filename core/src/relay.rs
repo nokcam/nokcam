@@ -204,7 +204,29 @@ mod tests {
         assert_eq!(decoded.hop, 1);
         assert_eq!(decoded.origin, first.origin);
         assert_eq!(decoded.seq, first.seq);
-        assert!(seal(&registry, "cam-hub", 99, "hotspot_cfg", &cfg, MAX_HOPS, 1_000).is_ok());
-        assert!(seal(&registry, "cam-hub", 99, "hotspot_cfg", &cfg, MAX_HOPS + 1, 1_000).is_err());
+        assert!(
+            seal(
+                &registry,
+                "cam-hub",
+                99,
+                "hotspot_cfg",
+                &cfg,
+                MAX_HOPS,
+                1_000
+            )
+            .is_ok()
+        );
+        assert!(
+            seal(
+                &registry,
+                "cam-hub",
+                99,
+                "hotspot_cfg",
+                &cfg,
+                MAX_HOPS + 1,
+                1_000
+            )
+            .is_err()
+        );
     }
 }

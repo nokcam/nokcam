@@ -246,7 +246,10 @@ pub fn rank_successor_candidates(
         .filter(|c| c.online)
         .map(|c| (c, score_successor(c)))
         .collect();
-    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.device_id.cmp(&b.0.device_id)));
+    scored.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.device_id.cmp(&b.0.device_id))
+    });
     let Some((best, best_score)) = scored.first().copied() else {
         return Vec::new();
     };
@@ -934,7 +937,10 @@ impl DeviceRegistry {
         };
         let mut candidates: Vec<SuccessorCandidate> = Vec::new();
         // Local node candidate.
-        let local_h = self.peer_health.iter().find(|h| h.device_id == self.local_device_id);
+        let local_h = self
+            .peer_health
+            .iter()
+            .find(|h| h.device_id == self.local_device_id);
         if !self.local_device_id.is_empty() {
             let (net, inet, ap, rssi, ram, batt, plug, insuff) = match local_h {
                 Some(h) => (
@@ -963,7 +969,11 @@ impl DeviceRegistry {
                 manual_pin: manual_hub_id == Some(self.local_device_id.as_str()),
             });
         }
-        for peer in self.devices.iter().filter(|d| d.role != DeviceRole::Console) {
+        for peer in self
+            .devices
+            .iter()
+            .filter(|d| d.role != DeviceRole::Console)
+        {
             let fresh = self
                 .peer_health
                 .iter()
@@ -1860,7 +1870,8 @@ mod tests {
         let tablet = cand("asus", false, false, -82, 2_048);
         let f5 = cand("f5", true, false, -65, 8_192);
         let f3 = cand("f3", false, true, -55, 8_192);
-        let ranked = rank_successor_candidates(&[tablet.clone(), f5.clone(), f3.clone()], Some("asus"));
+        let ranked =
+            rank_successor_candidates(&[tablet.clone(), f5.clone(), f3.clone()], Some("asus"));
         assert_eq!(ranked, vec!["f5", "f3", "asus"]);
 
         // Router dies: F5 loses home Wi-Fi (off perimeter) -> F3 hosting the emergency AP leads.
