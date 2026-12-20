@@ -533,6 +533,24 @@ object LanCameraClient {
         editor.apply()
     }
 
+    /** Rediscovers the paired hub on the local Wi-Fi via NSD and refreshes hub_ip on success. */
+    fun rediscoverHubOnLan(ctx: Context): Boolean {
+        if (!isPaired(ctx) || !GuardEngine.isOnWifi(ctx)) return false
+        val found = discoverHubIp(ctx, 2_000L) ?: return false
+        val ok = pingBasePublic("http://$found:${LanHubServer.PORT}", 1_800)
+        if (ok) {
+            ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
+                .putString("hub_ip", found)
+                .putLong("hub_last_seen_ms", System.currentTimeMillis())
+                .apply()
+        }
+        return ok
+    }
+
+    private fun pingBasePublic(base: String, timeoutMs: Int): Boolean {
+        return pingUrl("$base/ping", timeoutMs)?.optBoolean("ok") == true
+    }
+
     /** Discovers the hub on the local Wi-Fi network via the system NsdManager (API 24+). */
     private fun discoverHubIp(ctx: Context, timeoutMs: Long): String? {
         val mgr = try {

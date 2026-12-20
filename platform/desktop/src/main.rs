@@ -627,8 +627,16 @@ struct HubSyncRequest {
     guard_armed: Option<bool>,
     #[serde(default)]
     leader_epoch: Option<u64>,
+    /// True only when the Android node explicitly reclaims Telegram bot polling after VPS silence.
+    #[serde(default)]
+    claim_bot: bool,
     #[serde(default)]
     snapshot: Option<HubSnapshot>,
+}
+
+/// Only an explicit bot takeover with a strictly newer epoch pauses the VPS poller.
+fn should_pause_for_android(claim_bot: bool, incoming_epoch: u64, current_epoch: u64) -> bool {
+    claim_bot && incoming_epoch > current_epoch
 }
 
 fn check_token(state: &AppState, headers: &HeaderMap) -> bool {
@@ -1109,8 +1117,9 @@ async fn hub_sync(
             .store(now, std::sync::atomic::Ordering::Relaxed);
         // If the Android head node reclaimed the bot while this VPS was asleep/unreachable,
         // its epoch is strictly newer: adopt the fresh snapshot and step down as bot poller.
-        if let (Some(epoch), Some(snap)) = (req.leader_epoch, req.snapshot)
-            && epoch > rt.devices.current_epoch
+        if req.claim_bot
+            && let (Some(epoch), Some(snap)) = (req.leader_epoch, req.snapshot)
+            && should_pause_for_android(true, epoch, rt.devices.current_epoch)
         {
             match import_hub_snapshot(&mut rt, &snap, now) {
                 Ok(count) => {
@@ -2136,5 +2145,13 @@ mod tests {
     #[test]
     fn clock_skew_does_not_pause_polling() {
         assert!(!android_hub_sync_timed_out(true, 50_000, 10_000));
+    }
+
+    #[test]
+    fn routine_sync_with_newer_epoch_does_not_steal_bot() {
+        use super::should_pause_for_android;
+        assert!(!should_pause_for_android(false, 140, 139));
+        assert!(should_pause_for_android(true, 140, 139));
+        assert!(!should_pause_for_android(true, 139, 139));
     }
 }

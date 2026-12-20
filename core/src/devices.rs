@@ -409,6 +409,15 @@ impl DeviceRegistry {
             if d.p2p_addr.as_deref() != Some(p2p_addr) {
                 d.p2p_addr = Some(p2p_addr.to_string());
             }
+            // The authenticated /ping carries the camera's live iroh key; replace stale local-* placeholders or rotated keys.
+            if let Ok(addr) = serde_json::from_str::<serde_json::Value>(p2p_addr)
+                && let Some(live_key) = addr.get("id").and_then(|v| v.as_str())
+                && live_key.len() == 64
+                && live_key.bytes().all(|b| b.is_ascii_hexdigit())
+                && d.public_key != live_key
+            {
+                d.public_key = live_key.to_string();
+            }
             return true;
         }
         false
@@ -580,6 +589,9 @@ impl DeviceRegistry {
                     }
                     if peer.telemetry.is_some() {
                         existing.telemetry = peer.telemetry;
+                    }
+                    if !peer.public_key.is_empty() && peer.public_key != existing.public_key {
+                        existing.public_key = peer.public_key;
                     }
                 }
                 if peer.p2p_addr.is_some() {
@@ -1289,5 +1301,33 @@ mod tests {
         // An empty handover never wipes out the senior registry.
         assert_eq!(senior.import_peer_directory(Vec::new()), 0);
         assert_eq!(senior.devices.len(), 3);
+    }
+
+    #[test]
+    fn authenticated_ping_replaces_placeholder_public_key() {
+        let mut reg = DeviceRegistry {
+            devices: vec![PeerDevice {
+                id: "cam-1".into(),
+                name: "Tablet".into(),
+                role: DeviceRole::Camera,
+                zone: "Main".into(),
+                address: None,
+                public_key: "local-P00L".into(),
+                p2p_addr: None,
+                last_seen_ms: 1_000,
+                online: false,
+                watchdog_alerted: false,
+                guard_armed: false,
+                guard_known: false,
+                manual_disarmed: false,
+                epoch: 1,
+                telemetry: None,
+            }],
+            ..DeviceRegistry::default()
+        };
+        let live_key = "ab".repeat(32);
+        let addr = format!("{{\"id\":\"{live_key}\",\"addrs\":[]}}");
+        assert!(reg.update_peer_p2p_addr("cam-1", &addr, 2_000));
+        assert_eq!(reg.devices[0].public_key, live_key);
     }
 }

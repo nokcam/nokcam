@@ -764,6 +764,7 @@ object GuardEngine {
             .put("peers", snapshot.optJSONArray("peers") ?: org.json.JSONArray())
             .put("guard_armed", org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off") != "off")
             .put("leader_epoch", sync.optLong("epoch", 1L))
+            .put("claim_bot", failedOver)
             .put("snapshot", snapshot)
         var conn: java.net.HttpURLConnection? = null
         try {
@@ -1642,6 +1643,12 @@ object GuardEngine {
                     val lastSeen = prefs.getLong("hub_last_seen_ms", 0L)
                     val networkStable = now - lastNetworkChangeAtMs > 30_000L
                     if (!pingOk && lastSeen > 0L && now - lastSeen > 45_000L && !H264StreamSession.active) {
+                        // Before declaring the hub dead, try to rediscover it on the local Wi-Fi via NSD:
+                        // a restarted P2P tunnel must not split-brain two nodes sitting on the same LAN.
+                        if (isOnWifi(ctx) && LanCameraClient.rediscoverHubOnLan(ctx)) {
+                            Log.i("nokcam", "P2P до хаба молчал, но хаб найден в локальной Wi-Fi — остаёмся камерой")
+                            return@execute
+                        }
                         if (!networkStable || !EmergencyCellular.hasInternet(ctx)) {
                             Log.i("nokcam", "Хаб молчит >45 с, но сеть нестабильна или нет интернета — откладываем смену роли")
                             return@execute
