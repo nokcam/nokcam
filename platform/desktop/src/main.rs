@@ -639,6 +639,11 @@ fn should_pause_for_android(claim_bot: bool, incoming_epoch: u64, current_epoch:
     claim_bot && incoming_epoch > current_epoch
 }
 
+/// A delegation with an older snapshot than the VPS's active claim must not wake a second poller.
+fn should_resume_bot_on_delegate(incoming_epoch: u64, current_epoch: u64) -> bool {
+    incoming_epoch >= current_epoch
+}
+
 fn check_token(state: &AppState, headers: &HeaderMap) -> bool {
     let token = headers
         .get("x-nokcam-token")
@@ -1189,11 +1194,25 @@ async fn hub_delegate(
     state
         .last_hub_sync_ms
         .store(now, std::sync::atomic::Ordering::Relaxed);
+    let incoming_epoch = req.snapshot.epoch;
+    let current_epoch = rt.devices.current_epoch;
     match import_hub_snapshot(&mut rt, &req.snapshot, now) {
         Ok(count) => {
-            BOT_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
-            println!("Управление ботом возвращено на VPS ({count} камер)");
-            Json(serde_json::json!({"ok": true})).into_response()
+            let resume = should_resume_bot_on_delegate(incoming_epoch, current_epoch);
+            if resume {
+                BOT_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+                println!("Управление ботом возвращено на VPS ({count} камер)");
+            } else {
+                println!(
+                    "Отклонён возврат бота со старой эпохой {incoming_epoch} (на VPS уже эпоха {current_epoch}) — пауза сохранена"
+                );
+            }
+            Json(serde_json::json!({
+                "ok": true,
+                "resumed": resume,
+                "current_epoch": rt.devices.current_epoch,
+            }))
+            .into_response()
         }
         Err(e) => err_json(StatusCode::BAD_REQUEST, &e),
     }
@@ -2153,5 +2172,13 @@ mod tests {
         assert!(!should_pause_for_android(false, 140, 139));
         assert!(should_pause_for_android(true, 140, 139));
         assert!(!should_pause_for_android(true, 139, 139));
+    }
+
+    #[test]
+    fn stale_delegate_keeps_bot_paused_under_newer_claim() {
+        use super::should_resume_bot_on_delegate;
+        assert!(!should_resume_bot_on_delegate(11, 12));
+        assert!(should_resume_bot_on_delegate(12, 12));
+        assert!(should_resume_bot_on_delegate(13, 12));
     }
 }
