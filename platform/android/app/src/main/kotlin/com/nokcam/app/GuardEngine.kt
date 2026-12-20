@@ -416,8 +416,29 @@ object GuardEngine {
 
     /** Successor stepped down to a senior hub: update settings and restore the client tunnel. */
     fun onSteppedDownToCamera(ctx: Context) {
-        ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-            .edit().putString("local_role", "Camera").putLong("hub_last_seen_ms", System.currentTimeMillis()).apply()
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        val editor = prefs.edit().putString("local_role", "Camera").putLong("hub_last_seen_ms", System.currentTimeMillis())
+        // A temporary hub may still hold its own address in hub_ip; point the camera at the new senior hub.
+        try {
+            val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
+            val seniorId = sync.optJSONArray("successor_order")?.optString(0).orEmpty()
+            val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+            if (seniorId.isNotEmpty() && devices != null) {
+                for (i in 0 until devices.length()) {
+                    val d = devices.optJSONObject(i) ?: continue
+                    if (d.optString("id") != seniorId) continue
+                    val newHubIp = d.optString("address", "").takeIf { it.isNotBlank() && it != "null" }
+                    val newHubP2p = d.optString("p2p_addr", "").takeIf { it.isNotBlank() && it != "null" }
+                    if (newHubIp != null) editor.putString("hub_ip", newHubIp) else editor.remove("hub_ip")
+                    if (newHubP2p != null) editor.putString("hub_p2p", newHubP2p)
+                    d.optString("public_key", "").takeIf { it.length == 64 }?.let { editor.putString("hub_endpoint_id", it) }
+                    break
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось обновить адрес старшего хаба при переходе в камеру: ${e.message}")
+        }
+        editor.apply()
         P2pTransport.stop()
         P2pTransport.restoreIfNeeded(ctx)
         webView?.post {
