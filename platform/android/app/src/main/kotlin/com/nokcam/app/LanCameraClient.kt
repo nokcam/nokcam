@@ -542,10 +542,10 @@ object LanCameraClient {
         editor.apply()
     }
 
-    /** Rediscovers the paired hub on the local Wi-Fi via NSD and refreshes hub_ip on success. */
+    /** Rediscovers the paired hub on the local Wi-Fi via NSD (or a fast /24 probe on broken OEM mDNS). */
     fun rediscoverHubOnLan(ctx: Context): Boolean {
-        if (!isPaired(ctx) || !GuardEngine.isOnWifi(ctx)) return false
-        val found = discoverHubIp(ctx, 2_000L) ?: return false
+        if (!isPaired(appContext(ctx)) || !GuardEngine.isOnWifi(ctx)) return false
+        val found = discoverHubIp(ctx, 1_500L) ?: probeSubnetForHub(ctx) ?: return false
         val ok = pingBasePublic("http://$found:${LanHubServer.PORT}", 1_800)
         if (ok) {
             ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
@@ -554,6 +554,55 @@ object LanCameraClient {
                 .apply()
         }
         return ok
+    }
+
+    private fun appContext(ctx: Context): Context = ctx.applicationContext
+
+    /** Fallback for MediaTek/OEM builds with broken NsdManager: probe the local /24 for our hub's /ping. */
+    private fun probeSubnetForHub(ctx: Context): String? {
+        val ownIp = runCatching {
+            @Suppress("DEPRECATION")
+            val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+            val raw = wm.connectionInfo.ipAddress
+            if (raw == 0) "" else "${raw and 0xFF}.${(raw shr 8) and 0xFF}.${(raw shr 16) and 0xFF}.${(raw shr 24) and 0xFF}"
+        }.getOrDefault("")
+        if (ownIp.count { it == '.' } != 3) return null
+        val prefix = ownIp.substringBeforeLast('.')
+        val expectedSystem = runCatching { org.json.JSONObject(NativeBridge.getHubSyncJson()).optString("system_id") }.getOrDefault("")
+        val expectedEndpoint = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("hub_endpoint_id", "").orEmpty()
+        val localId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("device_id", "").orEmpty()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(32)
+        try {
+            val completion = java.util.concurrent.ExecutorCompletionService<String?>(pool)
+            var submitted = 0
+            for (host in 1..254) {
+                if ("$prefix.$host" == ownIp) continue
+                submitted++
+                completion.submit {
+                    val res = pingUrl("http://$prefix.$host:${LanHubServer.PORT}/ping", 350) ?: return@submit null
+                    if (!res.optBoolean("ok")) return@submit null
+                    if (expectedSystem.isNotEmpty() && res.optString("system_id") != expectedSystem) return@submit null
+                    val remoteEp = res.optString("hub_endpoint_id", "")
+                    if (expectedEndpoint.isNotEmpty() && remoteEp != expectedEndpoint) return@submit null
+                    val order = res.optJSONArray("successor_order")
+                    if (order != null && order.length() > 0 && order.optString(0) == localId) return@submit null
+                    "$prefix.$host"
+                }
+            }
+            val deadline = System.currentTimeMillis() + 1_200L
+            repeat(submitted) {
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0L) return null
+                val hit = completion.poll(remaining, java.util.concurrent.TimeUnit.MILLISECONDS)?.get() ?: return@repeat
+                return hit
+            }
+            return null
+        } catch (e: Exception) {
+            Log.w(TAG, "Поиск хаба в подсети не удался: ${e.message}")
+            return null
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     private fun pingBasePublic(base: String, timeoutMs: Int): Boolean {
