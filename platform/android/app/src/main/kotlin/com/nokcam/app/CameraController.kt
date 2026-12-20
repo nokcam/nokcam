@@ -10,6 +10,7 @@ import android.util.Size
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -57,8 +58,15 @@ class CameraController(
     @Volatile var flashInDark = false
     @Volatile var eventClipSecs: Long = 15L
     @Volatile var torchDurationMs = 7_000L
+    /** 0 = normal (10 fps idle), 1 = moderate thermal throttle (4 fps), 2 = severe (2 fps). */
+    @Volatile var thermalThrottleLevel: Int = 0
     @Volatile var selectedCameraId: String? = null
     var onVideoReady: ((String, File) -> Unit)? = null
+    /** Called with a human-readable description when the camera HAL reports an error or recovers. */
+    var onCameraError: ((String?) -> Unit)? = null
+    private var cameraErrorAttempts = 0
+    private var cameraRetryRunnable: Runnable? = null
+    private var cameraErrorNotified = false
     private var lastPreviewAt = 0L
     private var lastColorBufferAtMs = 0L
     private var lastAnalyzedFrameNs = 0L
@@ -202,10 +210,67 @@ class CameraController(
                 analysis.setAnalyzer(analysisExecutor, ::analyzeFrame)
                 analysisUseCase = analysis
                 activeCamera = bindPipeline(provider)
+                cameraErrorAttempts = 0
+                observeCameraState(activeCamera!!)
             } catch (e: Exception) {
                 Log.e("nokcam", "Не удалось запустить камеру", e)
+                scheduleCameraRecovery("bind_exception: ${e.javaClass.simpleName}")
             }
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    /** Observes HAL-level camera errors (CameraState) and retries with exponential backoff. */
+    private fun observeCameraState(camera: androidx.camera.core.Camera) {
+        camera.cameraInfo.cameraState.observe(lifecycleOwner) { state ->
+            val errorCode = state.error?.code
+            if (errorCode != null) {
+                val code = when (errorCode) {
+                    CameraState.ERROR_CAMERA_IN_USE -> "camera_in_use"
+                    CameraState.ERROR_MAX_CAMERAS_IN_USE -> "max_cameras_in_use"
+                    CameraState.ERROR_OTHER_RECOVERABLE_ERROR -> "recoverable_error"
+                    CameraState.ERROR_CAMERA_DISABLED -> "camera_disabled"
+                    CameraState.ERROR_CAMERA_FATAL_ERROR -> "fatal_error"
+                    CameraState.ERROR_STREAM_CONFIG -> "stream_config_error"
+                    CameraState.ERROR_CAMERA_REMOVED -> "camera_removed"
+                    else -> "unknown($errorCode)"
+                }
+                scheduleCameraRecovery(code)
+            } else if (state.type == CameraState.Type.OPEN && cameraErrorNotified) {
+                cameraErrorAttempts = 0
+                cameraErrorNotified = false
+                onCameraError?.invoke(null)
+            }
+        }
+    }
+
+    private fun scheduleCameraRecovery(reason: String) {
+        if (cameraRetryRunnable != null) return
+        val delays = longArrayOf(2_000L, 5_000L, 15_000L, 30_000L)
+        val delay = delays[cameraErrorAttempts.coerceAtMost(delays.lastIndex)]
+        cameraErrorAttempts++
+        Log.w("nokcam", "Сбой камеры ($reason) — повторная привязка через ${delay} мс (попытка $cameraErrorAttempts)")
+        if (!cameraErrorNotified || cameraErrorAttempts == 1) {
+            cameraErrorNotified = true
+            onCameraError?.invoke(reason)
+        }
+        val task = Runnable {
+            cameraRetryRunnable = null
+            if (!hasPermission()) return@Runnable
+            try {
+                cameraProvider?.unbindAll()
+                activeCamera = null
+                previewStreamBound = false
+                cameraProvider?.let { provider ->
+                    activeCamera = bindPipeline(provider)
+                    activeCamera?.let { observeCameraState(it) }
+                }
+            } catch (e: Exception) {
+                Log.w("nokcam", "Повторная привязка камеры не удалась: ${e.message}")
+                scheduleCameraRecovery("rebind_failed")
+            }
+        }
+        cameraRetryRunnable = task
+        mainHandler.postDelayed(task, delay)
     }
 
     private fun bindPipeline(provider: ProcessCameraProvider): androidx.camera.core.Camera {
@@ -307,6 +372,8 @@ class CameraController(
     fun recordingStartedAtMs(): Long = videoRecorder.recordingStartedAtMs
 
     fun stop() {
+        cameraRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        cameraRetryRunnable = null
         videoRecorder.stopAll()
         try {
             cameraProvider?.unbindAll()
@@ -324,9 +391,14 @@ class CameraController(
 
     private fun analyzeFrame(proxy: ImageProxy) {
         val nowNs = System.nanoTime()
-        // At rest, analyze up to 10 fps instead of 30: recording and the ring buffer run in hardware,
+        val idleIntervalNs = when (thermalThrottleLevel) {
+            1 -> 250_000_000L
+            2 -> 500_000_000L
+            else -> IDLE_ANALYSIS_INTERVAL_NS
+        }
+        // At rest, analyze at a reduced rate: recording and the ring buffer run in hardware,
         // while on motion (motionLatched) or an open preview we process every frame without dropping.
-        if (!motionLatched && !previewEnabled && nowNs - lastAnalyzedFrameNs < IDLE_ANALYSIS_INTERVAL_NS) {
+        if (!motionLatched && !previewEnabled && nowNs - lastAnalyzedFrameNs < idleIntervalNs) {
             proxy.close()
             return
         }

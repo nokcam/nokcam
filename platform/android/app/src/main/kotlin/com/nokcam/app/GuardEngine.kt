@@ -294,6 +294,19 @@ object GuardEngine {
         cameraController?.onVideoReady = { alertId, file ->
             maybeSendEventVideoToTelegram(app, alertId, file)
         }
+        cameraController?.onCameraError = { error ->
+            val tk = SecretStore(app).getToken()
+            val ownerId = app.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+            if (tk != null && ownerId != 0L) {
+                ioExecutor.execute {
+                    if (error != null) {
+                        sendTg(app, tk, ownerId, "📷 Сбой камеры ($error) на «${android.os.Build.MODEL}» — пробуем переподключиться автоматически. Если ошибка повторится, откройте приложение один раз.", tech = true)
+                    } else {
+                        sendTg(app, tk, ownerId, "✅ Камера на «${android.os.Build.MODEL}» восстановлена после сбоя.", tech = true)
+                    }
+                }
+            }
+        }
         started = true
         motionMonitor = MotionSensorMonitor(app) { alertId, kind ->
             // Camera was hit, dropped, or moved: light up the scene, take a snapshot, and start recording.
@@ -1466,6 +1479,93 @@ object GuardEngine {
         } catch (_: Exception) { null }
     }
 
+    @Volatile private var thermalStoppedCamera = false
+    @Volatile private var lastThermalAlertMs = 0L
+    @Volatile private var lastStorageProbeMs = 0L
+    @Volatile private var lastStorageAlertMs = 0L
+
+    /** Reads system thermal status (API 29+, battery temperature fallback on API 24-28) and throttles load. */
+    private fun updateThermalProtection(ctx: Context, pwr: PowerStatus) {
+        val level = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            when (pm.currentThermalStatus) {
+                android.os.PowerManager.THERMAL_STATUS_NONE,
+                android.os.PowerManager.THERMAL_STATUS_LIGHT -> 0
+                android.os.PowerManager.THERMAL_STATUS_MODERATE -> 1
+                android.os.PowerManager.THERMAL_STATUS_SEVERE -> 2
+                else -> 3 // CRITICAL, EMERGENCY, SHUTDOWN
+            }
+        } else {
+            when {
+                pwr.tempC >= 48f -> 3
+                pwr.tempC >= 43f -> 2
+                pwr.tempC >= 39f -> 1
+                else -> 0
+            }
+        }
+        cameraController?.thermalThrottleLevel = level.coerceAtMost(2)
+        if (level >= 3) {
+            if (!thermalStoppedCamera && cameraRunning) {
+                thermalStoppedCamera = true
+                Log.w("nokcam", "Критический перегрев — приостанавливаем камеру для защиты от выключения")
+                stopCamera()
+            }
+            notifyThermalOnce(ctx, "🌡️ Критический перегрев устройства (${pwr.tempC} °C) — камера временно остановлена, чтобы телефон не выключился.")
+        } else if (level == 2) {
+            if (thermalStoppedCamera) {
+                thermalStoppedCamera = false
+                if (org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard") != "off") startCamera()
+            }
+            notifyThermalOnce(ctx, "🌡️ Сильный нагрев устройства (${pwr.tempC} °C) — снижена частота анализа. Рекомендуется снять чехол или улучшить вентиляцию.")
+        } else if (thermalStoppedCamera && level <= 1) {
+            thermalStoppedCamera = false
+            Log.i("nokcam", "Перегрев спал — возобновляем камеру")
+            if (org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard") != "off") startCamera()
+            val token = SecretStore(ctx).getToken()
+            val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+            if (token != null && ownerId != 0L) {
+                ioExecutor.execute { sendTg(ctx, token, ownerId, "✅ Температура устройства нормализовалась — охрана и запись возобновлены.", tech = true) }
+            }
+        }
+    }
+
+    private fun notifyThermalOnce(ctx: Context, message: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastThermalAlertMs < 30 * 60_000L) return
+        lastThermalAlertMs = now
+        val token = SecretStore(ctx).getToken()
+        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+        if (token != null && ownerId != 0L) ioExecutor.execute { sendTg(ctx, token, ownerId, message, tech = true) }
+    }
+
+    /** Writes, fsyncs, and reads back a tiny probe file to detect dying SD cards or read-only storage. */
+    private fun checkStorageHealth(ctx: Context) {
+        val probe = java.io.File(ctx.filesDir, "events/.storage_probe")
+        try {
+            val payload = ByteArray(32 * 1024) { (it % 251).toByte() }
+            java.io.FileOutputStream(probe).use { out ->
+                out.write(payload)
+                out.fd.sync()
+            }
+            val readBack = probe.readBytes()
+            if (!readBack.contentEquals(payload)) throw java.io.IOException("probe checksum mismatch")
+            probe.delete()
+        } catch (e: Exception) {
+            Log.e("nokcam", "Сбой накопителя при пробной записи: ${e.javaClass.simpleName}: ${e.message}")
+            val now = System.currentTimeMillis()
+            if (now - lastStorageAlertMs > 24 * 60 * 60_000L) {
+                lastStorageAlertMs = now
+                val token = SecretStore(ctx).getToken()
+                val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+                if (token != null && ownerId != 0L) {
+                    ioExecutor.execute {
+                        sendTg(ctx, token, ownerId, "💾 Ошибка записи на накопитель (${e.javaClass.simpleName}) — возможно, microSD изношена или память перешла в режим «только чтение». Проверьте хранилище.", tech = true)
+                    }
+                }
+            }
+        }
+    }
+
     @Volatile private var sirenActive = false
 
     fun playSiren(durationMs: Long, testQuiet: Boolean) {
@@ -1620,6 +1720,11 @@ object GuardEngine {
                     currentNetworkType(ctx), guardMode != "off", cameraRunning || !hasCameraPermission(),
                 )
             }
+            updateThermalProtection(ctx, pwr)
+            if (System.currentTimeMillis() - lastStorageProbeMs > 6 * 60 * 60_000L) {
+                lastStorageProbeMs = System.currentTimeMillis()
+                ioExecutor.execute { checkStorageHealth(ctx) }
+            }
             val pwrText = when {
                 !pwr.hasBattery -> "Внешнее питание · без аккумулятора"
                 pwr.insufficient -> "⚠️ Кабель не справляется: ${pwr.levelPct} %"
@@ -1657,7 +1762,7 @@ object GuardEngine {
             if (!hasEmergencyAlert && cameraController?.isEmergencyRecording() == true) {
                 cameraController?.setEmergencyRecording(false)
             }
-            if (guardMode != "off" && !cameraRunning && hasCameraPermission()) {
+            if (guardMode != "off" && !cameraRunning && !thermalStoppedCamera && hasCameraPermission()) {
                 mainHandler.post { startCamera() }
             } else if (guardMode == "off" && cameraRunning && webView == null) {
                 // Disarmed guard with no open window must not keep the camera and service running in the background.
