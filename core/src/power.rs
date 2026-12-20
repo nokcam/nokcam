@@ -124,6 +124,30 @@ pub fn is_overheating_warning(temp_c: f32) -> bool {
     temp_c >= 45.0
 }
 
+/// Enter deep sleep at or below 20% when not on healthy external power.
+pub const LOW_BATTERY_SLEEP_PCT: u8 = 20;
+/// Wake up only at or above 35%: a 15% buffer keeps worn batteries from flapping
+/// or dying under camera load right after waking on a slow charger.
+pub const LOW_BATTERY_WAKE_PCT: u8 = 35;
+
+/// Battery-level-first deep sleep policy. Battery-less devices on direct USB power never sleep.
+pub fn evaluate_low_battery_sleep(
+    has_battery: bool,
+    level_pct: u8,
+    plugged: bool,
+    insufficient: bool,
+    sleeping: bool,
+) -> bool {
+    if !has_battery {
+        return false;
+    }
+    if sleeping {
+        level_pct < LOW_BATTERY_WAKE_PCT
+    } else {
+        (1..=LOW_BATTERY_SLEEP_PCT).contains(&level_pct) && (!plugged || insufficient)
+    }
+}
+
 /// Extracts human-readable power text from the JSON written by GuardEngine.
 pub fn format_power_text(raw: &str) -> String {
     serde_json::from_str::<serde_json::Value>(raw)
@@ -245,5 +269,22 @@ mod tests {
             ),
             CableHealth::Overheating
         );
+    }
+
+    #[test]
+    fn low_battery_sleep_uses_level_hysteresis_and_spares_battery_less_devices() {
+        // Awake at 21% on a weak cable; sleeps at 20%.
+        assert!(!evaluate_low_battery_sleep(true, 21, true, true, false));
+        assert!(evaluate_low_battery_sleep(true, 20, true, true, false));
+        assert!(evaluate_low_battery_sleep(true, 15, false, false, false));
+        // Healthy wall charger above 20% does not force sleep.
+        assert!(!evaluate_low_battery_sleep(true, 15, true, false, false));
+        // Once asleep, 26% (the old 3% gap) is NOT enough to wake — wait for 35%.
+        assert!(evaluate_low_battery_sleep(true, 25, true, false, true));
+        assert!(evaluate_low_battery_sleep(true, 34, true, false, true));
+        assert!(!evaluate_low_battery_sleep(true, 35, true, false, true));
+        // Battery-less device powered directly from a USB adapter never sleeps.
+        assert!(!evaluate_low_battery_sleep(false, 5, false, false, false));
+        assert!(!evaluate_low_battery_sleep(false, 1, true, true, true));
     }
 }

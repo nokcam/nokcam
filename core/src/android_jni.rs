@@ -10,6 +10,7 @@ use jni::sys::{jboolean, jint, jlong, jstring};
 use serde::Serialize;
 
 use crate::motion::{MotionConfig, MotionGrid};
+use crate::power;
 use crate::runtime::{AlertStatus, CoreRuntime, GuardMode, PinAttempt};
 use crate::sites::{OwnerProfile, SiteNetworkHint, UnassignedDevice};
 use crate::telegram::{BotConfig, BotEngine, HttpTransport, Transport};
@@ -31,6 +32,26 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_allowHubRecoveryWindow(
         now_ms() + duration_ms.max(0),
         std::sync::atomic::Ordering::Relaxed,
     );
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_evaluateLowBatterySleep(
+    _env: JNIEnv,
+    _class: JClass,
+    has_battery: jboolean,
+    level_pct: jint,
+    plugged: jboolean,
+    insufficient: jboolean,
+    sleeping: jboolean,
+) -> jboolean {
+    let level = level_pct.clamp(0, 100) as u8;
+    jboolean::from(power::evaluate_low_battery_sleep(
+        has_battery != 0,
+        level,
+        plugged != 0,
+        insufficient != 0,
+        sleeping != 0,
+    ))
 }
 
 fn make_telegram_transport(token: String) -> HttpTransport {

@@ -34,6 +34,15 @@ object NativeBridge {
     external fun setConnectionState(online: Boolean, pendingCount: Int)
 
     @JvmStatic
+    external fun evaluateLowBatterySleep(
+        hasBattery: Boolean,
+        levelPct: Int,
+        plugged: Boolean,
+        insufficient: Boolean,
+        sleeping: Boolean,
+    ): Boolean
+
+    @JvmStatic
     external fun pingTelegram(token: String): String
 
     @JvmStatic

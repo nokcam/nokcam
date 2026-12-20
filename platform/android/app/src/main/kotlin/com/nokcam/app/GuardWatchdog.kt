@@ -81,6 +81,8 @@ class GuardWatchdogReceiver : BroadcastReceiver() {
         val armed = context.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
             .getBoolean("guard_armed", false)
         if (!armed) return
+        // Re-arm the persisted wake-on-charge job if it was consumed by an earlier charge event.
+        GuardWatchdog.ensureWakeOnChargeJob(context)
         try {
             GuardService.start(context)
             GuardWatchdog.schedule(context)

@@ -2514,11 +2514,32 @@ object GuardEngine {
     @Volatile private var lowBatterySleep = false
     fun isLowBatterySleep(): Boolean = lowBatterySleep
 
-    /** 22% threshold within 20–25%: shut down camera and recording to save charge until power returns.
-     *  Also triggers when plugged into a weak USB port (`pwr.insufficient`) that cannot keep up with load. */
+    /** Deep sleep at <=20% on battery or weak cable; wake at >=35% (level-first policy in core).
+     *  Also notifies the owner when external power is unplugged. */
     private fun updateLowBatterySleep(ctx: Context, pwr: PowerStatus, guardMode: String) {
         val prefs = ctx.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
-        if (pwr.levelPct in 1..22 && (!pwr.plugged || pwr.insufficient) && !lowBatterySleep) {
+        if (pwr.hasBattery) {
+            val wasPlugged = prefs.getBoolean("last_plugged", pwr.plugged)
+            if (wasPlugged && !pwr.plugged) {
+                val lastAlert = prefs.getLong("last_unplug_alert_ms", 0L)
+                if (System.currentTimeMillis() - lastAlert > 5 * 60_000L) {
+                    prefs.edit().putLong("last_unplug_alert_ms", System.currentTimeMillis()).apply()
+                    val token = SecretStore(ctx).getToken()
+                    val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+                    if (token != null && ownerId != 0L) {
+                        ioExecutor.execute {
+                            sendTg(ctx, token, ownerId, "🔌 Питание отключено — устройство перешло на батарею (заряд ${pwr.levelPct} %).", tech = true)
+                        }
+                    }
+                }
+            }
+            if (wasPlugged != pwr.plugged) prefs.edit().putBoolean("last_plugged", pwr.plugged).apply()
+        }
+
+        val sleeping = NativeBridge.evaluateLowBatterySleep(
+            pwr.hasBattery, pwr.levelPct, pwr.plugged, pwr.insufficient, lowBatterySleep,
+        )
+        if (sleeping && !lowBatterySleep) {
             lowBatterySleep = true
             prefs.edit()
                 .putBoolean("low_battery_sleep", true)
@@ -2539,12 +2560,12 @@ object GuardEngine {
                         ctx,
                         token,
                         ownerId,
-                        "🔋 Заряд ${pwr.levelPct} % ($reason) — камера перешла в глубокий сон для экономии. Проснётся сама при заряде выше 25 %.",
+                        "🔋 Заряд ${pwr.levelPct} % ($reason) — камера перешла в глубокий сон для экономии. Проснётся сама при заряде от 35 %.",
                         tech = true,
                     )
                 }
             }
-        } else if (lowBatterySleep && pwr.levelPct > 25) {
+        } else if (!sleeping && lowBatterySleep) {
             onPowerRestored(ctx)
         }
     }
@@ -2555,8 +2576,8 @@ object GuardEngine {
         val wasSleeping = lowBatterySleep || prefs.getBoolean("low_battery_sleep", false)
         if (wasSleeping) {
             val pwr = readPowerStatus()
-            if (pwr.levelPct in 1..25 && (!pwr.plugged || pwr.insufficient)) {
-                Log.i("nokcam", "Пробуждение отложено: слабый кабель, заряд ${pwr.levelPct} %")
+            if (NativeBridge.evaluateLowBatterySleep(pwr.hasBattery, pwr.levelPct, pwr.plugged, pwr.insufficient, true)) {
+                Log.i("nokcam", "Пробуждение отложено: заряд ${pwr.levelPct} % ниже порога 35 %")
                 return
             }
         }
