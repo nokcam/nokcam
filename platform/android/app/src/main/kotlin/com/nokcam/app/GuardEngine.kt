@@ -441,12 +441,14 @@ object GuardEngine {
         }.getOrDefault("")
         val staleSelfOrder = seniorId.isNotEmpty() && seniorId == localId
         if (!staleSelfOrder && currentIp.isNotEmpty() && currentIp !in localIps) return
-        if (staleSelfOrder) {
-            // This camera still lists itself as rank 0 from a previous temporary-hub stint: rediscover the real hub.
+        val hubSilent = now - prefs.getLong("hub_last_seen_ms", 0L) > 30_000L
+        if (staleSelfOrder || currentIp.isEmpty() || hubSilent) {
+            // A camera's local successor_order can be stale (still listing a former temporary hub).
+            // Discover the live hub by its endpoint_id instead of trusting another camera's /ping.
             if (now - lastNsdRepairAtMs > 30_000L) {
                 lastNsdRepairAtMs = now
                 if (LanCameraClient.rediscoverHubOnLan(ctx)) {
-                    DiagLog.event("hub_addr_repaired", org.json.JSONObject().put("via", "nsd"))
+                    DiagLog.event("hub_addr_repaired", org.json.JSONObject().put("via", "nsd_or_subnet"))
                 }
             }
             return
