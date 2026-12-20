@@ -1,9 +1,9 @@
-//! Ночной режим и «ночной слух» (ТЗ, п. 5.4).
-//! Расписание ночи, адаптивный порог уровня звука по часам суток и детекция света в темноте.
+//! Night mode and "night hearing" (spec, 5.4).
+//! Night schedule, hourly adaptive sound threshold, and light-in-the-dark detection.
 
 use serde::{Deserialize, Serialize};
 
-/// Расписание ночного режима в минутах от полуночи (поддерживает переход через полночь).
+/// Night mode schedule in minutes since midnight (supports overnight windows).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NightSchedule {
     pub start_min: u16,
@@ -41,18 +41,18 @@ impl NightSchedule {
     }
 }
 
-/// Настраиваемые параметры ночи (ТЗ, п. 5.4 — регуляторы в «Дополнительно»).
+/// Configurable night settings (spec, 5.4 — sliders under "Advanced").
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NightConfig {
-    /// Длительность свечения фонарика при срабатывании, миллисекунды (по умолчанию 7 с).
+    /// Torch duration on trigger, in milliseconds (default 7 s).
     pub torch_duration_ms: i64,
-    /// Длительность записи видео во время свечения, миллисекунды.
+    /// Video recording duration during torch light, in milliseconds.
     pub torch_recording_ms: i64,
-    /// На сколько децибел выше фона считается скачок (чувствительность слуха).
+    /// Decibels above background to count as a spike (hearing sensitivity).
     pub sound_spike_db: f32,
-    /// Минимальная пауза между срабатываниями слуха, миллисекунды (антидиско).
+    /// Minimum interval between hearing triggers, in milliseconds (cooldown).
     pub min_trigger_interval_ms: i64,
-    /// Порог средней яркости кадра, ниже которого сцена считается тёмной (0..255).
+    /// Mean frame luma threshold below which the scene is considered dark (0..255).
     pub dark_luma_threshold: f32,
 }
 
@@ -75,7 +75,7 @@ pub struct HearingResult {
     pub level_db: f32,
 }
 
-/// «Ночной слух»: учит фоновый уровень по часам суток (0..23) и ловит скачки без записи звука.
+/// "Night hearing": learns background levels per hour of day (0..23) and detects spikes without recording audio.
 pub struct NightHearing {
     config: NightConfig,
     hourly_baseline: [Option<f32>; 24],
@@ -93,7 +93,7 @@ impl NightHearing {
         }
     }
 
-    /// Принять текущий уровень микрофона (дБ) для часа суток и момента времени.
+    /// Processes the current microphone level (dB) for the given hour of day and timestamp.
     pub fn process_level(&mut self, hour: u8, level_db: f32, now_ms: i64) -> HearingResult {
         let idx = usize::from(hour % 24);
         let baseline = self.hourly_baseline[idx].unwrap_or(level_db);
@@ -105,7 +105,7 @@ impl NightHearing {
 
         if is_spike {
             self.last_trigger_ms = Some(now_ms);
-            // Во время скачка фон не перетягиваем вверх, чтобы повторный шум не «приучал» порог.
+            // Do not pull the baseline up during a spike so repeated noise does not desensitize the threshold.
         } else {
             let next = baseline + (level_db - baseline) * self.alpha;
             self.hourly_baseline[idx] = Some(next);
@@ -119,12 +119,12 @@ impl NightHearing {
     }
 }
 
-/// Событие освещения в темноте на основе результата детектора движения.
+/// Light-in-the-dark event derived from the motion detector result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DarkLightEvent {
-    /// Сцена была тёмной и резко стала светлой (включили свет).
+    /// The scene was dark and suddenly became bright (lights turned on).
     LightTurnedOn,
-    /// На тёмном фоне движется светлое пятно (чужой фонарик или фары).
+    /// A bright spot moves against a dark background (someone else's flashlight or headlights).
     MovingLightSpot,
 }
 
@@ -176,13 +176,13 @@ mod tests {
             let res = hearing.process_level(2, 30.0, i * 1000);
             assert!(!res.is_spike);
         }
-        // Шорох +25 дБ — тревога.
+        // A +25 dB rustle triggers an alert.
         let spike = hearing.process_level(2, 55.0, 30_000);
         assert!(spike.is_spike);
-        // Повторный шум через 10 с — подавлен антидиско.
+        // Repeated noise 10 s later is suppressed by the cooldown.
         let repeat = hearing.process_level(2, 58.0, 40_000);
         assert!(!repeat.is_spike);
-        // После паузы — снова реагирует.
+        // After the pause it triggers again.
         let later = hearing.process_level(2, 58.0, 95_000);
         assert!(later.is_spike);
     }

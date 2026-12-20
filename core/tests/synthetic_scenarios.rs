@@ -1,5 +1,5 @@
-//! Эталонные синтетические сценарии для детектора движения (ТЗ, п. 5.16).
-//! Кадры генерируются детерминированно из целочисленных операций — результат одинаков на всех ОС.
+//! Golden synthetic scenarios for the motion detector (spec, section 5.16).
+//! Frames are generated deterministically using integer arithmetic — identical output across all OSes.
 
 use nokcam_core::motion::{MotionConfig, MotionGrid};
 use nokcam_core::night::{DarkLightEvent, NightConfig, detect_dark_light};
@@ -17,7 +17,7 @@ fn base_frame(luma: u8) -> Vec<u8> {
     vec![luma; W * H]
 }
 
-/// Псевдослучайный, но детерминированный шум без плавающей арифметики.
+/// Pseudo-random but deterministic noise using integer arithmetic only.
 fn add_noise(pixels: &mut [u8], seed: u32, amplitude: u8) {
     let mut x = seed.wrapping_add(0x9E37_79B9);
     for p in pixels.iter_mut() {
@@ -58,53 +58,53 @@ fn run_scenario(frames: &[Vec<u8>]) -> Vec<(usize, bool, Option<DarkLightEvent>)
 #[test]
 fn synthetic_video_scenarios_match_golden_timeline() {
     let mut frames = Vec::new();
-    // 0..20: пустая комната с лёгким шумом сенсора (±2).
+    // 0..20: empty room with light sensor noise (±2).
     for i in 0..20 {
         let mut f = base_frame(110);
         add_noise(&mut f, i as u32, 2);
         frames.push(f);
     }
-    // 20..32: кошка прошла снизу (небольшой объект 24×18).
+    // 20..32: a cat walks past at the bottom (small 24×18 object).
     for i in 0..12 {
         let mut f = base_frame(110);
         add_noise(&mut f, (100 + i) as u32, 2);
         draw_rect(&mut f, 20 + i * 5, 64, 24, 18, 210);
         frames.push(f);
     }
-    // 32..48: пауза.
+    // 32..48: pause.
     for i in 0..16 {
         let mut f = base_frame(110);
         add_noise(&mut f, (200 + i) as u32, 2);
         frames.push(f);
     }
-    // 48..64: человек прошёл (крупный объект 48×70).
+    // 48..64: a person walks past (large 48×70 object).
     for i in 0..16 {
         let mut f = base_frame(110);
         add_noise(&mut f, (300 + i) as u32, 2);
         draw_rect(&mut f, 30 + i * 4, 12, 48, 70, 225);
         frames.push(f);
     }
-    // 64..80: ветка за окном — мелкие одиночные клетки.
+    // 64..80: tree branch outside the window — small isolated cells.
     for i in 0..16 {
         let mut f = base_frame(110);
         add_noise(&mut f, (400 + i) as u32, 2);
         draw_rect(&mut f, 12, 8 + (i % 4) * 6, 10, 10, 190);
         frames.push(f);
     }
-    // 80..96: резко стало темно (вечер).
+    // 80..96: sudden darkness (evening).
     for i in 0..16 {
         let mut f = base_frame(14);
         add_noise(&mut f, (500 + i) as u32, 1);
         frames.push(f);
     }
-    // 96..104: чужой фонарик — светлое пятно движется по тёмной комнате.
+    // 96..104: a stranger's flashlight — a bright spot moves across the dark room.
     for i in 0..8 {
         let mut f = base_frame(14);
         add_noise(&mut f, (600 + i) as u32, 1);
         draw_rect(&mut f, 30 + i * 8, 35, 22, 22, 235);
         frames.push(f);
     }
-    // 104..112: в комнате включили верхний свет.
+    // 104..112: ceiling light turns on in the room.
     for i in 0..8 {
         let mut f = base_frame(165);
         add_noise(&mut f, (700 + i) as u32, 2);
@@ -146,7 +146,7 @@ fn synthetic_video_scenarios_match_golden_timeline() {
             .iter()
             .any(|e| e.label == "light_on" && e.frame == 104)
     );
-    // Эталон: 81..96 — темнота без ложного движения.
+    // Golden expectation: 81..96 — darkness with no false motion.
     for (idx, (_, motion, _)) in results.iter().enumerate().take(96).skip(81) {
         assert!(
             !motion,

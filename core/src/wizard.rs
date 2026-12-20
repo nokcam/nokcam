@@ -1,9 +1,9 @@
-//! Мастер первых 5 минут в 0.1 (ТЗ, п. 5.3 и карта first-5-minutes-logic.md).
-//! Чистая логика шагов без привязки к UI: веб-экраны отображают состояние и шлют команды.
+//! First 5 minutes wizard in 0.1 (spec, section 5.3 and first-5-minutes-logic.md map).
+//! Pure step logic with no UI coupling: web screens render the state and send commands.
 
 use serde::{Deserialize, Serialize};
 
-/// Шаги мастера в 0.1 (несколько устройств и «На мой телефон» отложены до 0.2/0.3).
+/// Wizard steps in 0.1 (multiple devices and "To my phone" deferred to 0.2/0.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WizardStep {
     Welcome,
@@ -61,7 +61,7 @@ impl PlaceKind {
     }
 }
 
-/// Оценка уровня Wi-Fi по дБм (ТЗ, карта «Проверка связи»).
+/// Wi-Fi signal quality from dBm (spec, "Connection check" map).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WifiQuality {
     Excellent,
@@ -105,12 +105,12 @@ pub enum MotionTestState {
     Passed {
         delivery_ms: Option<i64>,
     },
-    /// Владелец посмотрел превью на месте и пошёл дальше без похода перед камерой.
+    /// The owner checked the on-site preview and continued without walking in front of the camera.
     Skipped,
     FailedTimeout,
 }
 
-/// Сохраняемое состояние мастера — переживает перезапуск приложения.
+/// Persisted wizard state — survives app restarts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WizardState {
     pub step: WizardStep,
@@ -206,12 +206,12 @@ impl Wizard {
         }
     }
 
-    /// Синхронизация фактического разрешения Android (включая выдачу в системных настройках).
+    /// Sync the actual Android permission state (including grants in system settings).
     pub fn set_camera_permission(&mut self, granted: bool) {
         self.state.camera_granted = granted;
     }
 
-    /// К1: продолжить можно только с разрешением камеры (ТЗ, п. 5.3).
+    /// K1: continuing is only possible with camera permission (spec, section 5.3).
     pub fn confirm_permissions(&mut self) -> Result<(), &'static str> {
         if !self.state.camera_granted {
             return Err("Без доступа к камере устройство не сможет охранять место");
@@ -261,7 +261,7 @@ impl Wizard {
         self.state.step = WizardStep::MotionTest;
     }
 
-    /// К4: кадры теста «помашите рукой» + контроль дрожания камеры (ТЗ, п. 5.3 К4).
+    /// K4: "wave your hand" test frames + camera shake detection (spec, section 5.3 K4).
     pub fn feed_motion_test_frame(
         &mut self,
         changed_ratio: f32,
@@ -286,7 +286,7 @@ impl Wizard {
             }
             return;
         }
-        // Дрожание: клетки постоянно мерцают на ~5–20% кадра без явного движения.
+        // Jitter: cells flicker constantly on ~5-20% of the frame without clear motion.
         let flickering = self.motion_frames.len() >= 20
             && self
                 .motion_frames
@@ -314,7 +314,7 @@ impl Wizard {
         )
     }
 
-    /// К4: пропуск живого теста движения — владелец проверяет ракурс по превью и идёт дальше.
+    /// K4: skip the live motion test — the owner checks framing via preview and continues.
     pub fn skip_motion_test(&mut self) {
         if self.state.step == WizardStep::MotionTest {
             self.state.motion_test = MotionTestState::Skipped;
@@ -328,7 +328,7 @@ impl Wizard {
         }
     }
 
-    /// К5: честная строка для единственного устройства без сети (ТЗ, п. 5.3 К5).
+    /// K5: honest notice for a single device without internet (spec, section 5.3 K5).
     pub fn honesty_note(&self) -> &'static str {
         match self.state.destination {
             Some(AlertDestination::Nowhere) => {
@@ -371,7 +371,7 @@ impl Wizard {
         false
     }
 
-    /// Отмена обратного отсчёта возвращает на сводку без включения охраны.
+    /// Cancelling the countdown returns to the summary without arming the guard.
     pub fn cancel_arm_countdown(&mut self) {
         if self.state.arm_countdown_remaining_secs.is_some() {
             self.state.arm_countdown_remaining_secs = None;

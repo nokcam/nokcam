@@ -1,5 +1,5 @@
-//! Детектор движения по сетке 16×9 (ТЗ, п. 5.4).
-//! Без ИИ: скользящее среднее фона в каждой клетке, порог разницы и защита от смены освещения.
+//! Motion detector on a 16×9 grid (spec, 5.4).
+//! No AI: per-cell background moving average, difference threshold, and illumination change rejection.
 
 pub const GRID_COLS: usize = 16;
 pub const GRID_ROWS: usize = 9;
@@ -7,13 +7,13 @@ pub const CELL_COUNT: usize = GRID_COLS * GRID_ROWS;
 
 #[derive(Debug, Clone, Copy)]
 pub struct MotionConfig {
-    /// Насколько клетка должна отличаться от фона (0..255).
+    /// How much a cell must differ from the background (0..255).
     pub cell_threshold: f32,
-    /// Доля изменившихся активных клеток для начала события (0..1).
+    /// Ratio of changed active cells required to trigger an event (0..1).
     pub min_changed_ratio: f32,
-    /// Скорость обучения фона вне события (0..1).
+    /// Background learning rate outside events (0..1).
     pub background_alpha: f32,
-    /// Минимальный размер связной области изменившихся клеток (1 — любое движение, ≥2 — без одиночных бликов).
+    /// Minimum connected blob size of changed cells (1 = any motion, ≥2 = ignores single-cell glints).
     pub min_blob_cells: usize,
 }
 
@@ -29,13 +29,13 @@ impl Default for MotionConfig {
 }
 
 impl MotionConfig {
-    /// Перевод ползунка 0–100 % в параметры детектора (50 % — сбалансированный режим).
+    /// Maps a 0–100% sensitivity slider to detector parameters (50% = balanced mode).
     pub fn from_sensitivity(percent: u8, large_only: bool) -> Self {
         let p = percent.min(100) as f32 / 100.0;
         Self {
-            // Высокая чувствительность (100 %) → порог яркости 14; низкая (0 %) → 48.
+            // High sensitivity (100%) → luma threshold 14; low (0%) → 48.
             cell_threshold: 48.0 - 34.0 * p,
-            // Высокая чувствительность → 2 % клеток; низкая → 12 % клеток.
+            // High sensitivity → 2% of cells; low → 12% of cells.
             min_changed_ratio: 0.12 - 0.10 * p,
             background_alpha: 0.02,
             min_blob_cells: if large_only { 2 } else { 1 },
@@ -45,23 +45,23 @@ impl MotionConfig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotionFrameResult {
-    /// Средняя яркость кадра 0..255 (для определения темноты и «света в темноте»).
+    /// Mean frame luma 0..255 (used for darkness and "light in the dark" detection).
     pub mean_luma: f32,
-    /// Средняя яркость предыдущего кадра (None на первом кадре).
+    /// Mean luma of the previous frame (None on the first frame).
     pub prev_mean_luma: Option<f32>,
-    /// Доля изменившихся активных клеток.
+    /// Ratio of changed active cells.
     pub changed_ratio: f32,
-    /// Битовая карта изменившихся клеток (144 бита).
+    /// Bitmap of changed cells (144 bits).
     pub changed_cells: [u64; 3],
-    /// Размер наибольшей 4-связной области изменившихся клеток.
+    /// Size of the largest 4-connected region of changed cells.
     pub largest_blob_cells: usize,
-    /// Общее движение кадра (равномерная смена освещения движением не считается).
+    /// Overall frame motion (uniform illumination changes are not counted as motion).
     pub is_motion: bool,
-    /// Освещение изменилось почти по всему кадру.
+    /// Illumination changed across nearly the entire frame.
     pub illumination_shift: bool,
 }
 
-/// Размер наибольшей связной группы изменившихся клеток (соседи по вертикали/горизонтали).
+/// Size of the largest connected group of changed cells (vertical/horizontal neighbors).
 pub fn largest_blob_cells(bits: [u64; 3]) -> usize {
     let mut seen = [false; CELL_COUNT];
     let mut best = 0usize;
@@ -151,7 +151,7 @@ impl MotionGrid {
         self.last_changed_cells
     }
 
-    /// Кисть «не следить» по клетке сетки (ТЗ, п. 5.4).
+    /// "Do not watch" brush for a single grid cell (spec, 5.4).
     pub fn set_masked(&mut self, col: usize, row: usize, masked: bool) {
         if col < GRID_COLS && row < GRID_ROWS {
             self.masked[row * GRID_COLS + col] = masked;
@@ -162,12 +162,12 @@ impl MotionGrid {
         self.masked = [false; CELL_COUNT];
     }
 
-    /// Горячее обновление чувствительности без сброса выученного фона.
+    /// Hot-updates sensitivity without resetting the learned background.
     pub fn set_config(&mut self, config: MotionConfig) {
         self.config = config;
     }
 
-    /// Атомарная замена всех 144 масок зон «не следить».
+    /// Atomically replaces all 144 "do not watch" zone masks.
     pub fn set_masked_cells(&mut self, bits: [u64; 3]) {
         for i in 0..CELL_COUNT {
             self.masked[i] = (bits[i / 64] >> (i % 64)) & 1 != 0;
@@ -188,7 +188,7 @@ impl MotionGrid {
         self.masked.iter().filter(|&&m| m).count()
     }
 
-    /// Принять очередной чёрно-белый кадр любого размера и обновить фон.
+    /// Processes the next grayscale frame of any size and updates the background.
     pub fn process_frame(
         &mut self,
         pixels: &[u8],
@@ -203,7 +203,7 @@ impl MotionGrid {
         let mut counts = [0u32; CELL_COUNT];
         let mut total_luma = 0u64;
 
-        // Усредняем пиксели в клетки 16×9 — дешёво даже на слабом Android 7.
+        // Average pixels into 16×9 cells — cheap even on low-end Android 7.
         for y in 0..height {
             let row = (y * GRID_ROWS) / height;
             for x in 0..width {
@@ -268,15 +268,15 @@ impl MotionGrid {
             positive_changed.max(negative_changed) as f32 / active_count as f32
         };
 
-        // Равномерная смена яркости (свет включили/выключили, автоэкспозиция):
-        // почти все активные клетки сдвинулись в одну сторону относительно фона (ТЗ, п. 5.4).
-        // Проверка по changed_ratio также ловит «хвост» перестройки на следующих кадрах.
+        // Uniform brightness change (lights turned on/off, auto-exposure):
+        // almost all active cells shifted in the same direction from the background (spec, 5.4).
+        // The changed_ratio check also catches the adjustment "tail" on subsequent frames.
         let illumination_shift = was_initialized
             && dominant_shift_ratio >= 0.85
             && (global_delta > self.config.cell_threshold || changed_ratio >= 0.85);
 
-        // Фон обновляем всегда, но во время локального движения — медленнее,
-        // чтобы движущийся объект не «врастал» в фон мгновенно.
+        // Update the background continuously, but more slowly during local motion
+        // so a moving object does not instantly blend into the background.
         for i in 0..CELL_COUNT {
             if self.masked[i] {
                 continue;
@@ -398,13 +398,13 @@ mod tests {
         cfg.min_changed_ratio = 0.0;
         let mut grid = MotionGrid::new(cfg);
         grid.process_frame(&frame(160, 90, 100, None), 160, 90);
-        // Одиночная клетка 10×10 в одном узле сетки 16×9.
+        // A single 10×10 cell inside one node of the 16×9 grid.
         let single = frame(160, 90, 100, Some((10, 10, 10, 10)));
         let res = grid.process_frame(&single, 160, 90).unwrap();
         assert_eq!(res.largest_blob_cells, 1);
         assert!(!res.is_motion);
 
-        // Две соседние клетки — уже проходят порог связности.
+        // Two adjacent cells already pass the connectivity threshold.
         let pair = frame(160, 90, 100, Some((10, 10, 20, 10)));
         let res2 = grid.process_frame(&pair, 160, 90).unwrap();
         assert!(res2.largest_blob_cells >= 2);
@@ -419,7 +419,7 @@ mod tests {
         grid.set_masked_cells([1 | (1 << 62), 0, 0]);
         assert_eq!(grid.masked_count(), 2);
         assert_eq!(grid.masked_bits(), [1 | (1 << 62), 0, 0]);
-        // Фон не сброшен: статичный кадр по-прежнему не даёт движения.
+        // Background was not reset: a static frame still produces no motion.
         let res = grid
             .process_frame(&frame(160, 90, 100, None), 160, 90)
             .unwrap();

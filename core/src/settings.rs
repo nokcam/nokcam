@@ -1,4 +1,4 @@
-//! Настройки устройства в 0.1: атомарное хранение, горячее/перезапуск применение, экспорт без секретов.
+//! Device settings in 0.1: atomic storage, hot vs restart application, export without secrets.
 
 use std::fs;
 use std::io;
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::motion::{CELL_COUNT, MotionConfig};
 use crate::night::{NightConfig, NightSchedule};
 
-/// Текущая версия схемы настроек (v1 → v2: автозаполнение новых полей из значений по умолчанию).
+/// Current settings schema version (v1 → v2: missing fields backfilled from defaults).
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +34,7 @@ pub struct DeviceSettings {
     pub night_schedule: NightSchedule,
     pub night_config: NightConfig,
     pub night_hearing: bool,
-    /// Подсвечивать тревогу в темноте фонариком.
+    /// Flashlight illumination for alerts in the dark.
     #[serde(default)]
     pub flash_in_dark: bool,
     pub record_audio: bool,
@@ -45,13 +45,13 @@ pub struct DeviceSettings {
     pub stealth_mode: bool,
     pub language: String,
     pub heartbeat_enabled: bool,
-    /// Время на выход из помещения до начала тревог (секунды).
+    /// Exit delay before motion alerts start (seconds).
     #[serde(default = "default_exit_delay")]
     pub exit_delay_secs: u32,
-    /// Длительность видеоролика обычного события движения (секунды).
+    /// Duration of a regular motion event video clip (seconds).
     #[serde(default = "default_event_clip")]
     pub event_clip_secs: u32,
-    /// Через сколько секунд без реакции включать непрерывную запись (0 — выкл.).
+    /// Seconds without a response before switching to continuous recording (0 — off).
     #[serde(default = "default_auto_emergency")]
     pub auto_emergency_secs: u32,
 }
@@ -113,7 +113,7 @@ impl DeviceSettings {
             .count()
     }
 
-    /// Валидация перед сохранением: часы, квота, поворот и защита от полностью слепой камеры.
+    /// Validation before saving: hours, quota, rotation, and protection against a fully blinded camera.
     pub fn validate(&self) -> Result<(), String> {
         if self.place_name.trim().is_empty() {
             return Err("Название места не может быть пустым".to_string());
@@ -139,7 +139,7 @@ impl DeviceSettings {
         Ok(())
     }
 
-    /// Какие изменения требуют перезапуска захвата, а какие применяются на лету.
+    /// Which changes require restarting capture and which apply on the fly.
     pub fn restart_reasons(&self, next: &Self) -> Vec<RestartReason> {
         let mut reasons = Vec::new();
         if self.camera_id != next.camera_id {
@@ -157,7 +157,7 @@ impl DeviceSettings {
         reasons
     }
 
-    /// Экспорт настроек для переноса: здесь по определению нет токена бота, PIN, chat_id и записей.
+    /// Export settings for transfer: by definition contains no bot token, PIN, chat_id, or recordings.
     pub fn export_public_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
@@ -177,8 +177,8 @@ impl DeviceSettings {
                 "Файл настроек создан в более новой версии nokcam (схема {file_version} > {CURRENT_SCHEMA_VERSION})"
             ));
         }
-        // Автозаполнение отсутствующих полей (включая вложенные night_schedule/night_config)
-        // значениями по умолчанию: старые конфиги не требуют ручной донастройки после обновления.
+        // Backfill missing fields (including nested night_schedule/night_config)
+        // with defaults: older configs need no manual adjustment after an update.
         let defaults = serde_json::to_value(DeviceSettings::default())
             .map_err(|e| format!("Ошибка шаблона настроек: {e}"))?;
         fill_missing_fields(&mut raw, &defaults);
@@ -196,7 +196,7 @@ impl DeviceSettings {
     }
 }
 
-/// Рекурсивно заполняет отсутствующие поля объекта значениями из шаблона по умолчанию.
+/// Recursively fills missing object fields with values from the default template.
 fn fill_missing_fields(target: &mut serde_json::Value, defaults: &serde_json::Value) {
     if let (Some(t), Some(d)) = (target.as_object_mut(), defaults.as_object()) {
         for (key, def_val) in d {
@@ -231,7 +231,7 @@ impl SettingsStore {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
-    /// Атомарная запись: сначала во временный файл, затем переименование.
+    /// Atomic write: write to a temporary file first, then rename.
     pub fn save(&self, settings: &DeviceSettings) -> io::Result<()> {
         settings
             .validate()
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn legacy_config_v1_gets_missing_fields_from_defaults() {
-        // Старый экспорт v1 без flash_in_dark, таймаутов ролика и вложенных полей night_config.
+        // Legacy v1 export without flash_in_dark, clip timeouts, and nested night_config fields.
         let legacy = r#"{
             "schema_version": 1,
             "place_name": "  Дача  ",
@@ -276,7 +276,7 @@ mod tests {
         assert!(!migrated.flash_in_dark);
         assert_eq!(migrated.night_config, NightConfig::default());
 
-        // Даже если schema_version отсутствует совсем (самый ранний формат) — файл читается.
+        // Even if schema_version is missing entirely (earliest format), the file still loads.
         let ancient = DeviceSettings::import_public_json(r#"{"place_name":"Гараж"}"#).unwrap();
         assert_eq!(ancient.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(ancient.place_name, "Гараж");

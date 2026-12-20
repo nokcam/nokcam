@@ -1,7 +1,7 @@
-//! Потоковое шифрование внешних копий записей (ТЗ, 5.6 и `05-storage-logic.md`).
-//! Контейнер `NKENC01`: заголовок (magic, ID ключа, размер чанка) и независимые чанки
-//! XChaCha20-Poly1305. В AAD каждого чанка входят ID ключа, его порядковый номер и
-//! флаг последнего чанка — перестановка или обрезка архива обнаруживаются при чтении.
+//! Streaming encryption of exported recording copies (spec, 5.6 and `05-storage-logic.md`).
+//! `NKENC01` container: header (magic, key ID, chunk size) and independent XChaCha20-Poly1305 chunks.
+//! Each chunk's AAD includes the key ID, chunk index, and last-chunk flag, so reordering
+//! or truncating the archive is detected on read.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -14,7 +14,7 @@ use chacha20poly1305::{
 use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"NKENC01\n";
-pub const CHUNK_SIZE: usize = 1_048_576; // 1 МиБ — постоянный объём памяти даже для роликов 500 МБ
+pub const CHUNK_SIZE: usize = 1_048_576; // 1 MiB — constant memory usage even for 500 MB videos
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 const HEADER_LEN: usize = 16; // magic(8) + key_id(8)
@@ -45,14 +45,14 @@ pub fn generate_key() -> [u8; 32] {
     iroh::SecretKey::generate().to_bytes()
 }
 
-/// 32-байтный ключ → 24 слова восстановления (BIP-39).
+/// 32-byte key → 24 recovery words (BIP-39).
 pub fn key_to_mnemonic(key: &[u8; 32]) -> String {
     Mnemonic::from_entropy(key)
         .map(|m| m.to_string())
         .unwrap_or_default()
 }
 
-/// 24 слова восстановления → 32-байтный ключ.
+/// 24 recovery words → 32-byte key.
 pub fn mnemonic_to_key(words: &str) -> Result<[u8; 32], String> {
     let mnemonic = Mnemonic::parse_in_normalized(bip39::Language::English, words.trim())
         .map_err(|e| format!("Фраза восстановления не распознана: {e}"))?;
@@ -121,8 +121,8 @@ fn encrypt_one(
     Ok((NONCE_LEN + data.len() + TAG_LEN) as u64)
 }
 
-/// Потоковое шифрование читателя в писателя. Двухчанковое окно позволяет точно
-/// пометить последний чанк (включая случай файла, кратного размеру чанка).
+/// Streams encryption from a reader to a writer. A two-chunk lookahead window accurately
+/// marks the final chunk (including when the file size is an exact multiple of the chunk size).
 pub fn encrypt_stream(
     reader: &mut impl Read,
     writer: &mut impl Write,
@@ -163,7 +163,7 @@ pub fn encrypt_stream(
     Ok(written)
 }
 
-/// Потоковая расшифровка с проверкой целостности каждого чанка, порядка и конца архива.
+/// Streams decryption while verifying the integrity, order, and end-of-archive of every chunk.
 pub fn decrypt_stream(
     reader: &mut impl Read,
     writer: &mut impl Write,
@@ -239,8 +239,8 @@ pub fn decrypt_stream(
             ));
         }
         if !saw_eof {
-            // Буфер заполнен ровно: проверяем один байт вперёд, чтобы отличить
-            // полный финальный чанк от чанка, за которым следует продолжение.
+            // The buffer filled up exactly: peek one byte ahead to distinguish
+            // a full final chunk from a chunk followed by more data.
             let mut probe = [0u8; 1];
             match reader.read(&mut probe) {
                 Ok(0) => saw_eof = true,
@@ -324,16 +324,16 @@ mod tests {
         let mut enc = Vec::new();
         encrypt_stream(&mut Cursor::new(&data), &mut enc, &key).unwrap();
 
-        // Порча 1 бита в первом чанке
+        // Flip 1 bit in the first chunk
         let mut tampered = enc.clone();
         tampered[HEADER_LEN + 4 + NONCE_LEN + 10] ^= 1;
         assert!(decrypt_stream(&mut Cursor::new(&tampered), &mut Vec::new(), &key).is_err());
 
-        // Обрезка последнего чанка
+        // Truncate the last chunk
         let truncated = enc[..enc.len() - 50].to_vec();
         assert!(decrypt_stream(&mut Cursor::new(&truncated), &mut Vec::new(), &key).is_err());
 
-        // Чужой ключ
+        // Wrong key
         let other = generate_key();
         assert!(decrypt_stream(&mut Cursor::new(&enc), &mut Vec::new(), &other).is_err());
     }

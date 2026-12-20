@@ -1,5 +1,5 @@
-//! Проверка обновлений приложения через GitHub Releases (ТЗ, п. 5.13).
-//! Сравнивает версии и готовит команду на скачивание и установку APK (ставит человек).
+//! App update checks via GitHub Releases (spec, section 5.13).
+//! Compares versions and prepares the download and install command for the APK (installed by the user).
 
 use serde::Deserialize;
 

@@ -168,8 +168,8 @@ fn custom_docker_relay_auth_traffic_and_rotation() {
                 .and_then(|l| l.rsplit(' ').next())
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0);
-            // На одном хосте iroh после рукопожатия через релей переключается на прямой loopback,
-            // поэтому через контейнер проходят служебные сообщения hole-punching (>64 КБ).
+            // On a single host, iroh switches from the relay to a direct loopback path after the handshake,
+            // so only hole-punching coordination messages (>64 KiB) pass through the container.
             assert!(
                 sent >= 64 * 1024,
                 "expected relay coordination traffic via Docker container, got {sent} bytes\n{body}"

@@ -1,6 +1,6 @@
-//! Копии записей на внешние хранилища без обязательного облака (ТЗ, 5.6 и `05-storage-logic.md`).
-//! Поддерживает WebDAV (Яндекс.Диск, Nextcloud, NAS), общие папки SMB2/3 и S3-совместимые хранилища.
-//! Очередь переживает перезапуск процесса; локальная очистка устройства не удаляет копии снаружи.
+//! Copies recordings to external storage without requiring a cloud (SRS, 5.6 and `05-storage-logic.md`).
+//! Supports WebDAV (Yandex.Disk, Nextcloud, NAS), SMB2/3 shares, and S3-compatible storage.
+//! The queue survives process restarts; local cleanup on the device does not delete external copies.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -27,13 +27,13 @@ pub enum BackupKind {
     VpsBuffer,
 }
 
-/// Пересылка медиа на настраиваемый буфер собственного VPS (`/api/buffer/ingest`).
+/// Forwards media to a configurable buffer on a self-hosted VPS (`/api/buffer/ingest`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VpsBufferConfig {
     pub host: String,
     #[serde(default = "default_vps_port")]
     pub port: u16,
-    /// Секрет системы (`shared_secret`), передаётся в заголовке `X-Nokcam-Token`.
+    /// System secret (`shared_secret`), passed in the `X-Nokcam-Token` header.
     pub token: String,
 }
 
@@ -119,7 +119,7 @@ pub struct BackupTarget {
     pub id: String,
     pub name: String,
     pub config: BackupTargetConfig,
-    /// Срок хранения копий снаружи в днях (0 — без ограничения).
+    /// Retention period for external copies in days (0 = unlimited).
     #[serde(default)]
     pub retention_days: u32,
     #[serde(default = "default_true")]
@@ -130,16 +130,16 @@ pub struct BackupTarget {
     pub wifi_only: bool,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Шифровать копии снаружи (XChaCha20-Poly1305, контейнер NKENC01).
+    /// Encrypt external copies (XChaCha20-Poly1305, NKENC01 container).
     #[serde(default)]
     pub encrypt: bool,
-    /// 32-байтный ключ в hex; в статус UI не выводится.
+    /// 32-byte key in hex; never exposed in UI status.
     #[serde(default)]
     pub encryption_key: Option<String>,
-    /// Идентификатор пула хранилищ (например, несколько аккаунтов одного Google-аккаунта).
+    /// Storage pool ID (e.g., multiple storage accounts under one Google account).
     #[serde(default)]
     pub pool_id: Option<String>,
-    /// При заполнении или сбое одного хранилища переливать его задачи на здоровое из того же пула.
+    /// Spill tasks to a healthy target in the same pool when a storage becomes full or fails.
     #[serde(default)]
     pub spillover: bool,
 }
@@ -165,7 +165,7 @@ impl HealthStatus {
     }
 }
 
-/// Состояние здоровья внешнего хранилища по результатам проверок и загрузок.
+/// External storage health status based on probe and upload results.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetHealth {
     pub status: HealthStatus,
@@ -189,7 +189,7 @@ impl Default for TargetHealth {
     }
 }
 
-/// Уведомление о смене состояния хранилища в пуле (для сторожа на Android/VPS).
+/// Notification of a storage health state change in the pool (for the Android/VPS watchdog).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PoolHealthAlert {
     pub target_id: String,
@@ -209,7 +209,7 @@ pub struct BackupTask {
     pub local_path: String,
     pub remote_name: String,
     pub is_video: bool,
-    /// 0 — снимок события, 1 — видеоролик, 2 — ручной снимок.
+    /// 0 = event snapshot, 1 = video clip, 2 = manual snapshot.
     pub priority: u8,
     pub size_bytes: u64,
     pub attempts: u32,
@@ -241,7 +241,7 @@ pub struct BackupState {
     pub health: HashMap<String, TargetHealth>,
 }
 
-/// Безопасное для интерфейса представление цели — без паролей и ключей.
+/// UI-safe representation of a target — without passwords or keys.
 #[derive(Debug, Clone, Serialize)]
 pub struct BackupTargetStatus {
     pub id: String,
@@ -265,7 +265,7 @@ pub struct BackupTargetStatus {
 pub struct BackupError {
     pub code: &'static str,
     pub message: String,
-    /// Повторять ли задачу позже (при неверном пароле повтор бессмыслен до смены настроек).
+    /// Whether to retry the task later (pointless for a wrong password until settings change).
     pub retryable: bool,
 }
 
@@ -532,7 +532,7 @@ fn hex_lower(bytes: &[u8]) -> String {
 }
 
 fn unix_amz_date(now_ms: i64) -> (String, String) {
-    // Формат YYYYMMDDTHHMMSSZ без внешних зависимостей: переводим дни эпохи в гражданскую дату.
+    // YYYYMMDDTHHMMSSZ format without external dependencies: convert epoch days to a civil date.
     let secs = now_ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
@@ -570,7 +570,7 @@ fn sha256_file(path: &Path) -> Result<String, BackupError> {
     Ok(hex_lower(&hasher.finalize()))
 }
 
-/// Выполнить операцию записи/чтения/удаления для цели.
+/// Execute a write/read/delete operation for a target.
 fn execute_remote(
     cfg: &BackupTargetConfig,
     op: RemoteOp<'_>,
@@ -583,7 +583,7 @@ fn execute_remote(
                 let data = fs::read(path).map_err(|e| BackupError::config(e.to_string()))?;
                 upload_to_vps_buffer(v, rel, &data)
             }
-            // Очистку и хранение буфера на VPS выполняет сам сервер (режим TransitOnly / квоты).
+            // The VPS server itself handles buffer retention and cleanup (TransitOnly mode / quotas).
             RemoteOp::Read { .. } | RemoteOp::Delete { .. } => Ok(Vec::new()),
         },
         BackupTargetConfig::WebDav(w) => {
@@ -607,7 +607,7 @@ fn execute_remote(
                     match put(&agent) {
                         Ok(_) => Ok(Vec::new()),
                         Err(ureq::Error::StatusCode(409)) => {
-                            // Создаём родительские папки через MKCOL и повторяем PUT.
+                            // Create parent directories via MKCOL and retry the PUT.
                             let mut prefix = base.to_string();
                             let dirs: Vec<&str> = rel.split('/').collect();
                             for dir in dirs.iter().take(dirs.len().saturating_sub(1)) {
@@ -910,7 +910,7 @@ impl RemoteOp<'_> {
     }
 }
 
-/// Пробная запись, чтение и удаление служебного файла — проверка «записано и прочитано».
+/// Probe write, read, and delete of a temporary file — verifies "written and read back".
 pub fn test_target(target: &BackupTarget, now_ms: i64) -> Result<String, BackupError> {
     let rel = format!(".nokcam_probe_{now_ms}.txt");
     let payload = b"nokcam storage probe";
@@ -976,7 +976,7 @@ pub fn test_target(target: &BackupTarget, now_ms: i64) -> Result<String, BackupE
     Ok(format!("Записано и прочитано ({} Б)", payload.len()))
 }
 
-/// Поставить файл в очередь копирования для всех подходящих активных целей.
+/// Enqueue a file for copying to all matching enabled targets.
 pub fn enqueue_copies(
     state: &mut BackupState,
     local_path: &Path,
@@ -998,8 +998,8 @@ pub fn enqueue_copies(
     };
     let remote_name = clean_rel_path(&[category_dir, file_name]);
     let mut added = 0;
-    // Для целей в пуле с spillover выбираем одно наиболее здоровое хранилище;
-    // для обычных целей сохраняем прежнее поведение — копия в каждую активную цель.
+    // For pool targets with spillover, pick the single healthiest storage;
+    // for regular targets, keep the existing behavior — copy to every enabled target.
     let mut pooled_seen = Vec::new();
     for target in state.targets.iter().filter(|t| t.enabled) {
         if (is_video && !target.copy_videos) || (!is_video && !target.copy_snapshots) {
@@ -1051,7 +1051,7 @@ pub fn enqueue_copies(
     added
 }
 
-/// Выбрать наиболее здоровое активное хранилище пула (не в состоянии Full/AuthError, с минимумом ошибок).
+/// Select the healthiest enabled storage in a pool (not Full/AuthError, with the fewest failures).
 pub fn select_pool_target(
     state: &BackupState,
     pool_id: &str,
@@ -1089,7 +1089,7 @@ pub fn select_pool_target(
         })
         .cloned()
         .filter(|t| {
-            // Если в пуле есть хотя бы одно здоровое/непроверенное хранилище, не выбираем переполненное.
+            // If the pool has at least one healthy/unchecked storage, do not pick a full one.
             !matches!(
                 state.health.get(&t.id).map(|h| h.status),
                 Some(HealthStatus::Full | HealthStatus::AuthError)
@@ -1097,7 +1097,7 @@ pub fn select_pool_target(
         })
 }
 
-/// Учесть результат операции с хранилищем в его состоянии здоровья.
+/// Record the outcome of a storage operation in its health state.
 pub fn record_health(
     state: &mut BackupState,
     target_id: &str,
@@ -1128,8 +1128,8 @@ pub fn record_health(
     }
 }
 
-/// Проверить здоровье активных хранилищ (не чаще `min_interval_ms` для каждой цели)
-/// и вернуть уведомления только о тех, у кого состояние ухудшилось или восстановилось.
+/// Check the health of enabled storages (at most once per `min_interval_ms` per target)
+/// and return alerts only for those whose status degraded or recovered.
 pub fn check_pool_health(
     state: &mut BackupState,
     now_ms: i64,
@@ -1207,7 +1207,7 @@ pub struct BackupTickReport {
     pub remaining: usize,
 }
 
-/// Обработать до `max_tasks` готовых задач очереди (снимки событий — в первую очередь).
+/// Process up to `max_tasks` due queue tasks (event snapshots first).
 pub fn process_queue(
     store: &BackupStore,
     state: &mut BackupState,
@@ -1215,8 +1215,8 @@ pub fn process_queue(
     max_tasks: usize,
     now_ms: i64,
 ) -> BackupTickReport {
-    // Храним идентификаторы задач, а не индексы: удаление выполненной задачи
-    // сдвигает массив и делает заранее собранные индексы недействительными.
+    // Track task IDs rather than indices: removing a completed task
+    // shifts the vector and invalidates pre-collected indices.
     let mut due: Vec<(u8, i64, String)> = state
         .queue
         .iter()
@@ -1247,7 +1247,7 @@ pub fn process_queue(
         if !target.enabled || (target.wifi_only && !on_wifi) {
             continue;
         }
-        // Обновляем истёкший OAuth-токен облака заранее и сохраняем новый в состояние.
+        // Refresh an expired cloud OAuth token in advance and persist the new one in state.
         if let BackupTargetConfig::OAuth2(o) = &mut target.config {
             if o.expires_at_ms > 0 && o.expires_at_ms <= now_ms + 60_000 {
                 match crate::oauth::refresh(
@@ -1278,7 +1278,7 @@ pub fn process_queue(
         }
         let path = PathBuf::from(&task.local_path);
         if !path.is_file() {
-            // Файл уже удалён круговой очисткой устройства — задачу снимаем.
+            // The file was already deleted by device circular cleanup — drop the task.
             state.queue.retain(|q| q.id != task.id);
             continue;
         }
@@ -1355,7 +1355,7 @@ pub fn process_queue(
                     .last_error
                     .insert(target.id.clone(), format!("{}: {}", err.code, err.message));
                 record_health(state, &target.id, Some(&err), now_ms);
-                // Перелив на другое здоровое хранилище того же пула при переполнении или сбое.
+                // Spill over to another healthy storage in the same pool on full or failure.
                 if let Some(pool) = target.pool_id.as_deref().filter(|p| !p.trim().is_empty()) {
                     if target.spillover && matches!(err.code, "BD-01" | "BD-02" | "BD-03" | "BD-04")
                     {
@@ -1376,7 +1376,7 @@ pub fn process_queue(
                     q.next_retry_ms = if err.retryable {
                         now_ms + backoff_ms(q.attempts)
                     } else {
-                        // Не повторяем в цикле при неверном пароле: ждём перенастройки цели.
+                        // Do not retry in a loop on wrong credentials: wait for target reconfiguration.
                         now_ms + 24 * 60 * 60_000
                     };
                 }
@@ -1384,7 +1384,7 @@ pub fn process_queue(
         }
     }
 
-    // Независимый срок хранения копий: удаляем только то, что сами когда-то загрузили.
+    // Independent copy retention: delete only what we previously uploaded ourselves.
     let expired: Vec<UploadedCopy> = state
         .copies
         .iter()
@@ -1424,12 +1424,12 @@ pub fn process_queue(
     report
 }
 
-/// Суммарный объём ожидающих копий.
+/// Total size in bytes of pending copies.
 pub fn pending_bytes(state: &BackupState) -> u64 {
     state.queue.iter().map(|q| q.size_bytes).sum()
 }
 
-/// Карта «цель → число ожидающих задач» для диагностики.
+/// Map of "target -> pending task count" for diagnostics.
 pub fn pending_by_target(state: &BackupState) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
     for q in &state.queue {
@@ -1450,7 +1450,7 @@ mod tests {
 
     type MockDavFiles = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 
-    /// Минимальный WebDAV-сервер в памяти для проверки реальных HTTP-запросов ядра.
+    /// Minimal in-memory WebDAV server for testing real core HTTP requests.
     fn spawn_webdav_server(
         password: &'static str,
     ) -> (
@@ -1615,7 +1615,7 @@ mod tests {
             "пароль не должен попадать в статус UI"
         );
 
-        // Через 2 суток копия старше срока хранения (1 день) — удаляется снаружи.
+        // After 2 days the copy exceeds the retention period (1 day) and is deleted remotely.
         let report2 = process_queue(&store, &mut state, true, 5, 2_100 + 2 * 86_400_000);
         assert_eq!(report2.uploaded, 0);
         assert!(state.copies.is_empty());
@@ -1647,7 +1647,7 @@ mod tests {
         assert!(reloaded.queue[0].next_retry_ms > 10_100);
         assert!(reloaded.last_error["nas-1"].contains("BD-02"));
 
-        // На следующий запуск после истечения паузы задача снова готова к отправке.
+        // On the next run after the backoff expires, the task is ready to send again.
         let due_ms = reloaded.queue[0].next_retry_ms;
         let report2 = process_queue(&store, &mut reloaded, true, 5, due_ms);
         assert_eq!(report2.failed, 1);
@@ -1685,7 +1685,7 @@ mod tests {
         assert!(!stored.windows(6).any(|w| w == b"private"));
         drop(files);
 
-        // Восстановление доступа по 24 словам после «потери» телефона.
+        // Restore access from the 24 words after a simulated phone loss.
         let restored_key = crate::vault::mnemonic_to_key(&words).unwrap();
         let mut plain = Vec::new();
         crate::vault::decrypt_stream(&mut &stored[..], &mut plain, &restored_key).unwrap();
@@ -1694,8 +1694,8 @@ mod tests {
 
     #[test]
     fn process_queue_removes_stale_targets_without_index_panic() {
-        // Регрессия краша на POCO F5 (16.12): удаление задач в цикле сдвигало
-        // массив, и следующий заранее собранный индекс выходил за границы.
+        // Regression for a crash on POCO F5 (16.12): removing tasks in a loop shifted
+        // the vector, and the next pre-collected index went out of bounds.
         let tmp = TempDir::new().unwrap();
         let store = BackupStore::new(tmp.path());
         let mut state = store.load();
@@ -1867,16 +1867,16 @@ mod tests {
             },
         );
 
-        // Новая задача в пуле сразу ставится на здоровое g2, а не на переполненное g1.
+        // A new task in the pool is queued directly to healthy g2, not full g1.
         assert_eq!(
             enqueue_copies(&mut state, &clip, "videos", true, false, 2_000),
             1
         );
         assert_eq!(state.queue[0].target_id, "g2");
 
-        // Если g2 отказал по сети/переполнению — переливаем на свободное g1? Нет, g1 в Full,
-        // поэтому проверяем обратный сценарий: g1 был здоров при постановке, затем вернул 507,
-        // и задача переливается на здоровое g2.
+        // If g2 fails due to network/quota, do we spill to free g1? No, g1 is Full,
+        // so test the reverse scenario: g1 was healthy at enqueue time, then returned 507,
+        // and the task spills over to healthy g2.
         state.health.get_mut("g1").unwrap().status = HealthStatus::Healthy;
         state.health.get_mut("g2").unwrap().status = HealthStatus::Full;
         state.queue[0].target_id = "g1".into();
@@ -1884,7 +1884,7 @@ mod tests {
         let rep = process_queue(&store, &mut state, true, 1, 3_000);
         assert_eq!(rep.uploaded, 0);
         assert_eq!(state.health.get("g1").unwrap().consecutive_failures, 2);
-        // Повторяем отказ до 3 раз, чтобы убедиться в накоплении счётчика, либо проверяем перелив при 507.
+        // Repeat the failure up to 3 times to verify counter accumulation, or verify spillover on 507.
         state.health.get_mut("g1").unwrap().status = HealthStatus::Healthy;
         state.health.get_mut("g2").unwrap().status = HealthStatus::Healthy;
         record_health(&mut state, "g1", Some(&BackupError::full("507")), 4_000);
@@ -1892,7 +1892,7 @@ mod tests {
         let fallback = select_pool_target(&state, "google", Some("g1"), true).unwrap();
         assert_eq!(fallback.id, "g2");
 
-        // Проверяем сам перелив в process_queue через тестовый WebDAV с ответом 507.
+        // Test the actual spillover in process_queue using a test WebDAV server returning 507.
         let (url507, _, full_flag) = spawn_webdav_server("secret");
         full_flag.store(true, std::sync::atomic::Ordering::Relaxed);
         state.targets[0].config = BackupTargetConfig::WebDav(WebDavConfig {

@@ -1,6 +1,6 @@
-//! Подключение личных облаков по OAuth 2.0 + PKCE без официальных тяжёлых SDK (ТЗ, 5.6).
-//! Вход выполняется на Android через Custom Tabs (AppAuth) и deep link, а обмен токенов,
-//! их обновление и передача файлов идут напрямую через HTTPS API самих облаков.
+//! Personal cloud integration via OAuth 2.0 + PKCE without heavy official SDKs (SRS, 5.6).
+//! Sign-in happens on Android via Custom Tabs (AppAuth) and a deep link, while token exchange,
+//! refresh, and file transfers go directly over the clouds' HTTPS APIs.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
@@ -121,7 +121,7 @@ pub fn authorize_url(
     if provider == OAuthProvider::GoogleDrive {
         url.push_str("&access_type=offline&prompt=consent");
     } else if provider == OAuthProvider::Dropbox {
-        // Без token_access_type=offline Dropbox выдаёт только краткоживущий access-токен.
+        // Without token_access_type=offline, Dropbox issues only a short-lived access token.
         url.push_str("&token_access_type=offline");
     }
     url
@@ -275,7 +275,7 @@ fn ensure_yandex_folder(agent: &ureq::Agent, auth: &str, folder: &str) -> Result
             .header("Authorization", auth)
             .send_empty()
             .map_err(|e| format!("Яндекс Диск: не удалось создать папку {current}: {e}"))?;
-        // 409 Conflict означает, что папка уже существует.
+        // 409 Conflict means the folder already exists.
         if resp.status().as_u16() != 409 {
             check_response(resp, "Яндекс Диск: создание папки")?;
         }
@@ -310,7 +310,7 @@ fn google_file_id(agent: &ureq::Agent, auth: &str, name: &str) -> Result<String,
         .ok_or_else(|| "Google Диск: файл не найден".to_string())
 }
 
-/// Загрузить файл через REST API облака.
+/// Upload a file via the cloud's REST API.
 pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Result<(), String> {
     let path = remote_path(cfg, remote_name);
     let agent = make_agent(60);
@@ -318,7 +318,7 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
 
     match cfg.provider {
         OAuthProvider::GoogleDrive => {
-            // Resumable upload работает и для небольших снимков, и для роликов до 5 ТБ.
+            // Resumable upload works for both small snapshots and clips up to 5 TB.
             let metadata = serde_json::json!({"name": remote_name}).to_string();
             let init = agent
                 .post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable")
@@ -376,7 +376,7 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
             Ok(())
         }
         OAuthProvider::YandexDisk => {
-            // Доступ cloud_api:disk.app_folder ограничивает запись папкой приложения (app:/).
+            // The cloud_api:disk.app_folder scope restricts writes to the app folder (app:/).
             ensure_yandex_folder(&agent, &auth, &cfg.root_folder)?;
             let disk_path = format!("app:/{path}");
             let encoded = url_encode(&disk_path);
@@ -400,7 +400,7 @@ pub fn upload_bytes(cfg: &OAuth2Config, remote_name: &str, data: &[u8]) -> Resul
     }
 }
 
-/// Скачать файл из облака (для проверки записи и восстановления).
+/// Download a file from the cloud (for write verification and recovery).
 pub fn download_bytes(cfg: &OAuth2Config, remote_name: &str) -> Result<Vec<u8>, String> {
     let path = remote_path(cfg, remote_name);
     let agent = make_agent(120);
@@ -462,7 +462,7 @@ pub fn download_bytes(cfg: &OAuth2Config, remote_name: &str) -> Result<Vec<u8>, 
     }
 }
 
-/// Удалить файл из облака (срок хранения копий и служебная проба).
+/// Delete a file from the cloud (copy retention and probe).
 pub fn delete_file(cfg: &OAuth2Config, remote_name: &str) -> Result<(), String> {
     let path = remote_path(cfg, remote_name);
     let agent = make_agent(30);
@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn pkce_matches_rfc7636_vector_and_urls_are_valid() {
-        // Классический тестовый вектор RFC 7636 Appendix B.
+        // Standard test vector from RFC 7636 Appendix B.
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         let expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
         let challenge = B64URL.encode(Sha256::digest(verifier.as_bytes()));

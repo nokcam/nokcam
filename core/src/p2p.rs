@@ -1,7 +1,7 @@
-//! P2P-связь устройств в разных сетях без VPS (ТЗ, 5.5).
-//! Использует iroh (QUIC + NAT hole-punching + публичные релеи n0).
-//! Существующий локальный HTTP-протокол (`/pair`, `/event`, `/ping`) туннелируется
-//! через зашифрованный QUIC-канал без изменений на стороне камеры и «мозга».
+//! P2P communication between devices on different networks without a VPS (spec, 5.5).
+//! Uses iroh (QUIC + NAT hole-punching + public n0 relays).
+//! The existing local HTTP protocol (`/pair`, `/event`, `/ping`) is tunneled
+//! through an encrypted QUIC channel without changes on the camera and hub sides.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ const CLIENT_KEY_FILE: &str = "p2p_client_key.bin";
 #[cfg(target_os = "android")]
 const PEER_KEY_FILE: &str = "p2p_peer_key.bin";
 
-/// Диагностика QUIC-цикла в logcat Android (на хосте — без вывода, чтобы не шуметь в тестах).
+/// QUIC loop diagnostics to Android logcat (silent on the host to avoid noise in tests).
 #[cfg(target_os = "android")]
 fn p2p_log(msg: &str) {
     use std::ffi::CString;
@@ -43,8 +43,8 @@ fn p2p_log(msg: &str) {
 #[cfg(not(target_os = "android"))]
 fn p2p_log(_msg: &str) {}
 
-/// Подключает внутренние события iroh/релея к logcat Android (один раз на процесс).
-/// Помогает видеть причину молчаливой потери домашнего релея и ошибки QUIC-рукопожатия.
+/// Forwards internal iroh/relay events to Android logcat (once per process).
+/// Helps diagnose silent home relay loss and QUIC handshake errors.
 #[cfg(target_os = "android")]
 fn init_iroh_tracing() {
     use std::io::Write;
@@ -96,7 +96,7 @@ fn init_iroh_tracing() {
 #[cfg(not(target_os = "android"))]
 fn init_iroh_tracing() {}
 
-/// Проверка допуска входящего P2P-узла по его публичному ключу (EndpointId).
+/// Checks whether an incoming P2P peer is allowed by its public key (EndpointId).
 pub type PeerAllowlist = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,8 +119,8 @@ pub struct P2pStatus {
     pub home_relay: Option<String>,
 }
 
-/// Параметры собственного релея iroh (`iroh-relay` на VPS владельца).
-/// При сбое собственного релея сторож переключает узел на публичные релеи n0.
+/// Custom iroh relay settings (`iroh-relay` on the owner's VPS).
+/// If the custom relay fails, the watchdog switches the node to public n0 relays.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct P2pRelayOptions {
     pub relay_url: Option<String>,
@@ -167,15 +167,15 @@ fn load_or_create_key(root: &Path) -> Result<SecretKey, String> {
     load_or_create_key_file(root, KEY_FILE)
 }
 
-/// Отдельный ключ для временных P2P-туннелей к соседним камерам, когда основной хаб
-/// на устройстве не запущен: чтобы последующий запуск хаба не получил дубликат ключа.
+/// Separate key for temporary P2P tunnels to neighboring cameras when the main hub
+/// is not running on the device, so a later hub start does not get a duplicate key.
 #[cfg(target_os = "android")]
 pub(crate) fn load_or_create_peer_key(root: &Path) -> Result<SecretKey, String> {
     load_or_create_key_file(root, PEER_KEY_FILE)
 }
 
-/// Отдельный постоянный ключ клиентского туннеля: переживает resetClient и не конфликтует
-/// с локальным хабом, если тот был запущен на этом же устройстве.
+/// Separate persistent key for the client tunnel: survives resetClient and does not conflict
+/// with the local hub if it is running on the same device.
 #[cfg(target_os = "android")]
 pub(crate) fn load_or_create_client_key(root: &Path) -> Result<SecretKey, String> {
     load_or_create_key_file(root, CLIENT_KEY_FILE)
@@ -209,15 +209,15 @@ fn load_or_create_key_file(root: &Path, filename: &str) -> Result<SecretKey, Str
     }
 }
 
-/// Пересылка байтов между одним QUIC bi-потоком и локальным TCP-соединением.
+/// Forwards bytes between a single QUIC bidirectional stream and a local TCP connection.
 async fn pipe_quic_tcp(
     mut send: iroh::endpoint::SendStream,
     mut recv: iroh::endpoint::RecvStream,
     tcp: TcpStream,
 ) -> std::io::Result<()> {
     fn benign(e: &std::io::Error) -> bool {
-        // HTTP-клиент закрывает локальный сокет сразу после ответа, а iroh сообщает
-        // о закрытии QUIC-соединения как ConnectionAborted или "connection lost".
+        // The HTTP client closes the local socket right after the response, while iroh reports
+        // the QUIC connection closure as ConnectionAborted or "connection lost".
         matches!(
             e.kind(),
             std::io::ErrorKind::ConnectionReset
@@ -253,10 +253,10 @@ async fn pipe_quic_tcp(
 }
 
 impl P2pNode {
-    /// Запустить P2P-узел с публичными релеями n0 (боевой режим Android).
-    /// Если `hub_addr_json` не задан — узел работает «мозгом» и проксирует входящие
-    /// соединения на локальный HTTP-сервер `127.0.0.1:local_tcp_port`.
-    /// Иначе — клиентом камеры: слушает `127.0.0.1:<local_port>` и пересылает в туннель.
+    /// Starts a P2P node with public n0 relays (production Android mode).
+    /// If `hub_addr_json` is None, the node acts as a hub and proxies incoming
+    /// connections to the local HTTP server at `127.0.0.1:local_tcp_port`.
+    /// Otherwise, it acts as a camera client: listens on `127.0.0.1:<local_port>` and forwards to the tunnel.
     pub fn start(
         root_dir: &Path,
         hub_addr_json: Option<&str>,
@@ -272,7 +272,7 @@ impl P2pNode {
         )
     }
 
-    /// Запуск с собственным релеем VPS в качестве приоритетного (с фолбэком на n0).
+    /// Starts with a custom VPS relay as the primary relay (falling back to n0).
     pub fn start_with_relays(
         root_dir: &Path,
         hub_addr_json: Option<&str>,
@@ -284,7 +284,7 @@ impl P2pNode {
         Self::start_with_key_and_relays(key, hub_addr_json, local_tcp_port, allow, relay_opts)
     }
 
-    /// Запуск с явным ключом узла (например, временный ключ клиента при локальном тесте на одном устройстве).
+    /// Starts with an explicit node key (e.g., a temporary client key when testing locally on one device).
     pub fn start_with_key(
         key: SecretKey,
         hub_addr_json: Option<&str>,
@@ -308,9 +308,9 @@ impl P2pNode {
         relay_opts: P2pRelayOptions,
     ) -> Result<Self, String> {
         let builder = if let Some(custom) = relay_opts.custom_config() {
-            // Публичные релеи n0 с включённым QAD иначе выигрывают у HTTP-релея на VPS
-            // при замере net_report. Пока свой релей задан, он единственный домашний;
-            // при его сбое сторож ротирует узел на регионы n0 из relay_candidates().
+            // Public n0 relays with QAD enabled would otherwise win over the HTTP relay on the VPS
+            // during net_report measurement. While a custom relay is set, it is the only home relay;
+            // if it fails, the watchdog rotates the node through n0 regions from relay_candidates().
             Endpoint::builder(presets::N0)
                 .relay_mode(RelayMode::Custom([custom].into_iter().collect()))
         } else {
@@ -327,7 +327,7 @@ impl P2pNode {
         )
     }
 
-    /// Локальный режим без публичных релеев — для автотестов на одном компьютере.
+    /// Local mode without public relays, for automated tests on a single machine.
     #[cfg(test)]
     fn start_local(
         root_dir: &Path,
@@ -365,8 +365,8 @@ impl P2pNode {
         let last_error = Arc::new(std::sync::Mutex::new(None));
         let relay_switches = Arc::new(std::sync::atomic::AtomicU32::new(0));
 
-        // На Android модемы и драйверы Wi-Fi молча теряют сегментированные GSO-дейтаграммы
-        // без ошибки sendmsg (n0-computer/iroh#4647): канал умирает под нагрузкой видео.
+        // On Android, modems and Wi-Fi drivers silently drop segmented GSO datagrams
+        // without a sendmsg error (n0-computer/iroh#4647), killing the channel under video load.
         #[cfg(target_os = "android")]
         let builder = builder.transport_config(
             iroh::endpoint::QuicTransportConfig::builder()
@@ -406,7 +406,7 @@ impl P2pNode {
                     Arc::clone(&relay_switches),
                     relay_opts.clone(),
                 );
-                // Камера также принимает входящий туннель от своего «мозга» (живой просмотр и команды).
+                // The camera also accepts incoming tunnels from its hub (live view and commands).
                 if local_tcp_port > 0 {
                     tokio::spawn(run_hub_loop(ep.clone(), local_tcp_port, allow, err_slot));
                 }
@@ -471,12 +471,12 @@ impl P2pNode {
         serde_json::to_string(&*guard).map_err(|e| format!("Ошибка сериализации P2P-адреса: {e}"))
     }
 
-    /// Уведомить iroh о смене сети ОС (Wi-Fi ↔ 4G): netwatch перечитает интерфейсы и релей.
+    /// Notifies iroh of an OS network change (Wi-Fi ↔ 4G): netwatch re-reads interfaces and the relay.
     pub fn notify_network_change(&self) {
         self.runtime.block_on(self.endpoint.network_change());
     }
 
-    /// Дождаться подключения к домашнему релею (чтобы адрес для QR содержал Relay).
+    /// Waits for a connection to the home relay (so the QR code address includes a Relay).
     pub fn wait_online(&self, timeout: Duration) -> bool {
         self.runtime.block_on(async {
             tokio::time::timeout(timeout, self.endpoint.online())
@@ -525,9 +525,9 @@ impl P2pNode {
         }
     }
 
-    /// Открыть исходящий TCP→QUIC туннель к камере через УЖЕ запущенный узел хаба.
-    /// Нельзя создавать второй P2pNode с тем же ключом: два узла с одним EndpointId
-    /// конфликтуют на релее и перезаписывают друг другу адрес в адресной книге.
+    /// Opens an outgoing TCP→QUIC tunnel to a camera via the ALREADY running hub node.
+    /// Do not create a second P2pNode with the same key: two nodes with one EndpointId
+    /// conflict on the relay and overwrite each other's address in the address book.
     pub fn dial_peer(&self, peer_id: &str, peer_addr_json: &str) -> Result<u16, String> {
         if let Ok(mut map) = self.peer_dialers.lock() {
             if let Some((cached_addr, port, handle)) = map.get(peer_id) {
@@ -587,7 +587,7 @@ impl P2pNode {
         }
     }
 
-    /// Принудительно переключить домашний релей на следующий регион n0 без пересоздания узла.
+    /// Forces the home relay to switch to the next n0 region without recreating the node.
     pub fn rotate_home_relay(&self) -> Option<String> {
         self.runtime.block_on(rotate_home_relay(
             &self.endpoint,
@@ -596,7 +596,7 @@ impl P2pNode {
         ))
     }
 
-    /// Корректно закрыть QUIC-узел перед остановкой охраны или переключением роли.
+    /// Gracefully closes the QUIC node before stopping guard mode or switching roles.
     pub fn shutdown(self) {
         if let Ok(mut map) = self.peer_dialers.lock() {
             for (_, (_, _, handle)) in map.drain() {
@@ -607,7 +607,7 @@ impl P2pNode {
     }
 }
 
-/// Следит за `endpoint.watch_addr()` и обновляет кэш адреса при выборе релея или смене сети.
+/// Watches `endpoint.watch_addr()` and updates the cached address when the relay or network changes.
 fn spawn_addr_tracker(
     endpoint: &Endpoint,
     runtime: &Runtime,
@@ -642,15 +642,15 @@ async fn run_hub_loop(
         tokio::spawn(async move {
             let conn = match incoming.await {
                 Ok(c) => {
-                    // Успешное подключение сбрасывает прошлую ошибку оборванного рукопожатия.
+                    // A successful connection clears the previous handshake failure error.
                     if let Ok(mut slot) = err_slot.lock() {
                         *slot = None;
                     }
                     c
                 }
                 Err(_) => {
-                    // Обрыв входящего рукопожатия (например, отменённый пробник прямого пути
-                    // при переключении на релей) — штатное событие чужого соединения, а не сбой узла.
+                    // An aborted incoming handshake (e.g., a cancelled direct-path probe
+                    // when switching to a relay) is a normal remote event, not a node failure.
                     return;
                 }
             };
@@ -665,7 +665,7 @@ async fn run_hub_loop(
             loop {
                 let (send, recv) = match conn.accept_bi().await {
                     Ok(streams) => streams,
-                    Err(_) => break, // соединение закрыто удалённой стороной
+                    Err(_) => break, // connection closed by the remote side
                 };
                 let err_slot = Arc::clone(&err_slot);
                 tokio::spawn(async move {
@@ -689,7 +689,7 @@ async fn run_hub_loop(
     }
 }
 
-/// Кандидаты на ротацию домашнего релея: сначала собственный релей VPS, затем регионы n0.
+/// Home relay rotation candidates: custom VPS relay first, then n0 regions.
 fn relay_candidates(opts: &P2pRelayOptions) -> Vec<iroh::RelayConfig> {
     let mut list: Vec<iroh::RelayConfig> = Vec::with_capacity(5);
     if let Some(custom) = opts.custom_config() {
@@ -699,7 +699,7 @@ fn relay_candidates(opts: &P2pRelayOptions) -> Vec<iroh::RelayConfig> {
     list
 }
 
-/// Список продакшн-релеев n0 для горячего переключения при деградации текущего региона.
+/// Production n0 relays for hot-switching when the current region degrades.
 fn prod_relays() -> Vec<iroh::RelayConfig> {
     vec![
         iroh::defaults::prod::default_eu_relay(),
@@ -709,8 +709,8 @@ fn prod_relays() -> Vec<iroh::RelayConfig> {
     ]
 }
 
-/// Горячая смена домашнего релея: ключ и открытые QUIC-соединения сохраняются,
-/// а `watch_addr()` публикует новый адрес узла для соседей.
+/// Hot-swaps the home relay: the key and open QUIC connections are preserved,
+/// while `watch_addr()` publishes the new node address to peers.
 async fn rotate_home_relay(
     endpoint: &Endpoint,
     switches: &Arc<std::sync::atomic::AtomicU32>,
@@ -739,7 +739,7 @@ async fn rotate_home_relay(
     Some(next.url.to_string())
 }
 
-/// Проверяет, сломан ли наш собственный канал к релею (а не просто офлайн удалённый узел).
+/// Checks whether our own link to the relay is broken (rather than the remote peer just being offline).
 fn local_relay_unhealthy(endpoint: &Endpoint) -> bool {
     let relays = endpoint.home_relay_status().get();
     if relays.iter().any(|r| r.is_connected()) {
@@ -748,7 +748,7 @@ fn local_relay_unhealthy(endpoint: &Endpoint) -> bool {
     endpoint.addr().relay_urls().next().is_none() || relays.iter().any(|r| r.last_error().is_some())
 }
 
-/// Сторож релея: переключает регион при явной ошибке или при молчаливой потере домашнего релея.
+/// Relay watchdog: switches regions on an explicit error or silent loss of the home relay.
 fn spawn_relay_watchdog(
     endpoint: &Endpoint,
     runtime: &Runtime,
@@ -781,7 +781,7 @@ fn spawn_relay_watchdog(
                     } else {
                         silent_ticks = 0;
                     }
-                    // Молчаливая потеря релея без last_error: два тика подряд (~60 с) после работы онлайн.
+                    // Silent relay loss without last_error: two consecutive ticks (~60 s) after being online.
                     if (explicit_error || silent_ticks >= 2)
                         && rotate_home_relay(&ep, &switches, &relay_opts)
                             .await
@@ -811,8 +811,8 @@ async fn run_client_loop(
         let switches = Arc::clone(&relay_switches);
         let opts = relay_opts.clone();
         tokio::spawn(async move {
-            // До трёх попыток на один локальный HTTP-запрос: кратковременный перезапуск хаба
-            // или смена маршрута Wi-Fi ↔ 4G не должны сразу обрывать соединение зрителя.
+            // Up to three attempts per local HTTP request: a brief hub restart
+            // or Wi-Fi ↔ 4G route change should not immediately drop the viewer connection.
             for attempt in 0..3 {
                 if attempt > 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
@@ -825,8 +825,8 @@ async fn run_client_loop(
                             attempt + 1
                         ));
                         if attempt == 0 && local_relay_unhealthy(&ep) {
-                            // Ротируем свой релей только когда сломан именно наш канал к нему,
-                            // а не когда удалённая камера офлайн или её адрес устарел.
+                            // Rotate our relay only when our link to it is broken,
+                            // not when the remote camera is offline or its address is stale.
                             if rotate_home_relay(&ep, &switches, &opts).await.is_some() {
                                 let _ = tokio::time::timeout(
                                     std::time::Duration::from_millis(2_500),
@@ -854,8 +854,8 @@ async fn run_client_loop(
                         continue;
                     }
                 };
-                // Успешное подключение сбрасывает ошибку прошлого оборванного сеанса,
-                // иначе Kotlin считал бы восстановившийся туннель сломанным.
+                // A successful connection clears the error from the previous dropped session;
+                // otherwise Kotlin would still treat the recovered tunnel as broken.
                 if let Ok(mut slot) = err_slot.lock() {
                     *slot = None;
                 }
@@ -882,8 +882,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let allow: PeerAllowlist = Arc::new(|_| true);
         let node = P2pNode::start_local(dir.path(), None, 0, allow).unwrap();
-        // Без релея (локальный тестовый режим) собственный адрес не содержит Relay —
-        // при попытке внешнего подключения сторож должен считать канал к релею нерабочим.
+        // Without a relay (local test mode) the node's address contains no Relay,
+        // so the watchdog must treat the relay link as broken on an outgoing connection attempt.
         assert!(local_relay_unhealthy(&node.endpoint));
         node.shutdown();
     }
@@ -909,8 +909,8 @@ mod tests {
         let before_id = node.endpoint_id();
         let before_addr = node.endpoint_addr_json().unwrap();
 
-        // Имитируем сигнал Android ConnectivityManager: узел остаётся тем же,
-        // а кэшированный адрес остаётся валидным EndpointAddr с тем же ключом.
+        // Simulate an Android ConnectivityManager signal: the node stays the same,
+        // and the cached address remains a valid EndpointAddr with the same key.
         node.notify_network_change();
         let parsed: EndpointAddr =
             serde_json::from_str(&node.endpoint_addr_json().unwrap()).unwrap();
@@ -922,7 +922,7 @@ mod tests {
 
     #[test]
     fn camera_talks_to_hub_over_quic_tunnel() {
-        // Локальный HTTP-сервер «мозга»
+        // Local HTTP server of the hub
         let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let http_port = http.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -967,7 +967,7 @@ mod tests {
 
         let mut sock = std::net::TcpStream::connect(("127.0.0.1", cam.local_port())).unwrap();
         sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        // Имитируем HttpURLConnection: сначала заголовки, пауза, затем тело без закрытия потока.
+        // Simulate HttpURLConnection: headers first, a pause, then the body without closing the stream.
         sock.write_all(b"POST /pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 13\r\n\r\n")
             .unwrap();
         sock.flush().unwrap();
@@ -989,7 +989,7 @@ mod tests {
             hub_dir.path(),
             None,
             0,
-            Arc::new(|_| false), // никого не пускаем
+            Arc::new(|_| false), // deny everyone
         )
         .unwrap();
         let hub_json = hub.endpoint_addr_json().unwrap();

@@ -1,13 +1,13 @@
 use serde::{Deserialize, Serialize};
 
-/// Роли участников системы (ТЗ, п. 5.5).
+/// System member roles (spec, section 5.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
-    /// Полный доступ: охрана, сирена, «Всё в порядке», «Подтвердить тревогу».
+    /// Full access: guard, siren, "All clear", "Confirm alarm".
     Full,
-    /// Просмотр: снимки, статус, «Вживую», ролики — без охраны и сирены.
+    /// Viewer: snapshots, status, "Live", clips — no guard or siren.
     Viewer,
-    /// Только уведомления о тревогах, без кнопок.
+    /// Alert notifications only, no buttons.
     NotifyOnly,
 }
 
@@ -28,7 +28,7 @@ pub struct Person {
     pub user_id: i64,
     pub display_name: String,
     pub role: Role,
-    /// «Доступ на время» — миллисекунды Unix; None — бессрочно.
+    /// Temporary access — Unix milliseconds; None — indefinite.
     pub expires_at_ms: Option<i64>,
 }
 
@@ -53,7 +53,7 @@ pub struct AlertEvent {
     pub place: String,
     pub started_at_ms: i64,
     pub status: EventStatus,
-    /// Идентификаторы отправленных сообщений `(chat_id, message_id)` для правки кнопок.
+    /// IDs of sent messages `(chat_id, message_id)` for updating buttons.
     pub message_ids: Vec<(i64, i64)>,
 }
 

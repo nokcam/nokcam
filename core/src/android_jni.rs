@@ -1,5 +1,5 @@
-//! JNI-мост между Android-прослойкой (Kotlin) и ядром.
-//! Собирается только под Android; настольные сборки его не видят.
+//! JNI bridge between the Android platform layer (Kotlin) and the core.
+//! Compiled only for Android; desktop builds do not include it.
 
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,11 +14,11 @@ use crate::runtime::{AlertStatus, CoreRuntime, GuardMode, PinAttempt};
 use crate::sites::{OwnerProfile, SiteNetworkHint, UnassignedDevice};
 use crate::telegram::{BotConfig, BotEngine, HttpTransport, Transport};
 
-/// IPv4-адрес api.telegram.org, полученный через штатный резолвер Android (обновляется при смене сети).
+/// IPv4 address of api.telegram.org resolved via the Android system resolver (updated on network changes).
 static TELEGRAM_IPS: std::sync::RwLock<Vec<std::net::IpAddr>> = std::sync::RwLock::new(Vec::new());
 
-/// До какого времени камера принимает входящий P2P от нового ключа головного устройства (Б14).
-/// HTTP-уровень всё равно требует shared_secret и совпадающий system_id.
+/// Until when the camera accepts incoming P2P from a new key of the head unit (B14).
+/// The HTTP layer still requires shared_secret and a matching system_id.
 static HUB_RECOVERY_UNTIL_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 #[unsafe(no_mangle)]
@@ -146,7 +146,7 @@ struct StatusJson {
     motion_active: bool,
     changed_ratio: f32,
     mean_luma: f32,
-    /// Строка из 144 символов '0'/'1' — какие клетки сетки 16×9 изменились.
+    /// 144-character string of '0'/'1' — which cells of the 16×9 grid changed.
     changed_map: String,
 }
 
@@ -405,7 +405,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_getAvailableUpdate(
     to_jstring(env, val)
 }
 
-/// Единый экземпляр бота на процесс: люди, приглашения и ID сообщений переживают опросы и рестарт.
+/// Single bot instance per process: users, invites, and message IDs survive polling cycles and restarts.
 fn with_bot<R>(
     transport: HttpTransport,
     place: &str,
@@ -498,7 +498,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_initRuntime(
         return 0;
     };
     if runtime().set(Mutex::new(rt)).is_err() {
-        // Повторная инициализация в том же процессе — перечитываем состояние с диска.
+        // Re-initialization within the same process — reload state from disk.
         if let Some(cell) = runtime().get() {
             if let Ok(mut guard) = cell.lock() {
                 if let Ok(fresh) = CoreRuntime::open(&path_str) {
@@ -522,7 +522,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_homeStateJson(
         return to_jstring(env, r#"{"initialized":false}"#.to_string());
     };
     let now = now_ms();
-    // Фоновый опрос состояния завершает отсчёт 60 с, даже если в кадре нет движения.
+    // Background state polling finishes the 60 s countdown even if there is no motion in the frame.
     rt.tick(now);
     let (guard_str, armed_since, remaining) = match rt.guard {
         GuardMode::Off => ("off", None, None),
@@ -689,7 +689,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_verifyPinAndDisarm(
         return std::ptr::null_mut();
     };
     let pin_str: String = pin_str.into();
-    // В Android-мосте хеш уже сверяется в SecretStore до вызова; сюда приходит результат проверки.
+    // In the Android bridge the hash is already verified in SecretStore before the call; the result is passed here.
     let verified = pin_str == "__verified__";
     let attempt = rt.verify_pin_and_disarm(&pin_str, has_pin != 0, now_ms(), |_| verified);
     let json = match attempt {
@@ -881,7 +881,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processGrayFrame(
             }
             return match alert {
                 Some(a) if rt.alerts.len() > before => {
-                    // Сохраняем id новой тревоги, чтобы прослойка привязала снимок и ролик.
+                    // Save the new alert ID so the platform layer can attach the snapshot and video.
                     let mut st = state().lock().ok();
                     if let Some(s) = st.as_mut() {
                         s.last_changed_map = changed_map_string(a.changed_cells);
@@ -930,7 +930,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_takeLastAlertId(
     }
 }
 
-/// Отправка тревоги со снимком владельцу в Telegram (вызывается фоновой службой при новом событии).
+/// Sends an alert with a snapshot to the owner in Telegram (called by the background service on a new event).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_createPairingOffer(
     env: JNIEnv,
@@ -953,7 +953,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_createPairingOffer(
     to_jstring(env, json.to_string())
 }
 
-/// Состояние профиля владельца, объектов и нераспределённых устройств для UI.
+/// State of the owner profile, sites, and unassigned devices for the UI.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_profileStateJson(
     env: JNIEnv,
@@ -1356,7 +1356,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_setActiveSite(
     if ok { 1 } else { 0 }
 }
 
-/// Формирует подписанный QR-токен входа в профиль (`NOKACC1`) с одноразовым кодом сопряжения.
+/// Generates a signed profile login QR token (`NOKACC1`) with a one-time pairing code.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_createProfileTicket(
     mut env: JNIEnv,
@@ -1415,7 +1415,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_createProfileTicket(
     }
 }
 
-/// Разбор QR-токена профиля на новом устройстве (до подключения к хабу).
+/// Parses a profile QR token on a new device (before connecting to the hub).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_parseProfileTicket(
     mut env: JNIEnv,
@@ -1437,7 +1437,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_parseProfileTicket(
     }
 }
 
-/// Назначить нераспределённое устройство в объект (на текущем хабе).
+/// Assign an unassigned device to a site (on the current hub).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_assignUnassigned(
     mut env: JNIEnv,
@@ -1514,7 +1514,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_removeUnassigned(
     if ok { 1 } else { 0 }
 }
 
-/// Эпоха и очередь преемников для синхронизации камер при каждом ping/событии.
+/// Epoch and successor order for syncing cameras on every ping/event.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_getHubSyncJson(
     env: JNIEnv,
@@ -1534,7 +1534,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_getHubSyncJson(
     to_jstring(env, json.to_string())
 }
 
-/// Камера сообщила ядру, что хаб ответил на пинг/событие (с защитой от старой эпохи).
+/// Camera reported to the core that the hub answered a ping/event (with stale-epoch protection).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_noteHubAlive(
     _env: JNIEnv,
@@ -1555,7 +1555,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_noteHubAlive(
     }
 }
 
-/// Хаб фиксирует фактическое состояние охраны камеры (из /ping или ответа на команду охраны).
+/// Hub records the actual guard state of a camera (from /ping or a guard command response).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_notePeerGuard(
     mut env: JNIEnv,
@@ -1575,7 +1575,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_notePeerGuard(
     };
     if rt.devices.update_peer_guard(&id, armed != 0, now_ms) {
         if armed != 0 && matches!(rt.guard, GuardMode::Armed { .. }) {
-            // Владелец поставил камеру на охрану (например, из Telegram), пока хаб уже был в охране.
+            // The owner armed the camera (e.g., from Telegram) while the hub was already armed.
             rt.devices.guard_intent_armed = true;
         }
         let manually_disarmed = rt
@@ -1639,7 +1639,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_disarmWithReason(
     }
 }
 
-/// Проверка цепного переключения: если хаб молчит >45 с и этот узел следующий доступный — становится хабом.
+/// Check chain failover: if the hub is silent for >45 s and this node is the next available one, it becomes the hub.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkHubFailover(
     mut env: JNIEnv,
@@ -1671,7 +1671,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkHubFailover(
     0
 }
 
-/// Сторож камер на хабе: возвращает JSON со списками впервые пропавших и вернувшихся камер.
+/// Camera watchdog on the hub: returns JSON with lists of newly offline and recovered cameras.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkCameraWatchdog(
     env: JNIEnv,
@@ -1695,7 +1695,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_checkCameraWatchdog(
     )
 }
 
-/// Принятие тикета сопряжения с хабом: фиксирует роль узла, систему, эпоху и очередь преемников.
+/// Accept a pairing ticket from the hub: records node role, system, epoch, and successor order.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_adoptSystemTicket(
     mut env: JNIEnv,
@@ -1733,7 +1733,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_adoptSystemTicket(
     1
 }
 
-/// Импорт реестра камер от предыдущего хаба при передаче роли нового головного.
+/// Import the camera registry from the previous hub when handing over the head role.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_importHubDevices(
     mut env: JNIEnv,
@@ -1753,7 +1753,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_importHubDevices(
     count as jint
 }
 
-/// Синхронизация от вышестоящего хаба: возвращает true, если этот узел должен уступить роль координатора.
+/// Sync from a higher-priority hub: returns true if this node should yield the coordinator role.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_syncFromHub(
     mut env: JNIEnv,
@@ -1788,7 +1788,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_syncFromHub(
     0
 }
 
-/// Отметить точечную команду владельца по охране камеры (чтобы не включать её обратно автоматически).
+/// Record a targeted owner guard command for a camera (so it is not automatically re-armed).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_setPeerManualGuard(
     mut env: JNIEnv,
@@ -1808,7 +1808,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_setPeerManualGuard(
     }
 }
 
-/// Нужно ли поставить камеру на охрану при её /ping (возврат в сеть при активной общей охране).
+/// Whether the camera should be armed on its /ping (coming back online while overall guard is active).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_shouldAutoArmPeer(
     mut env: JNIEnv,
@@ -1839,7 +1839,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_shouldAutoArmPeer(
     }
 }
 
-/// Обновить модель локального узла для сводного статуса.
+/// Update the local node model for the aggregate status.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_setLocalModel(
     mut env: JNIEnv,
@@ -1858,7 +1858,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_setLocalModel(
     }
 }
 
-/// Обновить телеметрию сопряжённой камеры по её /ping.
+/// Update paired camera telemetry from its /ping.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_updatePeerTelemetry(
     mut env: JNIEnv,
@@ -1883,8 +1883,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_updatePeerTelemetry(
     }
 }
 
-/// Временный хаб уступает роль вернувшемуся прежнему хабу в окне возобновления сессии.
-/// Возвращает новую эпоху или 0, если окно истекло.
+/// Temporary hub yields the role back to the returning previous hub within the session-resume window.
+/// Returns the new epoch, or 0 if the window has expired.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_resumePreviousHub(
     _env: JNIEnv,
@@ -1907,7 +1907,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_resumePreviousHub(
     epoch as jlong
 }
 
-/// Вернувшийся основной хаб принимает эпоху после уступки временным хабом, оставаясь координатором.
+/// Returning primary hub adopts the epoch after yielding from the temporary hub, remaining coordinator.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_adoptRemoteEpoch(
     _env: JNIEnv,
@@ -1941,8 +1941,8 @@ fn replace_p2p_node(
     Ok(())
 }
 
-/// Передаёт JVM и глобальную ссылку на Context приложения в iroh-dns:
-/// без этого чтение системных DNS через ConnectivityManager аварийно завершает процесс.
+/// Passes the JVM and a global reference to the application Context to iroh-dns:
+/// without this, reading system DNS via ConnectivityManager crashes the process.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_initP2pContext(
     env: JNIEnv,
@@ -1957,7 +1957,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_initP2pContext(
         };
         let vm_ptr = vm.get_java_vm_pointer() as *mut std::ffi::c_void;
         let ctx_ptr = global_ctx.as_raw() as *mut std::ffi::c_void;
-        // Ссылка живёт до конца процесса — требование ndk-context.
+        // The reference lives for the lifetime of the process — an ndk-context requirement.
         std::mem::forget(global_ctx);
         unsafe {
             iroh::dns::install_android_jni_context(vm_ptr, ctx_ptr);
@@ -1994,8 +1994,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pHub(
             return false;
         };
         let Ok(rt) = cell.lock() else { return false };
-        // Во время активного сопряжения пускаем новый узел по одноразовому коду;
-        // после сопряжения — только зарегистрированные камеры.
+        // During active pairing, admit a new node via a one-time code;
+        // after pairing, only registered cameras.
         rt.devices.pairing_active(now_ms())
             || rt.devices.devices.iter().any(|d| d.public_key == peer_id)
     });
@@ -2074,10 +2074,10 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startP2pClient(
         (!hub_id.is_empty() && peer_id == hub_id)
             || HUB_RECOVERY_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed) > now_ms()
     });
-    // У клиентского туннеля всегда постоянный ключ из p2p_client_key.bin: хаб узнаёт камеру
-    // по публичному ключу даже после сброса зависшего туннеля при смене сети.
-    // Сначала гасим прежний узел с этим же ключом: иначе релей n0 видит два одновременных
-    // EndpointId и разрывает обе сессии («Another endpoint connected with the same endpoint id»).
+    // The client tunnel always uses a persistent key from p2p_client_key.bin: the hub recognizes the camera
+    // by its public key even after a hung tunnel is reset on a network change.
+    // First shut down the previous node with this same key: otherwise the n0 relay sees two concurrent
+    // EndpointIds and drops both sessions ("Another endpoint connected with the same endpoint id").
     if let Ok(mut guard) = p2p_client_cell().lock() {
         if let Some(old) = guard.take() {
             old.shutdown();
@@ -2148,7 +2148,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_getP2pClientAddr(
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    // При сопряжении важен ключ именно клиентского узла, а не запущенного рядом хаба.
+    // For pairing, the key of the client node matters, not the hub running alongside it.
     to_jstring(env, p2p_addr_of(p2p_client_cell()).unwrap_or_default())
 }
 
@@ -2181,8 +2181,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startPeerTunnel(
     };
     let id: String = id.into();
     let addr: String = addr.into();
-    // Если на этом устройстве запущен основной хаб — используем его QUIC-узел для исходящего
-    // туннеля. Отдельный узел с тем же ключом хаба ломал маршрутизацию на релее.
+    // If the primary hub is running on this device — reuse its QUIC node for the outgoing
+    // tunnel. A separate node with the same hub key broke routing on the relay.
     if let Ok(guard) = p2p_hub_cell().lock() {
         if let Some(hub) = guard.as_ref() {
             if let Some(port) = hub.peer_dialer_port(&id, &addr) {
@@ -2214,13 +2214,13 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_startPeerTunnel(
                     serde_json::json!({"ok": true, "port": existing.local_port()}).to_string(),
                 );
             }
-            // Камера перезапустилась, сменила ключ или соединение оборвалось — пересоздаём туннель.
+            // The camera restarted, changed its key, or the connection dropped — recreate the tunnel.
             if let Some((_, stale)) = tunnels.remove(&id) {
                 stale.shutdown();
             }
         }
-        // Запасной путь без запущенного хаба: отдельный ключ, чтобы поздний старт хаба
-        // не создал второй узел с тем же ключом.
+        // Fallback path without a running hub: a separate key so a later hub start
+        // does not create a second node with the same key.
         let key_res = crate::p2p::load_or_create_peer_key(&root);
         let started = key_res.and_then(|key| {
             crate::p2p::P2pNode::start_with_key_and_relays(
@@ -2318,8 +2318,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_notifyP2pNetworkChange(
     _env: JNIEnv,
     _class: JClass,
 ) {
-    // На Android нативный netwatch не получает события ConnectivityManager сам:
-    // вызываем network_change() на всех живых QUIC-узлах (без пересоздания ключей и портов).
+    // On Android, native netwatch does not receive ConnectivityManager events itself:
+    // call network_change() on all live QUIC nodes (without recreating keys and ports).
     for cell in [p2p_hub_cell(), p2p_client_cell()] {
         if let Ok(guard) = cell.lock() {
             if let Some(node) = guard.as_ref() {
@@ -2553,11 +2553,11 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_ingestPeerEvent(
         rt.peer_thumbs.insert(device_id.clone(), thumb);
     }
     if kind == "cover" || kind == "snapshot" {
-        // Дежурная обложка плитки или снимок по запросу из Telegram: обновляем контакт и кадр,
-        // но не создаём событие в журнале и не поднимаем ложную тревогу.
+        // Standby tile cover or a snapshot requested from Telegram: update last-seen and frame,
+        // but do not create a journal event or raise a false alert.
         return 1;
     }
-    // Зонированная охрана (ТЗ 5.11): камера из снятой с охраны зоны обновляет статус, но не поднимает тревогу.
+    // Zone-based guard (spec 5.11): a camera from a disarmed zone updates status but does not raise an alert.
     let zone = rt
         .devices
         .devices
@@ -2572,7 +2572,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_ingestPeerEvent(
     1
 }
 
-/// Поставить зону на охрану или снять с охраны (зонированная охрана).
+/// Arm or disarm a zone (zone-based guard).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_setZoneGuard(
     mut env: JNIEnv,
@@ -2596,7 +2596,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_setZoneGuard(
     }
 }
 
-/// Камера при пинге сообщает свой актуальный P2P-адрес (с релеем, если он появился после сопряжения).
+/// Camera reports its current P2P address on ping (with the relay if one appeared after pairing).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_notePeerAddress(
     mut env: JNIEnv,
@@ -2635,7 +2635,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_notePeerAddress(
     0
 }
 
-/// Переименование камеры и смена её зоны с головного устройства.
+/// Rename a camera and change its zone from the head unit.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_renameDevice(
     mut env: JNIEnv,
@@ -2663,7 +2663,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_renameDevice(
     0
 }
 
-/// Подписать пакет тревоги для офлайн-ретрансляции по Bluetooth.
+/// Sign an alert packet for offline relay over Bluetooth.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_sealRelayPacket(
     mut env: JNIEnv,
@@ -2701,7 +2701,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sealRelayPacket(
     }
 }
 
-/// Проверить подпись Bluetooth-пакета ключом системы и вернуть его содержимое.
+/// Verify a Bluetooth packet signature with the system key and return its contents.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_verifyRelayPacket(
     mut env: JNIEnv,
@@ -2744,7 +2744,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_setPowerState(
     }
 }
 
-/// Отправка тревоги: сначала мгновенный лёгкий кадр, затем замена на чёткий снимок через `editMessageMedia`.
+/// Send an alert: first a lightweight instant frame, then replace it with a sharp snapshot via `editMessageMedia`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramAlert(
     mut env: JNIEnv,
@@ -2789,7 +2789,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramAlert(
     if !sent {
         return 0;
     }
-    // В фоне подменяем лёгкий кадр на полноценный 1280×960 без новых сообщений в чате.
+    // In the background, replace the lightweight frame with the full 1280×960 image without new chat messages.
     if let Ok(full) = std::fs::read(&full_path) {
         let targets = with_bot(
             make_telegram_transport(String::new()),
@@ -2843,7 +2843,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramMessage(
     if res.is_ok() { 1 } else { 0 }
 }
 
-/// Отправка сообщения с кнопкой-ссылкой на живой просмотр по временному HTTPS-туннелю (Б17).
+/// Send a message with a URL button for live viewing over a temporary HTTPS tunnel (B17).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_sendTelegramUrlButton(
     mut env: JNIEnv,
@@ -2980,7 +2980,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_downloadTelegramVoice(
     }
 }
 
-/// Предполётная проверка доступности Telegram: различает отозванный ключ, блокировку бота и обрыв сети.
+/// Preflight check of Telegram availability: distinguishes a revoked token, a blocked bot, and a network outage.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_pingTelegram(
     mut env: JNIEnv,
@@ -3010,7 +3010,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pingTelegram(
     }
 }
 
-/// Строит текст и инлайн-клавиатуру панели охраны по всем узлам системы.
+/// Builds the text and inline keyboard of the guard panel across all system nodes.
 fn build_guard_panel(rt: &CoreRuntime, role: crate::telegram::Role) -> (String, serde_json::Value) {
     let local_state = match rt.guard {
         GuardMode::Off => "⚪ снята",
@@ -3025,7 +3025,7 @@ fn build_guard_panel(rt: &CoreRuntime, role: crate::telegram::Role) -> (String, 
         return (text, serde_json::json!({"inline_keyboard": []}));
     }
     let mut rows = Vec::new();
-    // Первой кнопкой идёт собственная камера головного устройства — ею тоже можно управлять отдельно.
+    // The first button is the head unit's own camera — it can also be toggled independently.
     let hub_icon = match rt.guard {
         GuardMode::Armed { .. } => "🟢",
         GuardMode::Arming { .. } => "🟡",
@@ -3074,7 +3074,7 @@ fn build_guard_panel(rt: &CoreRuntime, role: crate::telegram::Role) -> (String, 
     (text, serde_json::json!({"inline_keyboard": rows}))
 }
 
-/// Строит панель выбора целевой камеры для команд снимка, эфира, сирены и голосового мегафона (Б15).
+/// Builds a target camera picker for snapshot, live view, siren, and voice intercom commands (B15).
 fn build_target_picker(
     rt: &CoreRuntime,
     action: crate::telegram::TargetAction,
@@ -3083,7 +3083,7 @@ fn build_target_picker(
     crate::telegram::build_target_picker(rt, action, role)
 }
 
-/// Панель настроек головного устройства с текущими значениями (Б18).
+/// Head unit settings panel with current values (B18).
 fn build_hub_settings_panel(rt: &CoreRuntime) -> (String, serde_json::Value) {
     let s = &rt.settings;
     let on_off = |v: bool| if v { "вкл" } else { "выкл" };
@@ -3108,7 +3108,7 @@ fn build_hub_settings_panel(rt: &CoreRuntime) -> (String, serde_json::Value) {
     (text, markup)
 }
 
-/// Панель настроек удалённой камеры: значения применяются на камере, подтверждение приходит в чат (Б18).
+/// Remote camera settings panel: changes apply on the camera, confirmation arrives in chat (B18).
 fn build_remote_settings_panel(label: &str, target: &str) -> (String, serde_json::Value) {
     let text = format!(
         "⚙️ Настройки · {label}\nИзменения применяются на камере сразу, подтверждение придёт сообщением."
@@ -3125,7 +3125,7 @@ fn build_remote_settings_panel(label: &str, target: &str) -> (String, serde_json
     (text, markup)
 }
 
-/// Опрос `getUpdates` в фоне: первый `/start` становится владельцем, кнопки тревог применяются к ядру.
+/// Background `getUpdates` polling: the first `/start` becomes the owner, alert buttons are applied to the core.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
     mut env: JNIEnv,
@@ -3171,7 +3171,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
     };
     let mut actions_json = Vec::new();
     if new_owner != 0 {
-        // Короткая блокировка только для чтения места и активных тревог.
+        // Short lock only to read the place name and active alerts.
         let (place, active_alerts) = if let Ok(rt) = cell.lock() {
             (
                 rt.settings.place_name.clone(),
@@ -3190,10 +3190,10 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                 bot.track_alert(id, &place, *started);
             }
 
-            // Сеть и обработка команд — без блокировки ядра, чтобы не замораживать главный поток Android.
+            // Network and command handling — without holding the core lock, to avoid freezing the Android main thread.
             let actions = bot.handle_updates(&updates, now_ms());
 
-            // Короткая блокировка для применения решений и сбора путей к файлам.
+            // Short lock to apply decisions and collect file paths.
             if let Ok(mut rt) = cell.lock() {
                 for action in &actions {
                     match action {
@@ -3226,7 +3226,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                 }
             }
 
-            // Ответы в Telegram и чтение/отправка файлов — снова без блокировки.
+            // Telegram replies and file read/send — again without holding the lock.
             for action in actions {
                 match action {
                     crate::telegram::BotAction::StartEmergencyRecording { alert_id } => {
@@ -3798,7 +3798,7 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                         }
                     }
                     crate::telegram::BotAction::OpenLive { chat_id, alert_id } => {
-                        // Живой туннель не поднят — честно откатываемся на последний ролик/снимок без тупика (ТЗ, п. 5.5).
+                        // Live tunnel is not up — gracefully fall back to the latest clip/snapshot instead of a dead end (spec, section 5.5).
                         let fallback = cell.lock().ok().and_then(|rt| {
                             rt.alerts.iter().find(|a| a.id == alert_id).and_then(|a| {
                                 a.snapshot.clone().or_else(|| a.videos.last().cloned())

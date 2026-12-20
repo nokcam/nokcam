@@ -1,5 +1,5 @@
-//! Автоматический выбор уровня работы по качеству связи (ТЗ, карта «Проверка связи»).
-//! Полный → снимки → уведомления → без связи. Закономерности просадок — простая арифметика по часам.
+//! Automatic selection of the operating level based on link quality (spec, "Connection Check" card).
+//! Full → snapshots → notifications → offline. Patterns of slowdowns are computed with simple per-hour arithmetic.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LinkLevel {
@@ -22,11 +22,11 @@ impl LinkLevel {
 
 #[derive(Debug, Clone, Copy)]
 pub struct LinkThresholds {
-    /// Минимум свободной скорости для полного режима (по умолчанию 5 Мбит/с).
+    /// Minimum free bandwidth for full mode (default: 5 Mbps).
     pub full_mbps: f32,
-    /// Минимум для отправки снимков (по умолчанию 0.5 Мбит/с).
+    /// Minimum bandwidth for sending snapshots (default: 0.5 Mbps).
     pub snapshots_mbps: f32,
-    /// Минимум для текста (по умолчанию 0.05 Мбит/с = 50 кбит/с).
+    /// Minimum bandwidth for text (default: 0.05 Mbps = 50 kbps).
     pub text_mbps: f32,
 }
 
@@ -54,7 +54,7 @@ pub fn classify_link(online: bool, free_mbps: f32, thresholds: &LinkThresholds) 
     }
 }
 
-/// Порог длительного обрыва, после которого при восстановлении уходит сводка с временем начала и конца.
+/// Duration of a prolonged outage after which a summary with start and end times is sent upon recovery.
 pub const OUTAGE_NOTIFY_THRESHOLD_MS: i64 = 10 * 60 * 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +65,7 @@ pub enum OutageUpdate {
     RecoveredLong { since_ms: i64, until_ms: i64 },
 }
 
-/// Отслеживает непрерывный обрыв связи: короткие моргания не спамят, длинный перебой сообщается при возврате сети.
+/// Tracks continuous connectivity loss: brief blips do not spam, a long outage is reported when the network returns.
 #[derive(Debug, Clone, Default)]
 pub struct OutageTracker {
     pub offline_since_ms: Option<i64>,
@@ -94,21 +94,21 @@ impl OutageTracker {
         }
     }
 
-    /// Форматирует время «ЧЧ:ММ» по смещению часового пояса устройства (минуты от UTC).
+    /// Formats time as "HH:MM" using the device timezone offset (minutes from UTC).
     pub fn format_hm(ms: i64, tz_offset_min: i32) -> String {
         let total = (ms.div_euclid(60_000) + i64::from(tz_offset_min)).rem_euclid(24 * 60);
         format!("{:02}:{:02}", total / 60, total % 60)
     }
 }
 
-/// Наблюдение за скоростью в конкретный час суток.
+/// Bandwidth observation for a specific hour of the day.
 #[derive(Debug, Clone, Copy)]
 pub struct SpeedSample {
     pub hour: u8,
     pub mbps: f32,
 }
 
-/// Ищет часы, когда скорость стабильно падает в 3+ раза относительно обычной для этого устройства.
+/// Finds hours when bandwidth consistently drops by 3x or more relative to the device's typical speed.
 pub fn detect_slow_hours(samples: &[SpeedSample]) -> Vec<u8> {
     if samples.len() < 12 {
         return Vec::new();
@@ -186,7 +186,7 @@ mod tests {
                 until_ms: 27 * 60_000
             }
         );
-        // 10 минут от полуночи UTC при поясе UTC+3 — это 03:10.
+        // 10 minutes past UTC midnight in UTC+3 is 03:10.
         assert_eq!(OutageTracker::format_hm(10 * 60_000, 180), "03:10");
         assert_eq!(OutageTracker::format_hm(27 * 60_000, 180), "03:27");
     }

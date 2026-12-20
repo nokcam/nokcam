@@ -1,20 +1,20 @@
-//! Энергетическая политика устройства (ТЗ, п. 5.8 и режим «Фотоловушка»).
-//! Приоритет — информация о событии выше экономии батареи; при смене режима предупреждаем честно.
+//! Device power policy (spec, 5.8 and "Camera Trap" mode).
+//! Priority: event information matters more than battery savings; warn the user honestly on mode changes.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerMode {
     PluggedIn,
     BatterySaving,
-    /// Фотоловушка: работаем до 0%, возврат питания ей не нужен.
+    /// Camera trap: runs until 0%; restoring power is not required.
     CameraTrap,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct PowerEstimate {
     pub mode: PowerMode,
-    /// Сколько кадров в секунду анализировать в фоне.
+    /// How many frames per second to analyze in the background.
     pub analysis_fps: u8,
-    /// Сколько часов ещё проработает устройство (None — на зарядке).
+    /// How many hours the device will still run (None = charging).
     pub remaining_hours: Option<f32>,
 }
 
@@ -53,12 +53,12 @@ pub fn evaluate_power(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CableHealth {
     NotPlugged,
-    /// Заряд >95% — проверка слабого кабеля неинформативна (плавающий заряд).
+    /// Charge >95% — weak-cable check is uninformative (float charging).
     NearlyFull,
-    /// Идёт накопление замера (первые 10 минут после подключения).
+    /// Accumulating measurements (first 10 minutes after plugging in).
     Measuring,
     Ok,
-    /// Кабель или порт не справляются: за 10+ минут заряд продолжает убывать.
+    /// Cable or port cannot keep up: charge keeps dropping over 10+ minutes.
     InsufficientCable,
     Overheating,
 }
@@ -67,7 +67,7 @@ pub enum CableHealth {
 pub struct PowerSample {
     pub plugged: bool,
     pub level_pct: u8,
-    /// Остаток заряда в мкА·ч (`BATTERY_PROPERTY_CHARGE_COUNTER`), если доступен.
+    /// Remaining charge in µAh (`BATTERY_PROPERTY_CHARGE_COUNTER`), if available.
     pub charge_uah: Option<i64>,
     pub temp_c: f32,
 }
@@ -124,7 +124,7 @@ pub fn is_overheating_warning(temp_c: f32) -> bool {
     temp_c >= 45.0
 }
 
-/// Извлекает человекочитаемый текст питания из JSON, который пишет GuardEngine.
+/// Extracts human-readable power text from the JSON written by GuardEngine.
 pub fn format_power_text(raw: &str) -> String {
     serde_json::from_str::<serde_json::Value>(raw)
         .ok()
@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn cable_tracker_detects_weak_usb_port_and_ignores_healthy_or_full() {
         let mut tracker = CableTracker::default();
-        // Слабый порт ноутбука: проценты почти не изменились, но счётчик заряда упал на 40 мА·ч за 10 минут.
+        // Weak laptop port: percentage barely changed, but the charge counter dropped by 40 mAh in 10 minutes.
         let t0 = 1_000_000;
         assert_eq!(
             tracker.evaluate(
@@ -196,7 +196,7 @@ mod tests {
             CableHealth::InsufficientCable
         );
 
-        // Розетка 2 А: счётчик заряда растёт.
+        // 2 A wall outlet: charge counter is rising.
         let mut wall = CableTracker::default();
         wall.evaluate(
             PowerSample {
@@ -220,7 +220,7 @@ mod tests {
             CableHealth::Ok
         );
 
-        // Почти полный заряд и перегрев.
+        // Nearly full charge and overheating.
         assert_eq!(
             wall.evaluate(
                 PowerSample {

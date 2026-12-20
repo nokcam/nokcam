@@ -1,6 +1,6 @@
-//! Профиль владельца, мультиобъектность и пул нераспределённых устройств.
-//! Геолокация не собирается: совпадение сети определяется только локальным
-//! отпечатком Wi-Fi (хеш BSSID) или адресом шлюза подсети.
+//! Owner profile, multi-site support, and unassigned device pool.
+//! No geolocation is collected: network matching relies only on a local
+//! Wi-Fi fingerprint (BSSID hash) or subnet gateway IP.
 
 use base64::Engine;
 use hmac::{Hmac, Mac};
@@ -28,13 +28,13 @@ fn random_hex(bytes: usize) -> String {
     out
 }
 
-/// Локальный сетевой отпечаток объекта или устройства (без координат).
+/// Local network fingerprint of a site or device (no coordinates).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteNetworkHint {
-    /// SHA-256-хеш Wi-Fi BSSID (аппаратного адреса точки доступа).
+    /// SHA-256 hash of the Wi-Fi BSSID (access point MAC address).
     #[serde(default)]
     pub wifi_hash: String,
-    /// IPv4-адрес основного шлюза локальной сети (например, 192.168.31.1).
+    /// IPv4 address of the local network default gateway (e.g., 192.168.31.1).
     #[serde(default)]
     pub gateway_ip: String,
 }
@@ -58,7 +58,7 @@ impl SiteNetworkHint {
         }
     }
 
-    /// Совпадает ли устройство с сетью объекта. Пустые отпечатки не совпадают никогда.
+    /// Whether the device matches the site network. Empty fingerprints never match.
     pub fn matches(&self, other: &SiteNetworkHint) -> bool {
         if !self.wifi_hash.is_empty() && !other.wifi_hash.is_empty() {
             return self.wifi_hash == other.wifi_hash;
@@ -67,7 +67,7 @@ impl SiteNetworkHint {
     }
 }
 
-/// Устройство, добавленное в профиль, но ещё не назначенное ни одному объекту.
+/// Device added to the profile but not yet assigned to any site.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnassignedDevice {
     pub device_id: String,
@@ -80,7 +80,7 @@ pub struct UnassignedDevice {
     pub last_seen_ms: i64,
 }
 
-/// Сохранённый объект (точка охраны) в профиле владельца.
+/// Saved site (security location) in the owner profile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Site {
     pub id: String,
@@ -108,7 +108,7 @@ pub struct Site {
     pub last_seen_ms: i64,
 }
 
-/// Запись об объекте, передаваемая в QR-токене входа на новом устройстве.
+/// Site entry passed in the sign-in QR token on a new device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteTicketEntry {
     pub site_id: String,
@@ -124,7 +124,7 @@ pub struct SiteTicketEntry {
     pub network_hint: Option<SiteNetworkHint>,
 }
 
-/// Содержимое QR-токена входа в профиль владельца (`NOKACC1.<base64url>`).
+/// Payload of the owner profile sign-in QR token (`NOKACC1.<base64url>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileTicket {
     pub v: u8,
@@ -139,7 +139,7 @@ pub struct ProfileTicket {
     pub sites: Vec<SiteTicketEntry>,
 }
 
-/// Пакет свежего состояния хаба для обновления кэша объекта в профиле.
+/// Fresh hub state payload for updating a site's cache in the profile.
 #[derive(Debug, Clone)]
 pub struct SiteStateUpdate<'a> {
     pub system_id: &'a str,
@@ -151,7 +151,7 @@ pub struct SiteStateUpdate<'a> {
     pub now_ms: i64,
 }
 
-/// Профиль владельца: аккаунт, список объектов и нераспределённые устройства.
+/// Owner profile: account, list of sites, and unassigned devices.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OwnerProfile {
     pub account_id: String,
@@ -159,7 +159,7 @@ pub struct OwnerProfile {
     pub email: Option<String>,
     #[serde(default)]
     pub display_name: String,
-    /// Ключ HMAC-SHA256 для подписи токенов входа (хранится только на устройствах владельца).
+    /// HMAC-SHA256 key for signing sign-in tokens (stored only on owner devices).
     pub profile_secret: String,
     #[serde(default)]
     pub sites: Vec<Site>,
@@ -277,7 +277,7 @@ impl OwnerProfile {
         self.sites.iter_mut().find(|s| s.id == id)
     }
 
-    /// Обновить кэшированный реестр объекта по свежему состоянию хаба (для пульта владельца).
+    /// Update the cached site registry from fresh hub state (for the owner console).
     pub fn update_site_state(&mut self, update: SiteStateUpdate) -> bool {
         if let Some(site) = self
             .sites
@@ -299,7 +299,7 @@ impl OwnerProfile {
         false
     }
 
-    /// Добавить или обновить устройство в пуле нераспределённых (без дублей по ключу).
+    /// Add or update a device in the unassigned pool (deduplicated by key).
     pub fn add_unassigned(&mut self, device: UnassignedDevice) {
         if let Some(existing) = self
             .unassigned
@@ -321,12 +321,12 @@ impl OwnerProfile {
         self.unassigned.push(device);
     }
 
-    /// Найти нераспределённое устройство по ID.
+    /// Find an unassigned device by ID.
     pub fn find_unassigned(&self, device_id: &str) -> Option<&UnassignedDevice> {
         self.unassigned.iter().find(|d| d.device_id == device_id)
     }
 
-    /// Подсказать объект по совпадению Wi-Fi/шлюза без геолокации.
+    /// Suggest a site by matching Wi-Fi/gateway without geolocation.
     pub fn suggest_site_for_unassigned(&self, device_id: &str) -> Option<&Site> {
         let dev = self.find_unassigned(device_id)?;
         let hint = dev.network_hint.as_ref()?;
@@ -338,7 +338,7 @@ impl OwnerProfile {
         })
     }
 
-    /// Назначить нераспределённое устройство в объект с указанием зоны.
+    /// Assign an unassigned device to a site with a specified zone.
     pub fn assign_unassigned(
         &mut self,
         device_id: &str,
@@ -387,7 +387,7 @@ impl OwnerProfile {
         Ok(peer)
     }
 
-    /// Вернуть устройство из объекта обратно в нераспределённый пул.
+    /// Return a device from a site back to the unassigned pool.
     pub fn unassign_from_site(&mut self, site_id: &str, device_id: &str, now_ms: i64) -> bool {
         let Some(site) = self.sites.iter_mut().find(|s| s.id == site_id) else {
             return false;
@@ -409,7 +409,7 @@ impl OwnerProfile {
         true
     }
 
-    /// Импортировать объект из токена профиля (обновляет ключ и адреса хаба без потери кэша камер).
+    /// Import a site from a profile token (updates the key and hub addresses without losing the camera cache).
     pub fn upsert_site_from_ticket(&mut self, entry: &SiteTicketEntry) -> Result<String, String> {
         if entry.name.trim().is_empty() || entry.system_id.trim().is_empty() {
             return Err("Некорректная запись объекта в токене".into());
@@ -456,7 +456,7 @@ impl OwnerProfile {
         Ok(site.id)
     }
 
-    /// Обновить кэш удалённого объекта по данным его хаба (для пульта владельца).
+    /// Update a remote site's cache from its hub data (for the owner console).
     pub fn update_remote_site(
         &mut self,
         system_id: &str,
@@ -477,7 +477,7 @@ impl OwnerProfile {
         true
     }
 
-    /// Перенести назначенную камеру из одного объекта профиля в другой без смены её `device_id`.
+    /// Move an assigned camera from one profile site to another without changing its `device_id`.
     pub fn move_peer_to_site(
         &mut self,
         device_id: &str,
@@ -520,7 +520,7 @@ impl OwnerProfile {
         Ok(peer)
     }
 
-    /// Сформировать подписанный QR-токен входа в профиль (`NOKACC1.<base64url>`).
+    /// Generate a signed profile sign-in QR token (`NOKACC1.<base64url>`).
     pub fn create_profile_ticket_with_code(
         &self,
         now_ms: i64,
@@ -563,9 +563,9 @@ impl OwnerProfile {
         Ok(format!("{PROFILE_TICKET_PREFIX}{b64}"))
     }
 
-    /// Разобрать токен профиля на новом устройстве (без локального `profile_secret`).
-    /// Подлинность канала подтверждается публичным ключом iroh хаба из токена
-    /// и одноразовым кодом сопряжения при обращении к хабу.
+    /// Parse a profile token on a new device (without a local `profile_secret`).
+    /// Channel authenticity is verified via the hub's iroh public key from the token
+    /// and the one-time pairing code when contacting the hub.
     pub fn parse_profile_ticket(token: &str, now_ms: i64) -> Result<ProfileTicket, String> {
         let encoded = token
             .trim()
@@ -590,7 +590,7 @@ impl OwnerProfile {
         Ok(ticket)
     }
 
-    /// Проверить подпись и срок действия QR-токена входа.
+    /// Verify the signature and expiration of a sign-in QR token.
     pub fn verify_profile_ticket(
         token: &str,
         profile_secret: &str,
@@ -658,7 +658,7 @@ mod tests {
         assert!(home.matches(&same));
         assert!(!home.matches(&other));
         assert!(!SiteNetworkHint::default().matches(&SiteNetworkHint::default()));
-        // Заглушка Android BSSID 02:00:00:00:00:00 не считается валидным хешем.
+        // Android's 02:00:00:00:00:00 BSSID placeholder is not treated as a valid hash.
         let stub = SiteNetworkHint::from_wifi("HomeWiFi", "02:00:00:00:00:00", "192.168.31.1");
         assert!(stub.wifi_hash.is_empty());
         assert!(stub.matches(&SiteNetworkHint {
@@ -765,7 +765,7 @@ mod tests {
         assert_eq!(parsed.sites.len(), 1);
         assert_eq!(parsed.sites[0].shared_secret, "sec-dacha");
 
-        // Подмена полезной нагрузки ломает HMAC-подпись.
+        // Tampering with the payload breaks the HMAC signature.
         let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(&token[PROFILE_TICKET_PREFIX.len()..])
             .unwrap();
@@ -781,9 +781,9 @@ mod tests {
                 .is_err()
         );
 
-        // Чужой секрет профиля не принимает токен.
+        // A different profile secret rejects the token.
         assert!(OwnerProfile::verify_profile_ticket(&token, "wrong-secret", now + 30_000).is_err());
-        // Истёкший токен отклоняется.
+        // An expired token is rejected.
         assert!(
             OwnerProfile::verify_profile_ticket(&token, &profile.profile_secret, now + 60_001)
                 .is_err()

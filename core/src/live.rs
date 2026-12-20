@@ -1,5 +1,5 @@
-//! Сеансы просмотра «Вживую» по кнопке (ТЗ, п. 5.5).
-//! Одноразовый ключ на сеанс, ограниченный срок жизни ссылки, авто-закрытие и честный откат.
+//! On-demand live viewing sessions (spec, section 5.5).
+//! One-time key per session, limited link lifetime, auto-close, and a graceful fallback.
 
 use std::collections::HashMap;
 
@@ -15,7 +15,7 @@ pub enum LiveStartResult {
         url: String,
         expires_in_secs: u32,
     },
-    /// Туннель недоступен — автоматический откат к короткому ролику «сейчас» (ТЗ, п. 5.5).
+    /// Tunnel is unavailable — automatic fallback to a short "current" clip (spec, section 5.5).
     FallbackToClip {
         reason: String,
         advice: String,
@@ -54,7 +54,7 @@ impl LiveSessions {
         format!("http://192.168.1.2/live/{token}")
     }
 
-    /// Одноразовый вход по ссылке: повторный заход по тому же ключу отклоняется.
+    /// One-time link entry: subsequent access with the same key is rejected.
     pub fn consume(&mut self, token: &str, now_ms: i64) -> Option<i64> {
         let session = self.sessions.get_mut(token)?;
         if session.used || session.expires_at_ms <= now_ms {
@@ -71,7 +71,7 @@ impl LiveSessions {
             .count()
     }
 
-    /// Открыть сеанс просмотра на устройстве: только один активный зритель одновременно.
+    /// Open a viewing session on the device: only one active viewer at a time.
     pub fn issue(&mut self, token: &str, viewer_chat_id: i64, now_ms: i64) -> u32 {
         self.sessions.clear();
         self.sessions.insert(
@@ -85,7 +85,7 @@ impl LiveSessions {
         (self.ttl_ms / 1000) as u32
     }
 
-    /// Проверка токена при потоковой отдаче кадров (не сжигает сеанс на первом кадре).
+    /// Validate the token when streaming frames (does not consume the session on the first frame).
     pub fn is_valid(&self, token: &str, now_ms: i64) -> bool {
         self.sessions
             .get(token)
@@ -97,7 +97,7 @@ impl LiveSessions {
         self.sessions.remove(token);
     }
 
-    /// Честный выбор пути: если туннельная служба не поднялась — не оставляем человека в тупике.
+    /// Graceful path selection: if the tunnel service failed to start, do not leave the user stuck.
     pub fn tunnel_unavailable(reason: &str, own_server_configured: bool) -> LiveStartResult {
         let advice = if own_server_configured {
             "Проверьте доступность вашего сервера или попробуйте позже.".to_string()

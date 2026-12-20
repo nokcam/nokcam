@@ -1,5 +1,5 @@
-//! Единый оркестратор ядра 0.1: режим охраны, активные тревоги, самообучение, PIN и журнал.
-//! Состояние сохраняется атомарно, чтобы переживать сворачивание, убийство процесса и перезагрузку.
+//! Unified 0.1 core orchestrator: guard mode, active alerts, self-learning, PIN, and journal.
+//! State is persisted atomically to survive backgrounding, process termination, and reboots.
 
 use std::fs;
 use std::io;
@@ -94,10 +94,10 @@ struct PersistedRuntime {
     pending_telegram_edits: Vec<String>,
     #[serde(default)]
     devices: crate::devices::DeviceRegistry,
-    /// Зоны, снятые с охраны при активной общей охране (пустой список — охраняются все зоны).
+    /// Zones disarmed while overall system guard is active (empty list — all zones are armed).
     #[serde(default)]
     disarmed_zones: Vec<String>,
-    /// Профиль владельца с объектами и нераспределёнными устройствами.
+    /// Owner profile with sites and unassigned devices.
     #[serde(default)]
     profile: crate::sites::OwnerProfile,
 }
@@ -127,18 +127,18 @@ pub struct CoreRuntime {
     pub hearing: crate::night::NightHearing,
     pub tamper: crate::tamper::TamperDetector,
     pub devices: crate::devices::DeviceRegistry,
-    /// Профиль владельца и каталог объектов (мультиобъектность 0.1).
+    /// Owner profile and site directory (0.1 multi-site support).
     pub profile: crate::sites::OwnerProfile,
-    /// Зоны, снятые с охраны при активной общей охране (ТЗ 5.11: зонированная охрана).
+    /// Zones disarmed while overall system guard is active (spec 5.11: zone-based guard).
     pub disarmed_zones: Vec<String>,
-    /// Последние миниатюры удалённых камер (только в памяти, для сетки на «мозге»).
+    /// Latest thumbnails of remote cameras (in-memory only, for the grid on the "brain").
     pub peer_thumbs: std::collections::HashMap<String, String>,
     pub pending_telegram_edits: Vec<String>,
-    /// Момент начала текущей записи видео (только в памяти, сообщается Android-прослойкой).
+    /// Start timestamp of the current video recording (in-memory only, reported by the Android layer).
     pub recording_started_at_ms: Option<i64>,
-    /// Доступен ли Telegram прямо сейчас (только в памяти, сообщается Android-прослойкой).
+    /// Whether Telegram is currently reachable (in-memory only, reported by the Android layer).
     pub connection_online: bool,
-    /// Сколько тревог ждёт досылки в постоянной очереди.
+    /// Number of alerts waiting to be resent in the persistent queue.
     pub pending_telegram_count: usize,
     settings_store: SettingsStore,
     state_path: PathBuf,
@@ -208,7 +208,7 @@ impl CoreRuntime {
         &self.storage
     }
 
-    /// Поставить зону на охрану или снять с охраны (при активной общей охране системы).
+    /// Arm or disarm a zone (while overall system guard is active).
     pub fn set_zone_armed(&mut self, zone: &str, armed: bool) -> io::Result<()> {
         let zone = zone.trim();
         if zone.is_empty() {
@@ -229,7 +229,7 @@ impl CoreRuntime {
         !self.disarmed_zones.iter().any(|z| z == zone)
     }
 
-    /// Атомарная запись состояния охраны и самообучения.
+    /// Atomically persist guard and self-learning state.
     pub fn persist(&self) -> io::Result<()> {
         let payload = PersistedRuntime {
             guard: self.guard,
@@ -255,8 +255,8 @@ impl CoreRuntime {
         self.grid.set_config(cfg);
     }
 
-    /// Тик фоновой службы: завершает отсчёт по абсолютному времени и включает аварийную запись,
-    /// если на тревогу никто не отреагировал за заданное время.
+    /// Background service tick: completes the countdown based on absolute time and starts emergency recording
+    /// if nobody responded to the alert within the configured timeout.
     pub fn tick(&mut self, now_ms: i64) -> Vec<RuntimeEvent> {
         let mut events = Vec::new();
         if let GuardMode::Arming { until_ms } = self.guard {
@@ -304,7 +304,7 @@ impl CoreRuntime {
     }
 
     pub fn request_arm(&mut self, now_ms: i64, exit_delay_secs: u32) -> io::Result<()> {
-        // Намерение владельца поставить на охрану фиксируем сразу, ещё до конца таймера.
+        // Record the owner's intent to arm immediately, before the countdown finishes.
         self.devices.guard_intent_armed = true;
         self.guard = GuardMode::Arming {
             until_ms: now_ms + i64::from(exit_delay_secs) * 1_000,
@@ -342,7 +342,7 @@ impl CoreRuntime {
         Ok(None)
     }
 
-    /// Обработка кадра: в режиме охраны создаёт или объединяет тревогу; при наблюдении только обновляет сетку.
+    /// Frame processing: creates or merges an alert when armed; only updates the grid when disarmed.
     pub fn process_frame(
         &mut self,
         gray: &[u8],
@@ -437,8 +437,8 @@ impl CoreRuntime {
         Some(alert)
     }
 
-    /// Уровень звука из прослойки (без записи аудио): скачок пишется в журнал и включает подсветку для проверки движения.
-    /// Тревогу поднимает только последующее движение в кадре.
+    /// Sound level from the platform layer (no audio recording): a spike is journaled and turns on the flashlight for motion verification.
+    /// Only subsequent motion in the frame raises an alert.
     pub fn process_sound_level(&mut self, level_db: f32, hour: u8, now_ms: i64) -> bool {
         if !self.settings.night_hearing {
             return false;
@@ -464,7 +464,7 @@ impl CoreRuntime {
         }
     }
 
-    /// Замер акселерометра: при охране резкий удар или наклон создаёт тревогу вскрытия.
+    /// Accelerometer sample: when armed, a sharp impact or tilt raises a tamper alert.
     pub fn process_motion_sample(
         &mut self,
         x: f32,
@@ -491,7 +491,7 @@ impl CoreRuntime {
         Some(alert)
     }
 
-    /// Создать тревогу другого типа (например, «свет в темноте») или объединить с активной.
+    /// Create an alert of another kind (e.g., "light in the dark") or merge it with an active one.
     pub fn record_event(
         &mut self,
         kind: &str,
@@ -585,7 +585,7 @@ impl CoreRuntime {
         Ok(result)
     }
 
-    /// Массовое закрытие накопленных тревог: порог самообучения меняем один раз по последнему событию.
+    /// Bulk-close accumulated alerts: update the self-learning threshold once using the latest event.
     pub fn mark_all_false_alarms(&mut self, now_ms: i64) -> usize {
         let mut latest: Option<(u8, f32, [u64; 3])> = None;
         let mut count = 0;
@@ -650,7 +650,7 @@ impl CoreRuntime {
         Ok(())
     }
 
-    /// Проверка PIN для разблокировки управления без снятия охраны (общий лимитер попыток).
+    /// Verify PIN to unlock management without disarming (shared attempt rate limiter).
     pub fn verify_pin(
         &mut self,
         pin: &str,
@@ -682,7 +682,7 @@ impl CoreRuntime {
         }
     }
 
-    /// Снятие охраны с проверкой PIN через колбэк прослойки (хеш хранится в Keystore).
+    /// Disarm with PIN verification via a platform callback (the hash lives in Keystore).
     pub fn verify_pin_and_disarm(
         &mut self,
         pin: &str,
@@ -703,7 +703,7 @@ impl CoreRuntime {
         }
     }
 
-    /// Фиксирует в журнале снятие камеры с охраны без команды владельца.
+    /// Log a camera disarm that occurred without an owner command.
     pub fn note_unauthorized_disarm(&self, device_id: &str, now_ms: i64) {
         let _ = self.journal.append(&JournalEntry {
             event_id: format!("sec-unauth-disarm-{device_id}-{now_ms}"),
@@ -741,7 +741,7 @@ impl CoreRuntime {
         self.persist()
     }
 
-    /// Сохранение настроек: возвращает предупреждение, если закрыто ≥85 % клеток.
+    /// Save settings: returns a warning if ≥85% of cells are masked.
     pub fn update_settings(
         &mut self,
         next: DeviceSettings,
@@ -773,9 +773,9 @@ impl CoreRuntime {
         Ok(())
     }
 
-    /// Регистрирует текущую систему в профиле владельца как объект (при первом запуске)
-    /// и обновляет её кэшированный реестр камер и сетевой отпечаток.
-    /// Возвращает `true`, если состояние изменилось и нужна запись на диск.
+    /// Registers the current system in the owner profile as a site (on first launch)
+    /// and updates its cached camera registry and network fingerprint.
+    /// Returns `true` if state changed and needs to be persisted to disk.
     pub fn sync_profile_site(
         &mut self,
         default_site_name: &str,
@@ -901,7 +901,7 @@ mod tests {
             rt.request_arm(10_000, 60).unwrap();
             assert_eq!(rt.tick(69_999), vec![]);
         }
-        // Процесс «убит» на 30-й секунде, перезапущен на 75-й: отсчёт должен сразу завершиться.
+        // The process was "killed" at second 30 and restarted at second 75: the countdown must finish immediately.
         let mut rt = CoreRuntime::open(tmp.path()).unwrap();
         assert_eq!(rt.tick(75_000), vec![RuntimeEvent::GuardArmed]);
         assert_eq!(rt.guard, GuardMode::Armed { since_ms: 70_000 });
@@ -925,7 +925,7 @@ mod tests {
         {
             let mut rt = CoreRuntime::open(tmp.path()).unwrap();
             rt.arm_now(1_000).unwrap();
-            // Верный PIN открывает управление, но охрана остаётся активной.
+            // Correct PIN unlocks management, but guard stays active.
             assert_eq!(
                 rt.verify_pin("1234", true, 2_000, |p| p == "1234"),
                 PinAttempt::Unlocked
@@ -971,7 +971,7 @@ mod tests {
             vec![RuntimeEvent::AlertUpdated(alert.id.clone())]
         );
         assert!(rt.alerts[0].emergency_recording);
-        // Повторный тик не дублирует событие, а «Всё в порядке» останавливает запись.
+        // A repeated tick does not duplicate the event, and "All clear" stops recording.
         assert_eq!(rt.tick(190_000), vec![]);
         rt.mark_false_alarm(&alert.id, 195_000).unwrap();
         assert!(!rt.alerts[0].emergency_recording);
@@ -987,7 +987,7 @@ mod tests {
         rt.process_frame(&empty, 160, 90, 14, 1_000);
 
         let first = rt.process_frame(&person, 160, 90, 14, 2_000).unwrap();
-        // Повторное движение через 10 с — то же событие.
+        // Repeated motion 10 s later belongs to the same event.
         let merged = rt.process_frame(&person, 160, 90, 14, 12_000).unwrap();
         assert_eq!(first.id, merged.id);
         assert_eq!(rt.alerts.len(), 1);
@@ -996,12 +996,12 @@ mod tests {
             let _ = rt.mark_false_alarm(&first.id, 13_000);
             let _ = rt.undo_false_alarm(&first.id);
         }
-        // Чередование отметка/отмена не накапливает порог.
+        // Alternating mark/undo does not accumulate the threshold.
         assert!(rt.adaptive.extra_for_hour(14, 13_000) < 0.0051);
         let tuning = rt.mark_false_alarm(&first.id, 13_000).unwrap();
         assert!(!tuning.reached_cap);
 
-        // Новое движение после закрытия создаёт новое событие со ссылкой на ложное.
+        // New motion after dismissal creates a new event linked to the false alarm.
         let next = rt.process_frame(&person, 160, 90, 14, 80_000).unwrap();
         assert_ne!(next.id, first.id);
         assert_eq!(next.previous_false_id, Some(first.id));
@@ -1088,7 +1088,7 @@ mod tests {
                 assert_eq!(res, PinAttempt::Wrong { pause_ms: 1_000 });
             }
         }
-        // Во время паузы даже верный PIN отклоняется с честным таймером (блокировка с 30-й до 1030-й мс).
+        // During the cooldown even the correct PIN is rejected with an honest timer (locked from 30 ms to 1030 ms).
         let res = rt
             .verify_pin_and_disarm("1234", true, 40, |p| p == "1234")
             .unwrap();
@@ -1113,14 +1113,14 @@ mod tests {
             ..DeviceSettings::default()
         };
         rt.update_settings(cfg).unwrap();
-        assert!(!rt.process_sound_level(40.0, 2, 10_000)); // охрана выключена
+        assert!(!rt.process_sound_level(40.0, 2, 10_000)); // guard is off
         rt.arm_now(0).unwrap();
         for i in 0..15 {
             assert!(!rt.process_sound_level(35.0, 2, 20_000 + i * 1_000));
         }
-        assert!(rt.process_sound_level(65.0, 2, 40_000)); // резкий шорох в темноте
+        assert!(rt.process_sound_level(65.0, 2, 40_000)); // sudden rustle in the dark
 
-        // Резкое включение света в тёмной комнате — тревога dark_light_on.
+        // Sudden light turning on in a dark room — dark_light_on alert.
         let dark = gray_frame(8, None);
         rt.process_frame(&dark, 160, 90, 2, 50_000);
         let lit = gray_frame(180, None);

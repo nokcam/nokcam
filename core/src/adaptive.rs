@@ -1,11 +1,11 @@
-//! Самообучение детектора простой автоматикой без ИИ (ТЗ, п. 5.4 и 5.9).
-//! Почасовая подстройка порога по отметкам «ложное», тепловая карта клеток и совет по зонам.
+//! Simple rule-based detector self-tuning without AI (spec, 5.4 and 5.9).
+//! Hourly threshold adjustment from false-alarm marks, cell heatmap, and zone masking suggestion.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::motion::CELL_COUNT;
 
-/// Сериализация массивов 144 клетки через срез (serde из коробки поддерживает массивы только до 32).
+/// Serializes 144-cell arrays as slices (serde only supports arrays up to 32 out of the box).
 mod serde_cells {
     use super::*;
 
@@ -32,11 +32,11 @@ mod serde_cells {
     }
 }
 
-/// Максимальная добавка к базовой доле изменившихся клеток (база 0,04 → потолок 0,08).
+/// Maximum addition to the base changed-cell ratio (base 0.04 → cap 0.08).
 pub const MAX_EXTRA_RATIO: f32 = 0.04;
-/// Шаг подстройки за одну уникальную отметку «ложное».
+/// Tuning step per unique false-alarm mark.
 pub const TUNING_STEP: f32 = 0.005;
-/// Время плавного возврата добавки к нулю без новых ложных отметок (7 суток).
+/// Time for the addition to smoothly decay to zero without new false marks (7 days).
 pub const DECAY_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -65,10 +65,10 @@ pub struct TuningResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdaptiveProfile {
     pub hours: [HourSlot; 24],
-    /// Сколько раз каждая клетка участвовала в отмеченных ложных событиях за окно.
+    /// How many times each cell participated in marked false events within the window.
     #[serde(with = "serde_cells")]
     pub cell_hits: [u32; CELL_COUNT],
-    /// Время последней ложной отметки по каждой клетке (для скользящего окна 7 суток).
+    /// Timestamp of the last false mark for each cell (for the 7-day sliding window).
     #[serde(with = "serde_cells")]
     pub cell_last_hit_ms: [i64; CELL_COUNT],
     pub last_suggestion_ms: Option<i64>,
@@ -103,7 +103,7 @@ impl AdaptiveProfile {
         (base_ratio + self.extra_for_hour(hour, now_ms)).min(base_ratio + MAX_EXTRA_RATIO)
     }
 
-    /// Отметка «Это было ложное»: поднимает порог конкретного часа и запоминает активные клетки.
+    /// "This was a false alarm" mark: raises the threshold for that hour and records active cells.
     pub fn mark_false_alarm(
         &mut self,
         hour: u8,
@@ -133,7 +133,7 @@ impl AdaptiveProfile {
         }
     }
 
-    /// Отмена последней отметки для часа: убирает добавку, не трогая остальные часы.
+    /// Undoes the latest mark for an hour: removes one step without touching other hours.
     pub fn undo_false_alarm(&mut self, hour: u8) -> bool {
         let slot = &mut self.hours[(hour % 24) as usize];
         if slot.extra_ratio <= 0.0 {
@@ -143,7 +143,7 @@ impl AdaptiveProfile {
         true
     }
 
-    /// Совет по зонам: не чаще одного раза в 7 суток, если ≥3 клетки срабатывали ≥2 раз за неделю.
+    /// Zone suggestion: at most once every 7 days if ≥3 cells triggered ≥2 times in a week.
     pub fn mask_suggestion(&mut self, now_ms: i64, min_hits: u32) -> Option<Vec<usize>> {
         if let Some(last) = self.last_suggestion_ms {
             if now_ms.saturating_sub(last) < DECAY_MS {
@@ -179,7 +179,7 @@ mod tests {
         assert!((p.effective_ratio(14, 1_000, 0.04) - 0.045).abs() < 1e-6);
         assert!((p.effective_ratio(15, 1_000, 0.04) - 0.04).abs() < 1e-6);
 
-        // Через половину срока добавка уменьшилась вдвое, через 7 суток исчезла.
+        // Halfway through the period the addition halves; after 7 days it disappears.
         let mid = p.effective_ratio(14, 1_000 + DECAY_MS / 2, 0.04);
         assert!((mid - 0.0425).abs() < 1e-5);
         assert!((p.effective_ratio(14, 1_000 + DECAY_MS + 1, 0.04) - 0.04).abs() < 1e-6);

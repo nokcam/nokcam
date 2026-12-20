@@ -1,4 +1,4 @@
-//! Головной Telegram-цикл для узла без экрана (VPS / NAS / Docker): статус, охрана, снимок и сирена камер.
+//! Headless Telegram loop for a hub node (VPS / NAS / Docker): status, guard, camera snapshots, and siren.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -55,7 +55,7 @@ pub fn import_hub_snapshot(
     Ok(count)
 }
 
-/// Ресурсы серверного узла, которые показываем владельцу в `/status`.
+/// Server node resources shown to the owner in `/status`.
 #[derive(Debug, Clone)]
 pub struct HostMetrics {
     pub model: String,

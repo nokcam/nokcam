@@ -1,6 +1,6 @@
-//! Долгосрочный архив журнала событий на VPS (Ветвь 2, задача Н4).
-//! Сегментированный JSONL по суткам + миниатюры JPEG с жёсткой квотой диска и TTL.
-//! На боевом VPN-VPS по умолчанию выключен (`enabled: false`).
+//! Long-term event log archive on the VPS (Branch 2, task N4).
+//! Daily segmented JSONL + JPEG thumbnails with a strict disk quota and TTL.
+//! Disabled by default on the production VPN VPS (`enabled: false`).
 
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
@@ -132,7 +132,7 @@ impl ArchiveStore {
         fs::rename(tmp, self.config_path())
     }
 
-    /// Добавляет пачку событий (идемпотентно по `event_id`) и применяет квоту/TTL.
+    /// Appends a batch of events (idempotent by `event_id`) and enforces the quota/TTL.
     pub fn append_batch(
         &mut self,
         entries: &[ArchiveEntry],
@@ -224,7 +224,7 @@ impl ArchiveStore {
                 let removed = self.remove_segment(path)?;
                 self.used_bytes = self.used_bytes.saturating_sub(removed);
             } else if self.used_bytes > cfg.max_bytes + (cfg.max_bytes / 10).max(64 * 1024) {
-                // Гистерезис: обрезаем при превышении квоты на 10 %, чтобы не переписывать файл на каждой записи.
+                // Hysteresis: trim when the quota is exceeded by 10% to avoid rewriting the file on every append.
                 self.trim_single_segment(path, cfg.max_bytes)?;
             }
         }

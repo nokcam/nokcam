@@ -89,7 +89,7 @@ fn valid_package_activates_and_previous_is_kept() {
     let (m2, s2) = make_signed_manifest(&key, 2, "0.1.0", &v2, vec![]);
     assert!(store.apply_package(&m2, &s2, "profiles", &v2).unwrap());
 
-    // Отзываем v2 — автоматический откат на v1.
+    // Revoke v2 — automatic rollback to v1.
     let (m_rev, s_rev) =
         make_signed_manifest(&key, 2, "0.1.0", &v2, vec!["profiles@2".to_string()]);
     store.reconcile(&m_rev, &s_rev).unwrap();
@@ -147,7 +147,7 @@ fn path_traversal_entry_is_blocked() {
     {
         let mut builder = tar::Builder::new(&mut encoder);
         let mut header = tar::Header::new_gnu();
-        // Обходим проверку set_path, записывая сырое имя с ../ прямо в заголовок.
+        // Bypass set_path validation by writing a raw name with ../ directly into the header.
         header.as_mut_bytes()[..11].copy_from_slice(b"../evil.txt");
         header.set_size(4);
         header.set_mode(0o644);
@@ -178,7 +178,7 @@ fn manual_rollback_swaps_current_and_previous() {
     store.rollback("profiles").unwrap();
     let text = fs::read_to_string(store.active_dir("profiles").unwrap().join("v.txt")).unwrap();
     assert_eq!(text, "1");
-    // Повторный откат возвращает v2 (обмен местами).
+    // A second rollback restores v2 (swapped back).
     store.rollback("profiles").unwrap();
     let text2 = fs::read_to_string(store.active_dir("profiles").unwrap().join("v.txt")).unwrap();
     assert_eq!(text2, "2");

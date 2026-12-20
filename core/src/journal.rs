@@ -1,5 +1,5 @@
-//! Журнал событий в формате JSON Lines (ТЗ, п. 5.6 и 5.9).
-//! Хранится дольше роликов; ограничен по числу записей, читается для экрана «События» и сводок.
+//! Event journal in JSON Lines format (spec, sections 5.6 and 5.9).
+//! Retained longer than video clips; capped by entry count, read for the "Events" screen and summaries.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Write};
@@ -16,7 +16,7 @@ pub struct JournalEntry {
     pub kind: String,
     pub snapshot: Option<String>,
     pub video: Option<String>,
-    /// Причина действия охраны: owner_pin, biometric, telegram, remote_guard, named_pin:<метка>, schedule.
+    /// Reason for the guard action: owner_pin, biometric, telegram, remote_guard, named_pin:<label>, schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -38,9 +38,9 @@ impl EventJournal {
         })
     }
 
-    /// Идемпотентная запись: повторная досылка того же `event_id` (camera_id + event_seq)
-    /// после разрыва или при встрече изолированных веток не создаёт дубль.
-    /// Возвращает `true`, если запись добавлена, и `false`, если `event_id` уже есть в журнале.
+    /// Idempotent write: resending the same `event_id` (camera_id + event_seq)
+    /// after a disconnect or when merging isolated branches does not create a duplicate.
+    /// Returns `true` if the entry was added, and `false` if `event_id` is already in the journal.
     pub fn append(&self, entry: &JournalEntry) -> io::Result<bool> {
         let _guard = self
             .write_lock
@@ -77,7 +77,7 @@ impl EventJournal {
         Ok(false)
     }
 
-    /// Последние `limit` записей, свежие первыми; повреждённые строки пропускаются.
+    /// Most recent `limit` entries, newest first; corrupted lines are skipped.
     pub fn recent(&self, limit: usize) -> io::Result<Vec<JournalEntry>> {
         if !self.path.exists() {
             return Ok(Vec::new());
@@ -166,7 +166,7 @@ mod tests {
         };
         assert!(journal.append(&entry).unwrap());
         assert!(!journal.append(&entry).unwrap());
-        // Повторная досылка после перезапуска узла тоже не должна создавать дубль.
+        // Resending after a node restart must not create a duplicate either.
         let reopened = EventJournal::new(tmp.path(), 10).unwrap();
         assert!(!reopened.append(&entry).unwrap());
         let recent = journal.recent(10).unwrap();

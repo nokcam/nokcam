@@ -1,5 +1,5 @@
-//! Исходящие вебхуки в умный дом и мессенджеры (Home Assistant, Discord, Slack, Mattermost, ntfy, Apprise).
-//! Очередь сохраняется на диск и переживает перезапуск; секреты URL не выводятся в статус UI.
+//! Outgoing webhooks to smart home platforms and messengers (Home Assistant, Discord, Slack, Mattermost, ntfy, Apprise).
+//! The queue is persisted to disk and survives restarts; URL secrets are never exposed in UI status.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ const MAX_ATTEMPTS: u32 = 6;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WebhookKind {
-    /// Произвольный HTTPS/HTTP-эндпоинт: JSON + опциональная подпись X-Nokcam-Signature.
+    /// Arbitrary HTTP/HTTPS endpoint: JSON + optional X-Nokcam-Signature header.
     GenericJson,
     Discord,
     Slack,
@@ -43,7 +43,7 @@ pub struct WebhookTarget {
     pub name: String,
     pub url: String,
     pub kind: WebhookKind,
-    /// Необязательный секрет для HMAC-SHA256 подписи тела запроса (hex в заголовке).
+    /// Optional secret for HMAC-SHA256 signing of the request body (hex in the header).
     #[serde(default)]
     pub signing_secret: Option<String>,
     #[serde(default = "default_true")]
@@ -140,7 +140,7 @@ impl WebhookStore {
     }
 }
 
-/// Подготовить тело и заголовки запроса под формат конкретного мессенджера.
+/// Build the request body and headers for a specific messenger's format.
 pub fn build_request(
     target: &WebhookTarget,
     title: &str,
@@ -320,7 +320,7 @@ pub fn process_webhooks(
     (report, last_err)
 }
 
-/// Отправить тестовое уведомление в конкретный вебхук (для кнопки проверки в UI).
+/// Send a test notification to a specific webhook (for the UI test button).
 pub fn test_webhook(target: &WebhookTarget) -> Result<(), String> {
     let (payload, headers) = build_request(
         target,

@@ -1,5 +1,5 @@
-//! Email-уведомления о критических тревогах и периодические дайджесты через SMTP (Ветвь 2, задача Н3).
-//! Отправка идёт с VPS-хаба независимо от того, какой телефон сейчас выполняет роль головного.
+//! Email notifications for critical alerts and periodic digests via SMTP (Branch 2, task N3).
+//! Sent from the VPS hub regardless of which phone currently acts as the head unit.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ pub struct EmailConfig {
     pub daily_digest_enabled: bool,
     #[serde(default)]
     pub weekly_digest_enabled: bool,
-    /// Разрешить незашифрованный SMTP для локальных релеев (например, Mailpit в Docker).
+    /// Allow unencrypted SMTP for local relays (e.g., Mailpit in Docker).
     #[serde(default)]
     pub allow_plaintext: bool,
 }
@@ -183,7 +183,7 @@ impl EmailStore {
     }
 }
 
-/// Отправляет одно письмо через SMTP (порт 465 — TLS-сессия, остальные — STARTTLS).
+/// Sends a single email via SMTP (port 465 uses implicit TLS, other ports use STARTTLS).
 pub fn send_email(cfg: &EmailConfig, subject: &str, text_body: &str) -> Result<(), String> {
     cfg.validate()?;
     let from = cfg.effective_from();
@@ -257,7 +257,7 @@ pub fn note_email_result(state: &mut EmailState, result: Result<(), String>, now
     }
 }
 
-/// Проверяет, наступило ли время ежедневного или недельного дайджеста.
+/// Checks whether a daily or weekly digest is due.
 pub fn due_digest(state: &EmailState, now_ms: i64) -> Option<&'static str> {
     if !state.config.enabled || now_ms < state.retry_after_ms {
         return None;

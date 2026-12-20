@@ -1,9 +1,9 @@
-//! Договор прослойки (ТЗ, п. 4.2): единственный способ ядра общаться с ОС.
-//! Ядро не обращается к Android, Windows, Linux или macOS напрямую — только через эти трейты.
+//! Platform layer contract (spec, section 4.2): the sole way for the core to talk to the OS.
+//! The core never accesses Android, Windows, Linux, or macOS directly — only through these traits.
 
 use std::path::{Path, PathBuf};
 
-/// Группы неполадок 0.1 (ТЗ, п. 5.10). Тексты карточек приходят из пакетов RAM.
+/// 0.1 error groups (spec, section 5.10). Card texts come from RAM packages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     Net,
@@ -59,7 +59,7 @@ pub enum PlatformError {
 
 pub type PlatformResult<T> = Result<T, PlatformError>;
 
-/// События, которые ОС присылает ядру сама, без опроса (ТЗ, п. 4.2).
+/// Events pushed to the core by the OS without polling (spec, section 4.2).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlatformEvent {
     ChargingChanged { charging: bool },
@@ -73,7 +73,7 @@ pub enum PlatformEvent {
     BootCompleted { direct_boot: bool },
 }
 
-/// Маленький чёрно-белый кадр для детектора движения (ТЗ, п. 5.4).
+/// Small grayscale frame for the motion detector (spec, section 5.4).
 #[derive(Debug, Clone, Copy)]
 pub struct GrayFrame<'a> {
     pub width: u32,
@@ -81,7 +81,7 @@ pub struct GrayFrame<'a> {
     pub pixels: &'a [u8],
 }
 
-/// Честный список возможностей конкретной прослойки (ТЗ, п. 4.2 `Capabilities`).
+/// Honest list of capabilities supported by the specific platform layer (spec, section 4.2 `Capabilities`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Capabilities {
     pub background_camera: bool,
@@ -114,14 +114,14 @@ pub struct DeviceSnapshot {
 
 pub type EventCallback = Box<dyn Fn(PlatformEvent) + Send + Sync>;
 
-/// 1. Сведения об устройстве и события питания/температуры.
+/// 1. Device info and power/thermal events.
 pub trait DeviceInfo {
     fn snapshot(&self) -> DeviceSnapshot;
     fn set_event_callback(&mut self, callback: EventCallback);
     fn capabilities(&self) -> Capabilities;
 }
 
-/// 2. Камера: кадры для анализа, JPEG-снимок и фонарик.
+/// 2. Camera: analysis frames, JPEG snapshot, and flashlight.
 pub trait Camera {
     fn open(&mut self, camera_id: &str) -> PlatformResult<()>;
     fn latest_gray_frame(&self) -> PlatformResult<Option<GrayFrame<'_>>>;
@@ -130,14 +130,14 @@ pub trait Camera {
     fn close(&mut self);
 }
 
-/// 3. Аппаратная запись H.264 в MP4 с кольцевым буфером и восстановлением после сбоя.
+/// 3. Hardware H.264 to MP4 recording with a ring buffer and crash recovery.
 pub trait VideoEncoder {
     fn start_segment(&mut self, path: &Path) -> PlatformResult<()>;
     fn finish_segment(&mut self) -> PlatformResult<()>;
     fn recover_unfinished(&self, dir: &Path) -> PlatformResult<Vec<PathBuf>>;
 }
 
-/// 4. Звук: вход (только уровень микрофона, без записи) и выход с возвратом громкости.
+/// 4. Audio: input (mic level only, no recording) and output with volume restore.
 pub trait Audio {
     fn mic_level_db(&self) -> PlatformResult<Option<f32>>;
     fn play(&self, sound_id: &str, volume: f32) -> PlatformResult<()>;
@@ -145,7 +145,7 @@ pub trait Audio {
     fn bluetooth_speaker_connected(&self) -> bool;
 }
 
-/// 5. Уведомления, вибрация и аварийное пробуждение экрана.
+/// 5. Notifications, vibration, and emergency screen wake.
 pub trait Notify {
     fn set_persistent(&self, text: &str) -> PlatformResult<()>;
     fn notify(&self, title: &str, body: &str, severity: Severity) -> PlatformResult<()>;
@@ -153,7 +153,7 @@ pub trait Notify {
     fn emergency_wake(&self, reason: &str) -> PlatformResult<()>;
 }
 
-/// 6. Фоновая работа, сторож, запуск после перезагрузки и удержание экрана/Wi-Fi.
+/// 6. Background execution, watchdog, reboot launch, and screen/Wi-Fi wake locks.
 pub trait Background {
     fn start_guard(&self) -> PlatformResult<()>;
     fn schedule_watchdog(&self, delay_secs: u64) -> PlatformResult<()>;
@@ -179,49 +179,49 @@ pub enum PermissionStatus {
     PermanentlyDenied,
 }
 
-/// 7. Разрешения строго в момент надобности (just-in-time). Геолокация не запрашивается.
+/// 7. Permissions requested strictly just-in-time when needed. Location is never requested.
 pub trait Permissions {
     fn status(&self, permission: Permission) -> PermissionStatus;
     fn request(&self, permission: Permission) -> PlatformResult<()>;
     fn open_settings(&self, permission: Permission) -> PlatformResult<()>;
 }
 
-/// 8. Сведения о сети; сами соединения и шифрование живут в ядре.
+/// 8. Network info; connections and encryption live in the core.
 pub trait Network {
     fn wifi_rssi_dbm(&self) -> PlatformResult<Option<i32>>;
     fn set_multicast_lock(&self, on: bool) -> PlatformResult<()>;
 }
 
-/// 9. Пути для записей, свободное место и карта памяти.
+/// 9. Paths for recordings, free space, and memory card.
 pub trait Storage {
     fn recordings_dir(&self) -> PathBuf;
     fn free_bytes(&self) -> PlatformResult<u64>;
 }
 
-/// 10. Защищённое хранилище секретов ОС (Android Keystore / системный сейф).
+/// 10. OS secure secret storage (Android Keystore / system vault).
 pub trait KeyStore {
     fn put_secret(&self, key: &str, value: &[u8]) -> PlatformResult<()>;
     fn get_secret(&self, key: &str) -> PlatformResult<Option<Vec<u8>>>;
     fn delete_secret(&self, key: &str) -> PlatformResult<()>;
 }
 
-/// 11. Системное время и часовой пояс; сверку с сетью выполняет ядро.
+/// 11. System time and timezone; network time sync is handled by the core.
 pub trait Clock {
     fn now_unix_ms(&self) -> i64;
     fn timezone(&self) -> String;
 }
 
-/// 12. Подтверждение личности блокировкой телефона при снятии охраны.
+/// 12. Identity confirmation via phone unlock when disarming.
 pub trait Auth {
     fn confirm_device_credential(&self, reason: &str) -> PlatformResult<bool>;
 }
 
-/// 13. Буфер обмена (ключ бота при настройке на одном устройстве).
+/// 13. Clipboard (bot token when setting up on a single device).
 pub trait Clipboard {
     fn read_text(&self) -> PlatformResult<Option<String>>;
 }
 
-/// 14. Окно веб-интерфейса, внешние ссылки, «Поделиться» и установка обновления APK.
+/// 14. Web UI window, external links, "Share", and APK update installation.
 pub trait UiHost {
     fn show_ui(&self, url: &str) -> PlatformResult<()>;
     fn open_external(&self, url: &str) -> PlatformResult<()>;
@@ -229,7 +229,7 @@ pub trait UiHost {
     fn install_update(&self, apk_path: &Path) -> PlatformResult<()>;
 }
 
-/// Полный набор прослоек одного устройства.
+/// Full set of platform traits for a single device.
 pub trait Platform:
     DeviceInfo
     + Camera

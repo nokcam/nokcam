@@ -1,6 +1,6 @@
-//! Лабораторный P2P-хаб на ПК: выступает полноценным устройством nokcam для проверки
-//! сопряжения по коду, обратного просмотра H.264 и смены ролей без второго смартфона.
-//! Запуск: cargo run -p nokcam_core --example lab_peer
+//! Lab P2P hub on a PC: acts as a full nokcam device to test code pairing, reverse H.264 live view,
+//! and role handover without a second smartphone.
+//! Usage: cargo run -p nokcam_core --example lab_peer
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -60,7 +60,7 @@ fn read_body(reader: &mut BufReader<TcpStream>, len: usize) -> Vec<u8> {
 }
 
 fn handle_h264_stream(stream: &mut TcpStream, state: &Arc<LabState>) {
-    // Ждём заголовок NOKH до 3 с: зритель мог подключиться сразу после перезапуска узла.
+    // Wait up to 3 s for the NOKH header: the viewer may connect right after a node restart.
     let header = {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         loop {

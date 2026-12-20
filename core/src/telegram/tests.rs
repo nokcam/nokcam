@@ -126,7 +126,7 @@ fn invite_roles_and_single_use_code() {
     let (mut bot, _) = engine_with_family();
     assert_eq!(bot.people().len(), 3);
 
-    // Повторное использование того же кода третьим человеком не срабатывает.
+    // Reusing the same code by a third person fails.
     let actions = bot.handle_updates(&[start_message(4, "private", "/start view-code")], 3_000);
     assert!(actions.is_empty());
     assert_eq!(bot.people().len(), 3);
@@ -172,7 +172,7 @@ fn alert_keyboard_depends_on_role_and_merge_window_works() {
     assert_eq!(notify_markup.as_array().unwrap().len(), 0);
     drop(guard);
 
-    // Внутри 60-секундного окна повторное движение не шлёт новую тревогу.
+    // Within the 60-second window, repeated motion does not send a new alert.
     bot.send_alert("a1", "повтор", vec![], 40_000).unwrap();
     assert_eq!(state.lock().unwrap().calls.len(), 3);
 }
@@ -182,7 +182,7 @@ fn false_alarm_edits_all_chats_and_viewer_cannot_dismiss() {
     let (mut bot, state) = engine_with_family();
     bot.send_alert("a1", "Движение", vec![], 10_000).unwrap();
 
-    // Роль «просмотр» не может отметить событие ложным.
+    // The Viewer role cannot mark an event as a false alarm.
     let denied = bot.handle_updates(&[callback("cb0", 2, "ok:a1")], 12_000);
     assert!(denied.is_empty());
     assert_eq!(bot.alerts()[0].status, EventStatus::Active);
@@ -195,11 +195,11 @@ fn false_alarm_edits_all_chats_and_viewer_cannot_dismiss() {
     assert_eq!(edits, 3);
     assert_eq!(bot.alerts()[0].status, EventStatus::FalseAlarm);
 
-    // Повторное нажатие сообщает «уже отмечено».
+    // Pressing again reports "already marked".
     let again = bot.handle_updates(&[callback("cb2", 1, "ok:a1")], 14_000);
     assert!(matches!(&again[0], BotAction::AnswerCallback { text, .. } if text == "Уже отмечено"));
 
-    // Новое движение после ложного — новое событие и новая рассылка.
+    // New motion after a false alarm creates a new event and a new broadcast.
     let before = state.lock().unwrap().calls.len();
     bot.send_alert("a2", "Снова движение", vec![], 80_000)
         .unwrap();
@@ -218,7 +218,7 @@ fn confirm_alarm_starts_recording_and_notifies_others() {
         )
     );
     assert_eq!(bot.alerts()[0].status, EventStatus::Confirmed);
-    // По ТЗ 5.5 оповещение продолжается остальным участникам с кнопками (кроме NotifyOnly).
+    // Per spec 5.5, notifications continue to other participants with buttons (except NotifyOnly).
     let notices = actions
         .iter()
         .filter(
@@ -258,7 +258,7 @@ fn bot_state_survives_restart_and_remote_commands_work() {
             ..
         }
     ));
-    // Роль «просмотр» не может ставить на охрану.
+    // The Viewer role cannot arm the guard.
     let denied = restored.handle_updates(&[start_message(2, "private", "/arm")], 11_500);
     assert!(denied.is_empty());
     let armed = restored.handle_updates(&[start_message(1, "private", "🛡 Охрана")], 12_000);
@@ -313,7 +313,7 @@ fn guard_panel_callbacks_control_all_and_single_device() {
 fn target_picker_routes_snapshot_siren_and_voice_to_selected_device() {
     let (mut bot, _) = engine_with_family();
 
-    // Кнопка «Снимок» открывает выбор устройства; роль «просмотр» тоже может снять кадр.
+    // The "Snapshot" button opens device selection; the Viewer role can also take a snapshot.
     let actions = bot.handle_updates(&[start_message(2, "private", "📸 Снимок")], 10_000);
     assert!(matches!(
         &actions[0],
@@ -332,7 +332,7 @@ fn target_picker_routes_snapshot_siren_and_voice_to_selected_device() {
         } if target == "cam-42"
     )));
 
-    // Сирена доступна только полному доступу.
+    // The siren is only available to Full access.
     let denied = bot.handle_updates(&[callback("cb-sir-denied", 2, "t:siren:cam-42")], 11_000);
     assert!(denied.is_empty());
 
@@ -355,7 +355,7 @@ fn target_picker_routes_snapshot_siren_and_voice_to_selected_device() {
         } if target == "cam-42"
     )));
 
-    // Голосовое сообщение ждёт выбора камеры и расходуется однократно.
+    // A voice message waits for camera selection and is consumed only once.
     let actions = bot.handle_updates(&[voice_message(1, "tg-voice-1")], 13_000);
     assert!(matches!(
         &actions[0],
@@ -418,7 +418,7 @@ fn settings_panel_opens_and_routes_changes_by_role() {
         }
     ));
 
-    // Роль «просмотр» не открывает настройки.
+    // The Viewer role cannot open settings.
     let denied = bot.handle_updates(
         &[callback("cb-n-denied", 2, "n:toggle:night_enabled:cam-42")],
         10_500,
@@ -449,7 +449,7 @@ fn settings_panel_opens_and_routes_changes_by_role() {
     )));
 }
 
-/// Минимальный локальный HTTP-сервер Bot API на 127.0.0.1 для проверки реального HTTP-обмена.
+/// Minimal local Bot API HTTP server on 127.0.0.1 to verify real HTTP exchanges.
 fn spawn_local_bot_api(status_code: u16) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();

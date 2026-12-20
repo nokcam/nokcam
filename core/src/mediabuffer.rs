@@ -1,5 +1,5 @@
-//! Настраиваемый буфер медиа на серверном узле (VPS): store-and-forward, маршрутизация по пулам и квоты.
-//! Режим TransitOnly удаляет файлы сразу после подтверждённой доставки в облако — VPS не превращается в архив.
+//! Configurable media buffer on the server node (VPS): store-and-forward, pool routing, and quotas.
+//! TransitOnly mode deletes files right after confirmed cloud delivery so the VPS does not turn into an archive.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,11 +15,11 @@ const DATA_DIR: &str = "media_buffer";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BufferMode {
-    /// Только перевалка: удалить локальный файл, как только облако подтвердило приём.
+    /// Transit only: delete the local file as soon as the cloud confirms receipt.
     TransitOnly,
-    /// VPS — единственное хранилище (облака не обязательны).
+    /// VPS is the sole storage (cloud is optional).
     PrimaryStorage,
-    /// Отправить в облако и хранить копию на VPS в течение retention_days.
+    /// Upload to the cloud and keep a copy on the VPS for retention_days.
     Hybrid,
 }
 
@@ -44,10 +44,10 @@ pub struct MediaBufferConfig {
     pub retention_days: u32,
     #[serde(default = "default_transit_ttl")]
     pub transit_ttl_hours: u32,
-    /// Пул облачных хранилищ для снимков (пусто — любой доступный пул).
+    /// Cloud storage pool for snapshots (None = any available pool).
     #[serde(default)]
     pub snapshot_pool: Option<String>,
-    /// Пул облачных хранилищ для видеороликов.
+    /// Cloud storage pool for videos.
     #[serde(default)]
     pub video_pool: Option<String>,
 }
@@ -88,10 +88,10 @@ pub struct BufferedMedia {
     pub size_bytes: u64,
     pub sha256: String,
     pub received_at_ms: i64,
-    /// Задача в очереди облачной копии поставлена (повторно не ставим).
+    /// Already queued for cloud upload (do not enqueue again).
     #[serde(default)]
     pub enqueued: bool,
-    /// Подтверждённая копия уже есть в облаке (для TransitOnly подлежит удалению).
+    /// A confirmed copy already exists in the cloud (eligible for deletion in TransitOnly).
     #[serde(default)]
     pub confirmed_remote: bool,
 }
@@ -159,7 +159,7 @@ impl MediaBufferStore {
         }
     }
 
-    /// Принять файл в буфер с проверкой SHA-256 и атомарной записью. Возвращает запись реестра.
+    /// Ingests a file into the buffer with SHA-256 verification and atomic write. Returns the registry entry.
     pub fn ingest(
         &self,
         state: &mut MediaBufferState,
@@ -212,8 +212,8 @@ impl MediaBufferStore {
         Ok(item)
     }
 
-    /// Поставить принятые файлы в очередь облачного копирования по выбранным пулам.
-    /// Возвращает число новых задач. В режиме PrimaryStorage облачная очередь не нужна.
+    /// Enqueues ingested files for cloud upload to the selected pools.
+    /// Returns the number of new tasks. PrimaryStorage mode skips the cloud queue.
     pub fn route_to_cloud(
         &self,
         state: &mut MediaBufferState,
@@ -294,8 +294,8 @@ impl MediaBufferStore {
         added
     }
 
-    /// Очистка буфера: в TransitOnly удаляем сразу после подтверждённой копии в облаке;
-    /// в Hybrid — по истечении retention_days; просроченные задачи удаляем по transit_ttl_hours.
+    /// Cleans up the buffer: in TransitOnly, deletes right after a confirmed cloud copy;
+    /// in Hybrid, after retention_days; stale items are deleted after transit_ttl_hours.
     pub fn cleanup(
         &self,
         state: &mut MediaBufferState,
@@ -462,7 +462,7 @@ mod tests {
                 .any(|q| q.target_id == "v1" && q.remote_name.ends_with("b.mp4"))
         );
 
-        // Режим единственного хранилища: облачная очередь не создаётся.
+        // Sole-storage mode: no cloud queue is created.
         state.config.mode = BufferMode::PrimaryStorage;
         assert_eq!(store.route_to_cloud(&mut state, &mut backup, 2_100), 0);
     }

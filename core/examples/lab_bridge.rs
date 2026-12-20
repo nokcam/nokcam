@@ -1,5 +1,5 @@
-//! Диагностический мост ПК → P2P-узел телефона через iroh (QUIC + релеи n0).
-//! Запуск: cargo run -p nokcam_core --example lab_bridge -- "<EndpointAddr JSON>"
+//! Diagnostic PC → phone P2P node bridge over iroh (QUIC + n0 relays).
+//! Usage: cargo run -p nokcam_core --example lab_bridge -- "<EndpointAddr JSON>"
 
 use std::sync::Arc;
 use std::time::Duration;

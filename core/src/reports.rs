@@ -1,4 +1,4 @@
-//! «Отметка жизни» раз в сутки и недельный отчёт простыми словами (ТЗ, п. 5.4 и 5.5).
+//! Daily "heartbeat" and a weekly plain-language summary (spec, sections 5.4 and 5.5).
 
 use serde::{Deserialize, Serialize};
 
@@ -10,11 +10,11 @@ pub enum ReportKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReportConfig {
-    /// Включена ли ежесуточная «отметка жизни» (по умолчанию да).
+    /// Whether the daily heartbeat is enabled (default: true).
     pub daily_enabled: bool,
-    /// Час локального времени для ежедневной отметки (0..23).
+    /// Local hour for the daily heartbeat (0..23).
     pub daily_hour: u8,
-    /// Включён ли недельный отчёт (по умолчанию да).
+    /// Whether the weekly summary is enabled (default: true).
     pub weekly_enabled: bool,
 }
 
@@ -37,7 +37,7 @@ pub struct PeriodStats {
     pub camera_failures: u32,
 }
 
-/// Планировщик отчётов: следит, чтобы каждый отчёт уходил не чаще одного раза за период.
+/// Report scheduler: ensures each report is sent at most once per period.
 pub struct ReportScheduler {
     config: ReportConfig,
     last_daily_day: Option<i64>,
@@ -53,8 +53,8 @@ impl ReportScheduler {
         }
     }
 
-    /// Проверить, какой отчёт пора отправить. `day_number` — целые сутки от эпохи,
-    /// `week_number` — целые недели, `hour` — локальный час, `weekday` — 0=пн..6=вс.
+    /// Check which report is due. `day_number` — whole days since the epoch,
+    /// `week_number` — whole weeks, `hour` — local hour, `weekday` — 0=Mon..6=Sun.
     pub fn poll(
         &mut self,
         day_number: i64,

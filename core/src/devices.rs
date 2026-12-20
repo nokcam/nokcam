@@ -1,21 +1,21 @@
-//! Реестр устройств системы, сопряжение по одноразовому коду и очередь преемников «мозга» (ТЗ, 4.5 и 5.5).
+//! Device registry, one-time code pairing, and hub ("brain") successor order (SRS, 4.5 and 5.5).
 
 use serde::{Deserialize, Serialize};
 
 pub const PAIRING_TTL_MS: i64 = 5 * 60 * 1_000;
 pub const HUB_SILENCE_TIMEOUT_MS: i64 = 45_000;
-/// Окно возобновления сессии: если прежний хаб вернулся в течение 15 минут после последнего
-/// контакта, временный хаб уступает ему роль, а не заставляет проходить ручное пересопряжение.
+/// Session resume window: if the previous hub returns within 15 minutes of its last
+/// contact, the temporary hub yields its role instead of requiring manual re-pairing.
 pub const SESSION_RESUME_WINDOW_MS: i64 = 15 * 60_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeviceRole {
-    /// Головное устройство («мозг»): хранит реестр, принимает события камер.
+    /// Primary device ("brain"): stores the registry, receives camera events.
     Hub,
-    /// Камера («глаза»): снимает, детектирует движение, шлёт события на «мозг».
+    /// Camera ("eyes"): records, detects motion, sends events to the "brain".
     #[default]
     Camera,
-    /// Пульт управления без камеры: получает события и управляет системой из приложения.
+    /// Control panel without a camera: receives events and controls the system from the app.
     Console,
 }
 
@@ -25,7 +25,7 @@ pub struct PeerDevice {
     pub name: String,
     #[serde(default)]
     pub role: DeviceRole,
-    /// Зона/группа камеры (например, «Крыльцо», «Гараж»).
+    /// Camera zone/group (e.g., "Porch", "Garage").
     #[serde(default)]
     pub zone: String,
     pub address: Option<String>,
@@ -34,19 +34,19 @@ pub struct PeerDevice {
     pub p2p_addr: Option<String>,
     pub last_seen_ms: i64,
     pub online: bool,
-    /// Сторож уже отправил тревогу о молчании этой камеры (сбрасывается при восстановлении).
+    /// Watchdog has already alerted about this camera going silent (reset on recovery).
     #[serde(default)]
     pub watchdog_alerted: bool,
-    /// Последнее известное хабу состояние охраны на камере (обновляется по /ping и командам охраны).
+    /// Last guard state known to the hub (updated on /ping and guard commands).
     #[serde(default)]
     pub guard_armed: bool,
     #[serde(default)]
     pub guard_known: bool,
-    /// Камера снята с охраны точечной командой владельца — не ставить её обратно автоматически при /ping.
+    /// Camera was disarmed by a per-camera owner command — do not auto-arm it again on /ping.
     #[serde(default)]
     pub manual_disarmed: bool,
     pub epoch: u64,
-    /// Телеметрия камеры по последнему /ping (заряд, температура, свободное место, модель).
+    /// Camera telemetry from the latest /ping (battery, temperature, free space, model).
     #[serde(default)]
     pub telemetry: Option<PeerTelemetry>,
 }
@@ -63,7 +63,7 @@ pub struct PeerTelemetry {
     pub plugged: bool,
     #[serde(default)]
     pub free_storage_mb: Option<u64>,
-    /// Доступные объективы камеры: "back", "front", "other".
+    /// Available camera lenses: "back", "front", "other".
     #[serde(default)]
     pub lenses: Vec<String>,
 }
@@ -74,7 +74,7 @@ pub struct PairingOffer {
     pub expires_at_ms: i64,
 }
 
-/// Параметры входящего запроса сопряжения от камеры.
+/// Parameters of an incoming pairing request from a camera.
 #[derive(Debug, Clone)]
 pub struct PairingRequest<'a> {
     pub code: &'a str,
@@ -85,7 +85,7 @@ pub struct PairingRequest<'a> {
     pub profile: Option<DeviceProfile>,
     pub role: DeviceRole,
     pub zone: String,
-    /// Желаемый ID при переносе между объектами (применяется только если свободен или принадлежит тому же ключу).
+    /// Preferred ID when moving between sites (used only if free or owned by the same key).
     pub preferred_device_id: Option<String>,
 }
 
@@ -96,8 +96,8 @@ pub struct SystemTicket {
     pub epoch: u64,
     #[serde(default)]
     pub config: Option<SystemConfig>,
-    /// Список уже сопряжённых камер системы (без пультов), чтобы новое устройство
-    /// могло связываться с ними напрямую по P2P, минуя центральный хаб.
+    /// Already paired cameras in the system (excluding consoles), so the new device
+    /// can connect to them directly over P2P, bypassing the central hub.
     #[serde(default)]
     pub peers: Vec<PeerDevice>,
 }
@@ -112,22 +112,22 @@ pub struct DeviceRegistry {
     pub current_epoch: u64,
     pairing: Option<PairingOffer>,
     pub hub_last_seen_ms: i64,
-    /// Желаемое состояние охраны по последней команде владельца (для детекта несанкционированного снятия камеры).
+    /// Desired guard state from the latest owner command (to detect unauthorized camera disarming).
     #[serde(default)]
     pub guard_intent_armed: bool,
-    /// До какого момента действует возобновление прежней сессии, если этот узел принял роль временного хаба.
+    /// Deadline for resuming the previous session if this node took over as a temporary hub.
     #[serde(default)]
     pub resumable_hub_until_ms: i64,
-    /// Модель локального устройства (для отображения в статусе системы).
+    /// Local device model (shown in system status).
     #[serde(default)]
     pub local_model: String,
-    /// Свободное место на локальном устройстве в МБ.
+    /// Free space on the local device in MB.
     #[serde(default)]
     pub local_free_storage_mb: u64,
 }
 
-/// Профиль возможностей устройства, которое сканирует QR (аудит п. 5 и 11).
-/// Неизвестные поля игнорируются для совместимости разных версий ядра.
+/// Capability profile of the device scanning the QR code (audit items 5 and 11).
+/// Unknown fields are ignored for compatibility across core versions.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceProfile {
     #[serde(default)]
@@ -148,35 +148,35 @@ pub struct DeviceProfile {
     pub timezone: String,
 }
 
-/// Персональная конфигурация узла, которую координатор возвращает после сопряжения.
+/// Per-node configuration returned by the coordinator after pairing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemConfig {
     pub epoch: u64,
     #[serde(default)]
     pub successor_order: Vec<String>,
-    /// Частота анализа кадров в секунду.
+    /// Frame analysis rate in frames per second.
     #[serde(default = "default_analysis_fps")]
     pub analysis_fps: u8,
-    /// Использовать WebRTC H.264 (false — запасной MJPEG).
+    /// Use WebRTC H.264 (false = fallback to MJPEG).
     #[serde(default = "default_true")]
     pub prefer_webrtc: bool,
-    /// Длительность ролика события в секундах.
+    /// Event clip duration in seconds.
     #[serde(default = "default_clip_secs")]
     pub clip_secs: u16,
     #[serde(default)]
     pub timezone: String,
-    /// STUN/TURN-серверы для WebRTC; пустой список — только прямые кандидаты в локальной сети.
+    /// STUN/TURN servers for WebRTC; an empty list means direct LAN candidates only.
     #[serde(default)]
     pub ice_servers: Vec<IceServerConfig>,
-    /// Адрес собственного релея iroh (`http(s)://...`), если настроен на VPS.
+    /// Self-hosted iroh relay URL (`http(s)://...`), if configured on a VPS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<String>,
-    /// Общий токен доступа к собственному релею iroh.
+    /// Shared access token for the self-hosted iroh relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_token: Option<String>,
 }
 
-/// Описание ICE-сервера для WebRTC (STUN или TURN).
+/// ICE server configuration for WebRTC (STUN or TURN).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IceServerConfig {
     pub urls: Vec<String>,
@@ -197,7 +197,7 @@ fn default_clip_secs() -> u16 {
 }
 
 impl SystemConfig {
-    /// Подбирает параметры под возможности конкретного устройства и версии Android.
+    /// Selects settings based on the specific device's capabilities and Android version.
     pub fn for_device(epoch: u64, successor_order: Vec<String>, profile: &DeviceProfile) -> Self {
         let low_mem = profile.ram_mb > 0 && profile.ram_mb < 3_072;
         let old_os = profile.sdk_int > 0 && profile.sdk_int < 26;
@@ -218,7 +218,7 @@ impl SystemConfig {
 fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     if getrandom::fill(&mut buf).is_err() {
-        // Запасной источник энтропии через ключ Ed25519 (внутри тот же OS CSPRNG).
+        // Fallback entropy source via an Ed25519 key (uses the same OS CSPRNG internally).
         let fallback = iroh::SecretKey::generate().to_bytes();
         let n = buf.len().min(fallback.len());
         buf[..n].copy_from_slice(&fallback[..n]);
@@ -250,7 +250,7 @@ impl Default for DeviceRegistry {
 }
 
 impl DeviceRegistry {
-    /// Создать одноразовый код сопряжения на 5 минут (показывается в QR или вводится вручную).
+    /// Create a 5-minute one-time pairing code (shown in QR or entered manually).
     pub fn create_pairing_offer(&mut self, now_ms: i64) -> PairingOffer {
         let mut raw = [0u8; 4];
         let seed = if getrandom::fill(&mut raw).is_ok() {
@@ -267,7 +267,7 @@ impl DeviceRegistry {
         offer
     }
 
-    /// Принять камеру по одноразовому коду. Возвращает билет системы для зашифрованного канала.
+    /// Accept a camera using a one-time code. Returns a system ticket for the encrypted channel.
     pub fn accept_pairing(
         &mut self,
         req: PairingRequest<'_>,
@@ -281,10 +281,10 @@ impl DeviceRegistry {
         if !valid {
             return Err("Код сопряжения неверен или истёк".to_string());
         }
-        self.pairing = None; // код сгорает после первого использования
+        self.pairing = None; // the code is invalidated after the first use
         let is_console = req.role == DeviceRole::Console;
-        // Повторное сопряжение того же устройства (например, после таймаута или смены сети)
-        // обновляет существующую запись по ключу, а не плодит дубликаты плиток.
+        // Re-pairing the same device (e.g., after a timeout or network change)
+        // updates the existing entry by key instead of creating duplicate tiles.
         let existing_idx = if req.public_key.trim().is_empty() {
             None
         } else {
@@ -347,7 +347,7 @@ impl DeviceRegistry {
         };
         self.devices.retain(|d| d.id != peer.id);
         self.devices.push(peer.clone());
-        // Пульт не участвует в цепочке автозамены камер по умолчанию.
+        // Consoles are excluded from automatic camera failover by default.
         if !is_console && !self.successor_order.contains(&peer.id) {
             self.successor_order.push(peer.id.clone());
         }
@@ -379,7 +379,7 @@ impl DeviceRegistry {
         }
     }
 
-    /// Камера сообщила актуальный P2P-адрес (например, когда появился релей после сопряжения).
+    /// Camera reported its current P2P address (e.g., when a relay came online after pairing).
     pub fn update_peer_p2p_addr(&mut self, device_id: &str, p2p_addr: &str, now_ms: i64) -> bool {
         if p2p_addr.trim().is_empty() {
             return false;
@@ -395,7 +395,7 @@ impl DeviceRegistry {
         false
     }
 
-    /// Хаб узнал фактическое состояние охраны камеры (из /ping или ответа на команду).
+    /// Hub learned the actual camera guard state (from /ping or a command response).
     pub fn update_peer_guard(&mut self, device_id: &str, armed: bool, now_ms: i64) -> bool {
         if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
             d.last_seen_ms = now_ms;
@@ -407,7 +407,7 @@ impl DeviceRegistry {
         false
     }
 
-    /// Переименовать камеру и/или переназначить её зону на головном устройстве.
+    /// Rename a camera and/or change its zone on the primary device.
     pub fn rename_device(&mut self, device_id: &str, name: &str, zone: &str) -> bool {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 60 {
@@ -430,8 +430,8 @@ impl DeviceRegistry {
         }
     }
 
-    /// Сторож камер на хабе: помечает молчащих дольше `timeout_ms` офлайн и возвращает
-    /// имена тех, кто только что пропал (`newly_offline`) и тех, кто только что вернулся (`recovered`).
+    /// Camera watchdog on the hub: marks cameras silent longer than `timeout_ms` as offline
+    /// and returns names of those that just went offline (`newly_offline`) and recovered (`recovered`).
     pub fn check_camera_watchdog(
         &mut self,
         now_ms: i64,
@@ -457,7 +457,7 @@ impl DeviceRegistry {
         (newly_offline, recovered)
     }
 
-    /// Обновить телеметрию камеры по свежему /ping.
+    /// Update camera telemetry from a fresh /ping.
     pub fn update_peer_telemetry(&mut self, device_id: &str, telemetry: PeerTelemetry) -> bool {
         if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
             d.telemetry = Some(telemetry);
@@ -467,7 +467,7 @@ impl DeviceRegistry {
         }
     }
 
-    /// Отметить точечное решение владельца по охране конкретной камеры.
+    /// Record a per-camera owner override for a specific camera's guard state.
     pub fn set_peer_manual_guard(&mut self, device_id: &str, armed: bool) {
         if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
             d.manual_disarmed = !armed;
@@ -476,15 +476,15 @@ impl DeviceRegistry {
         }
     }
 
-    /// Общая постановка/снятие охраны сбрасывает точечные исключения.
+    /// Global arm/disarm clears per-camera overrides.
     pub fn reset_manual_guard_overrides(&mut self) {
         for d in &mut self.devices {
             d.manual_disarmed = false;
         }
     }
 
-    /// Нужно ли автоматически поставить камеру на охрану при её /ping (общая охрана активна,
-    /// зона не снята, владелец не снимал именно эту камеру вручную).
+    /// Whether to auto-arm the camera on its /ping (global guard is active,
+    /// zone is armed, and the owner did not manually disarm this specific camera).
     pub fn should_auto_arm_peer(&self, device_id: &str, zone_armed: bool) -> bool {
         if !self.guard_intent_armed || !zone_armed {
             return false;
@@ -496,7 +496,7 @@ impl DeviceRegistry {
             .unwrap_or(false)
     }
 
-    /// Удалить камеру из системы (отвязка с головного устройства).
+    /// Remove a camera from the system (unpair from the primary device).
     pub fn remove_device(&mut self, device_id: &str) -> bool {
         let before = self.devices.len();
         self.devices.retain(|d| d.id != device_id);
@@ -504,7 +504,7 @@ impl DeviceRegistry {
         self.devices.len() != before
     }
 
-    /// Принять ранее сопряжённое устройство из пула нераспределённых в активный реестр.
+    /// Accept a previously paired device from the unassigned pool into the active registry.
     pub fn accept_paired_peer(&mut self, peer: PeerDevice) {
         let is_console = peer.role == DeviceRole::Console;
         let id = peer.id.clone();
@@ -515,7 +515,7 @@ impl DeviceRegistry {
         }
     }
 
-    /// Открыто ли окно сопряжения (одноразовый код ещё не использован и не истёк).
+    /// Whether the pairing window is open (one-time code is unused and unexpired).
     pub fn pairing_active(&self, now_ms: i64) -> bool {
         self.pairing
             .as_ref()
@@ -523,8 +523,8 @@ impl DeviceRegistry {
             .unwrap_or(false)
     }
 
-    /// Узел принимает тикет при сопряжении с головным устройством: переключает роль,
-    /// привязывается к системе хаба и получает начальную очередь преемников.
+    /// Node adopts a ticket when pairing with the primary device: switches its role,
+    /// joins the hub's system, and receives the initial successor order.
     pub fn adopt_ticket(
         &mut self,
         role: DeviceRole,
@@ -543,8 +543,8 @@ impl DeviceRegistry {
         self.pairing = None;
     }
 
-    /// Перенос реестра камер от предыдущего хаба при назначении нового головного:
-    /// новый «мозг» сразу видит все камеры системы, не дожидаясь их повторного сопряжения.
+    /// Import the camera registry from the previous hub when promoting a new primary:
+    /// the new "brain" immediately sees all system cameras without waiting for re-pairing.
     pub fn import_peer_directory(&mut self, peers: Vec<PeerDevice>) -> usize {
         let mut imported = 0;
         for peer in peers {
@@ -573,10 +573,10 @@ impl DeviceRegistry {
         imported
     }
 
-    /// Камера получила сигнал от текущего «мозга».
+    /// Camera received a signal from the current "brain".
     pub fn note_hub_alive(&mut self, epoch: u64, now_ms: i64) -> bool {
         if epoch < self.current_epoch {
-            // Старый «мозг» вернулся с устаревшей эпохой — не признаём его главным.
+            // The old "brain" returned with a stale epoch — do not accept it as primary.
             return false;
         }
         if epoch > self.current_epoch {
@@ -587,13 +587,13 @@ impl DeviceRegistry {
         true
     }
 
-    /// Обновить очередь преемников от координатора.
+    /// Update the successor order from the coordinator.
     pub fn set_successor_order(&mut self, order: Vec<String>) {
         self.successor_order = order;
     }
 
-    /// Синхронизация конфигурации от другого узла с защитой от split-brain.
-    /// Возвращает `true`, если этот узел уступил роль координатора (`step_down`).
+    /// Sync configuration from another node with split-brain protection.
+    /// Returns `true` if this node stepped down from the coordinator role (`step_down`).
     pub fn sync_from_hub(
         &mut self,
         local_device_id: &str,
@@ -613,7 +613,7 @@ impl DeviceRegistry {
             return was_hub;
         }
         if epoch == self.current_epoch && self.local_role == DeviceRole::Hub {
-            // При равных эпохах главенствует узел выше в очереди преемников.
+            // For equal epochs, the node higher in the successor order wins.
             let remote_rank = self
                 .successor_order
                 .iter()
@@ -633,14 +633,14 @@ impl DeviceRegistry {
         false
     }
 
-    /// Проверка цепного переключения: если «мозг» молчит >45 с и это устройство следующее в очереди,
-    /// оно принимает управление с увеличением эпохи (защита от split-brain).
+    /// Failover check: if the "brain" is silent for >45 s and this device is next in line,
+    /// it takes over with an incremented epoch (split-brain protection).
     pub fn check_hub_failover(&mut self, local_device_id: &str, now_ms: i64) -> bool {
         self.check_hub_failover_reachable(local_device_id, &[], now_ms)
     }
 
-    /// Вариант с учётом доступности соседей: если первый в очереди преемник тоже офлайн,
-    /// роль подхватывает первый доступный (`reachable_peer_ids`) узел, а не вся система встаёт.
+    /// Variant accounting for peer reachability: if the first successor is also offline,
+    /// the first reachable (`reachable_peer_ids`) node takes over instead of stalling the system.
     pub fn check_hub_failover_reachable(
         &mut self,
         local_device_id: &str,
@@ -663,7 +663,7 @@ impl DeviceRegistry {
         let silent =
             self.hub_last_seen_ms > 0 && now_ms - self.hub_last_seen_ms > HUB_SILENCE_TIMEOUT_MS;
         if is_next_available && silent {
-            // Запоминаем момент последнего контакта с прежним хабом: в течение 15 минут он может вернуться.
+            // Remember the last contact time with the previous hub: it may return within 15 minutes.
             self.resumable_hub_until_ms = self
                 .hub_last_seen_ms
                 .saturating_add(SESSION_RESUME_WINDOW_MS);
@@ -674,10 +674,10 @@ impl DeviceRegistry {
         false
     }
 
-    /// Временный хаб уступает роль вернувшемуся старшему координатору той же системы.
-    /// Вызывается только после проверки ключа iroh/ранга и `shared_secret` на транспортном уровне,
-    /// поэтому длительность разрыва не ограничена: старший по иерархии всегда забирает командование назад.
-    /// Возвращает новую эпоху (`max(текущая, входящая) + 1`) или 0, если узел не является временным хабом.
+    /// Temporary hub yields its role to a returning senior coordinator of the same system.
+    /// Called only after verifying the iroh key/rank and `shared_secret` at the transport layer,
+    /// so the outage duration is unlimited: the senior node always resumes command.
+    /// Returns the new epoch (`max(current, incoming) + 1`), or 0 if this node is not a temporary hub.
     pub fn resume_previous_hub(&mut self, remote_epoch: u64, now_ms: i64) -> u64 {
         if self.local_role != DeviceRole::Hub || self.resumable_hub_until_ms == 0 {
             return 0;
@@ -689,7 +689,7 @@ impl DeviceRegistry {
         self.current_epoch
     }
 
-    /// Вернувшийся основной хаб принимает эпоху, выданную при уступке временным хабом, оставаясь главным.
+    /// Returning primary hub adopts the epoch issued when the temporary hub yielded, staying primary.
     pub fn adopt_remote_epoch(&mut self, epoch: u64) -> bool {
         if self.local_role != DeviceRole::Hub || epoch <= self.current_epoch {
             return false;
@@ -809,7 +809,7 @@ mod tests {
         assert!(!reg.check_hub_failover("tab-1", 10_000 + HUB_SILENCE_TIMEOUT_MS));
         assert!(reg.check_hub_failover("tab-1", 10_000 + HUB_SILENCE_TIMEOUT_MS + 1));
         assert_eq!(reg.current_epoch, 2);
-        // Вернувшийся старый «мозг» с эпохой 1 отклоняется.
+        // A returning old "brain" with epoch 1 is rejected.
         assert!(!reg.note_hub_alive(1, 60_000));
         assert!(reg.note_hub_alive(2, 61_000));
     }
@@ -846,7 +846,7 @@ mod tests {
                 .all(|p| p.role != DeviceRole::Console)
         );
 
-        // Старый JSON без поля peers десериализуется в пустой список.
+        // Legacy JSON without the peers field deserializes to an empty list.
         let legacy = r#"{"system_id":"sys-1","shared_secret":"sec-1","epoch":1}"#;
         let parsed: SystemTicket = serde_json::from_str(legacy).unwrap();
         assert!(parsed.peers.is_empty());
@@ -860,7 +860,7 @@ mod tests {
             hub_last_seen_ms: 10_000,
             ..DeviceRegistry::default()
         };
-        // Первый в очереди офлайн, доступен только cam-2 — он и должен принять управление.
+        // The first in line is offline; only cam-2 is reachable, so it must take over.
         let reachable = vec!["cam-2".to_string()];
         assert!(!reg.check_hub_failover_reachable(
             "cam-1",
@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(reg.import_peer_directory(vec![peer.clone()]), 1);
         assert_eq!(reg.devices.len(), 1);
         assert_eq!(reg.devices[0].name, "Гараж");
-        // Повторный импорт обновляет существующую запись, а не плодит дубли.
+        // Re-importing updates the existing entry instead of creating duplicates.
         let mut updated = peer;
         updated.name = "Гараж №2".into();
         assert_eq!(reg.import_peer_directory(vec![updated]), 1);
@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn adopt_ticket_switches_hub_to_camera_and_enables_failover() {
-        let mut reg = DeviceRegistry::default(); // по умолчанию узел считал себя хабом
+        let mut reg = DeviceRegistry::default(); // by default the node assumed it was a hub
         assert_eq!(reg.local_role, DeviceRole::Hub);
         reg.adopt_ticket(
             DeviceRole::Camera,
@@ -922,7 +922,7 @@ mod tests {
         assert_eq!(reg.local_role, DeviceRole::Camera);
         assert_eq!(reg.system_id, "sys-hub");
         assert_eq!(reg.hub_last_seen_ms, 10_000);
-        // При молчании хаба узел теперь может принять управление.
+        // When the hub goes silent, this node can now take over.
         assert!(reg.check_hub_failover("cam-1", 10_000 + HUB_SILENCE_TIMEOUT_MS + 1));
         assert_eq!(reg.local_role, DeviceRole::Hub);
         assert_eq!(reg.current_epoch, 2);
@@ -939,10 +939,10 @@ mod tests {
         let (off, rec) = reg.check_camera_watchdog(t, 300_000);
         assert_eq!(off, vec!["Крыльцо".to_string()]);
         assert!(rec.is_empty());
-        // Повторная проверка не шлёт дубликат тревоги.
+        // A repeated check does not send a duplicate alert.
         let (off2, _) = reg.check_camera_watchdog(t + 1_000, 300_000);
         assert!(off2.is_empty());
-        // Камера вышла на связь — хаб сообщает о восстановлении один раз.
+        // The camera came back online — the hub reports recovery once.
         reg.mark_seen(&peer.id, t + 2_000);
         let (_, rec2) = reg.check_camera_watchdog(t + 3_000, 300_000);
         assert_eq!(rec2, vec!["Крыльцо".to_string()]);
@@ -954,7 +954,7 @@ mod tests {
         let b = DeviceRegistry::default();
         assert_ne!(a.shared_secret, b.shared_secret);
         assert_ne!(a.system_id, b.system_id);
-        assert_eq!(a.shared_secret.len(), 36); // "sec-" + 32 hex-символа (128 бит)
+        assert_eq!(a.shared_secret.len(), 36); // "sec-" + 32 hex chars (128 bits)
         assert!(
             a.shared_secret
                 .chars()
@@ -979,7 +979,7 @@ mod tests {
         };
         camera.set_successor_order(vec!["cam-2".into(), "cam-1".into()]);
 
-        // Вернувшийся старый хаб с эпохой 1 уступает управление узлу с эпохой 2.
+        // A returning old hub with epoch 1 yields control to the node with epoch 2.
         assert!(old_hub.sync_from_hub(
             "cam-1",
             "cam-2",
@@ -989,7 +989,7 @@ mod tests {
         ));
         assert_eq!(old_hub.local_role, DeviceRole::Camera);
         assert_eq!(old_hub.current_epoch, 2);
-        // При равной эпохе младший хаб уступает старшему по очереди, а старший младшему — нет.
+        // On equal epochs, the junior hub yields to the senior one in order, but not vice versa.
         let mut junior = DeviceRegistry {
             local_role: DeviceRole::Hub,
             current_epoch: 2,
@@ -1064,21 +1064,21 @@ mod tests {
         };
         let reachable = vec!["cam-1".to_string(), "cam-2".to_string()];
 
-        // Хаб молчит — cam-1 принимает управление с эпохой 2.
+        // Hub goes silent — cam-1 takes over with epoch 2.
         assert!(cam1.check_hub_failover_reachable(
             "cam-1",
             &reachable,
             1_000 + HUB_SILENCE_TIMEOUT_MS + 1
         ));
         assert_eq!(cam1.current_epoch, 2);
-        // cam-2 видит новую эпоху от cam-1 и не претендует на роль.
+        // cam-2 sees the new epoch from cam-1 and does not claim the role.
         assert!(cam2.note_hub_alive(2, 50_000));
         assert!(!cam2.check_hub_failover_reachable(
             "cam-2",
             &reachable,
             50_000 + HUB_SILENCE_TIMEOUT_MS + 1
         ));
-        // Вышел из строя и cam-1: cam-2 подхватывает управление с эпохой 3.
+        // cam-1 also goes down: cam-2 takes over with epoch 3.
         cam2.note_hub_alive(2, 100_000);
         assert!(cam2.check_hub_failover_reachable(
             "cam-2",
@@ -1086,7 +1086,7 @@ mod tests {
             100_000 + HUB_SILENCE_TIMEOUT_MS + 1
         ));
         assert_eq!(cam2.current_epoch, 3);
-        // Старый хаб с эпохой 1 возвращается — cam-2 его отклоняет, cam-1 уступает cam-2 по эпохе 3.
+        // Old hub with epoch 1 returns — cam-2 rejects it, and cam-1 yields to cam-2 at epoch 3.
         assert!(!cam2.note_hub_alive(1, 200_000));
         assert!(cam1.sync_from_hub("cam-1", "cam-2", 3, order.clone(), 201_000));
         assert_eq!(cam1.local_role, DeviceRole::Camera);
@@ -1108,7 +1108,7 @@ mod tests {
         assert_eq!(cam.current_epoch, 5);
         assert!(cam.resumable_hub_until_ms > 10_000);
 
-        // Прежний хаб вернулся через 3 минуты с эпохой 4: камера уступает с эпохой 6.
+        // Previous hub returned after 3 minutes with epoch 4: the camera yields at epoch 6.
         let now = 10_000 + 3 * 60_000;
         let adopted = cam.resume_previous_hub(4, now);
         assert_eq!(adopted, 6);
@@ -1116,7 +1116,7 @@ mod tests {
         assert_eq!(cam.current_epoch, 6);
         assert_eq!(cam.resumable_hub_until_ms, 0);
 
-        // Вернувшийся основной хаб принимает эпоху 6 и остаётся главным.
+        // Returning primary hub adopts epoch 6 and remains primary.
         let mut hub = DeviceRegistry {
             local_role: DeviceRole::Hub,
             current_epoch: 4,
@@ -1127,7 +1127,7 @@ mod tests {
         assert_eq!(hub.local_role, DeviceRole::Hub);
         assert!(!hub.adopt_remote_epoch(5));
 
-        // Даже спустя часы после разрыва возврат старшему хабу остаётся возможным (ключ проверен в Kotlin).
+        // Even hours after the outage, returning to the senior hub is still possible (key verified in Kotlin).
         let mut late_cam = DeviceRegistry {
             local_role: DeviceRole::Camera,
             successor_order: vec!["cam-1".to_string()],
@@ -1163,15 +1163,15 @@ mod tests {
             }],
             ..DeviceRegistry::default()
         };
-        // Общая охрана активна, камера не снималась вручную — ставим при возврате.
+        // Global guard is active and the camera was not manually disarmed — arm it on return.
         assert!(reg.should_auto_arm_peer("cam-1", true));
-        // Владелец точечно снял камеру — автоматически не включаем.
+        // Owner disarmed this camera specifically — do not arm it automatically.
         reg.set_peer_manual_guard("cam-1", false);
         assert!(!reg.should_auto_arm_peer("cam-1", true));
-        // Новая команда «Включить все» сбрасывает исключение.
+        // A new "Arm all" command clears the override.
         reg.reset_manual_guard_overrides();
         assert!(reg.should_auto_arm_peer("cam-1", true));
-        // Снятая зона не ставится на охрану.
+        // A disarmed zone is not armed.
         assert!(!reg.should_auto_arm_peer("cam-1", false));
     }
 }

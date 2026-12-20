@@ -1,4 +1,4 @@
-//! Переносимое ядро nokcam (ТЗ, раздел 4).
+//! Portable nokcam core (spec, section 4).
 
 pub mod adaptive;
 #[cfg(target_os = "android")]
@@ -34,12 +34,12 @@ pub mod vault;
 pub mod webhook;
 pub mod wizard;
 
-/// Версия ядра, совпадает с версией пакета в Cargo.toml.
+/// Core version, matching the package version in Cargo.toml.
 pub const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// C-ABI версия моста для нативных прослоек.
+/// C-ABI version of the bridge for native platform layers.
 #[unsafe(no_mangle)]
 pub extern "C" fn nokcam_core_abi_version() -> u32 {
     1

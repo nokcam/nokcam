@@ -1,6 +1,6 @@
-//! Менеджер обновляемых данных RAM (ТЗ, п. 4.7).
-//! Подписанный манифест + независимые пакеты с уровнями current → previous → baseline,
-//! проверкой Ed25519/SHA-256 до активации, защитой от path traversal и отзывом версий.
+//! Updatable RAM data manager (spec, section 4.7).
+//! Signed manifest + independent packages with current → previous → baseline tiers,
+//! Ed25519/SHA-256 verification before activation, path traversal protection, and version revocation.
 
 #[cfg(test)]
 mod tests;
@@ -15,7 +15,7 @@ use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Максимальный суммарный размер распакованного пакета — защита от переполнения диска.
+/// Maximum total unpacked package size — protection against disk exhaustion.
 const MAX_UNPACKED_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
 
@@ -54,18 +54,18 @@ impl From<io::Error> for RamError {
     }
 }
 
-/// Описание одного пакета данных в манифесте.
+/// Description of a single data package in the manifest.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PackageSpec {
     pub version: u64,
     pub min_core_version: String,
     pub sha256: String,
     pub size_bytes: u64,
-    /// Относительный путь архива .tar.gz в источнике данных.
+    /// Relative path of the .tar.gz archive in the data source.
     pub path: String,
 }
 
-/// Подписываемый манифест данных.
+/// Signed data manifest.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RamManifest {
     pub schema_version: u32,
@@ -82,7 +82,7 @@ impl RamManifest {
     }
 }
 
-/// Встроенный в APK заводской набор данных (baseline).
+/// Factory data bundle bundled in the APK (baseline).
 #[derive(Debug, Clone, Default)]
 pub struct Baseline {
     pub versions: BTreeMap<String, u64>,
@@ -95,7 +95,7 @@ pub enum ActiveSource {
     Baseline,
 }
 
-/// Менеджер хранения пакетов внутри приватной папки приложения.
+/// Manager for storing packages inside the app's private directory.
 pub struct RamStore {
     root: PathBuf,
     public_key: VerifyingKey,
@@ -117,8 +117,8 @@ impl RamStore {
         })
     }
 
-    /// Проверить подпись и применить манифест с новым пакетом.
-    /// Возвращает true, если активная версия пакета изменилась.
+    /// Verify the signature and apply the manifest with a new package.
+    /// Returns true if the active package version changed.
     pub fn apply_package(
         &self,
         manifest_json: &[u8],
@@ -181,7 +181,7 @@ impl RamStore {
         Ok(active_before != Some(spec.version))
     }
 
-    /// Проверить манифест: если активная версия отозвана — автоматически откатиться.
+    /// Verify the manifest: automatically roll back if the active version has been revoked.
     pub fn reconcile(&self, manifest_json: &[u8], signature_bytes: &[u8]) -> Result<(), RamError> {
         let manifest = self.verify_manifest(manifest_json, signature_bytes)?;
         for (name, spec) in &manifest.packages {
@@ -194,7 +194,7 @@ impl RamStore {
         Ok(())
     }
 
-    /// Откат: current ↔ previous; если previous нет — активной становится baseline.
+    /// Rollback: swap current ↔ previous; if previous does not exist, baseline becomes active.
     pub fn rollback(&self, package_name: &str) -> Result<(), RamError> {
         let pkg_dir = self.root.join(package_name);
         let current = pkg_dir.join("current");
@@ -228,7 +228,7 @@ impl RamStore {
         Ok(())
     }
 
-    /// Какой источник данных сейчас используется ядром.
+    /// Which data source the core is currently using.
     pub fn active_source(&self, package_name: &str, _baseline: &Baseline) -> ActiveSource {
         if self.package_dir_if_valid(package_name, "current").is_some() {
             ActiveSource::Current
@@ -242,7 +242,7 @@ impl RamStore {
         }
     }
 
-    /// Путь к активному каталогу данных пакета (для чтения ядром).
+    /// Path to the active package data directory (for reading by the core).
     pub fn active_dir(&self, package_name: &str) -> Option<PathBuf> {
         for slot in ["current", "previous"] {
             if let Some(dir) = self.package_dir_if_valid(package_name, slot) {
@@ -347,7 +347,7 @@ fn version_less(current: &str, required: &str) -> bool {
     false
 }
 
-/// Распаковка .tar.gz с защитой от выхода за пределы папки, ссылок и переполнения диска.
+/// Unpacks .tar.gz with protection against directory traversal, symlinks, and disk exhaustion.
 fn unpack_tar_gz(archive_gz: &[u8], dest: &Path) -> Result<(), RamError> {
     let decoder = GzDecoder::new(archive_gz);
     let mut archive = tar::Archive::new(decoder);
@@ -374,7 +374,7 @@ fn unpack_tar_gz(archive_gz: &[u8], dest: &Path) -> Result<(), RamError> {
         if total_bytes > MAX_UNPACKED_BYTES {
             return Err(RamError::SizeLimitExceeded);
         }
-        // Читаем поток с жёстким ограничением: заголовок архива мог соврать о размере.
+        // Read the stream with a hard limit: the archive header may have lied about the size.
         let mut limited = entry.take(MAX_UNPACKED_BYTES + 1);
         let mut buf = Vec::new();
         limited.read_to_end(&mut buf)?;

@@ -1,21 +1,21 @@
-//! Локальное хранение записей с круговой очисткой (ТЗ, п. 5.6).
-//! Первыми стираются старые ролики, затем старые одиночные снимки; снимки событий — последними.
+//! Local recording storage with ring-buffer cleanup (spec, section 5.6).
+//! Oldest video clips are deleted first, then old standalone snapshots; event snapshots are deleted last.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-/// Категории файлов в порядке очередности удаления при нехватке места.
+/// File categories in order of eviction priority when space runs low.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileClass {
-    /// Старые сегменты видео — освобождают больше всего места.
+    /// Old video segments — free the most space.
     Video = 0,
-    /// Одиночные снимки по запросу («Снимок» в боте).
+    /// Standalone snapshots on request ("Snapshot" in the bot).
     Snapshot = 1,
-    /// Снимки событий — храним до последнего.
+    /// Event snapshots — kept until the very end.
     EventSnapshot = 2,
-    /// Журнал событий — не удаляется автоматической очисткой.
+    /// Event journal — not removed by automatic cleanup.
     Journal = 3,
 }
 
@@ -37,7 +37,7 @@ pub struct CleanupReport {
 #[derive(Debug, Clone)]
 pub struct StorageQuota {
     pub quota_bytes: u64,
-    /// Порог, после которого начинаем очистку (например, 95% квоты).
+    /// Threshold after which cleanup starts (e.g., 95% of the quota).
     pub high_watermark_percent: u8,
 }
 
@@ -76,8 +76,8 @@ impl EventStorage {
         self.root.join("events")
     }
 
-    /// Пройтись по файлам и удалить старейшие по кругу, пока использование не опустится
-    /// до целевого уровня (по умолчанию 85% квоты после превышения 95%).
+    /// Iterate over files and delete the oldest in ring order until usage drops
+    /// to the target level (default: 85% of quota after exceeding 95%).
     pub fn enforce_quota(&self) -> io::Result<CleanupReport> {
         let target = self.quota.quota_bytes * 85 / 100;
         let high = self.quota.quota_bytes * u64::from(self.quota.high_watermark_percent) / 100;
@@ -111,7 +111,7 @@ impl EventStorage {
         Ok(report)
     }
 
-    /// Найти файлы записей, которые могли остаться недописанными после сбоя.
+    /// Find recording files that may have been left unfinished after a crash.
     pub fn find_unfinished(&self) -> io::Result<Vec<PathBuf>> {
         let mut result = Vec::new();
         for entry in fs::read_dir(self.videos_dir())? {
@@ -131,7 +131,7 @@ impl EventStorage {
         Ok(self.list_files()?.iter().map(|f| f.size_bytes).sum())
     }
 
-    /// Прогноз в днях до автоматической очистки при текущем среднем расходе байт/сутки.
+    /// Estimate days until automatic cleanup at the current average byte/day rate.
     pub fn days_until_cleanup(&self, daily_bytes: u64) -> Option<f64> {
         if daily_bytes == 0 {
             return None;
@@ -187,8 +187,8 @@ impl EventStorage {
     }
 }
 
-/// Быстрая проверка MP4: присутствует ли атом `moov` (без него файл не открывается плеером).
-/// Метаданные пишем в начале файла (faststart), поэтому достаточно проверить заголовки файла.
+/// Quick MP4 check: whether the `moov` atom is present (without it, players cannot open the file).
+/// We write metadata at the start of the file (faststart), so checking the file headers is sufficient.
 pub fn has_mp4_moov(path: &Path) -> bool {
     let Ok(bytes) = fs::read(path) else {
         return false;

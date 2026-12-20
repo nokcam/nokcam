@@ -1,5 +1,5 @@
-//! Telegram Bot API: роли, приглашения, тревоги с кнопками и простая очередь (ТЗ, п. 5.5).
-//! Ядро общается с Telegram только через трейт `Transport`; в тестах используется локальный сервер.
+//! Telegram Bot API: roles, invites, alerts with buttons, and a simple queue (spec, section 5.5).
+//! The core talks to Telegram only through the `Transport` trait; tests use a local server.
 
 pub mod hub;
 #[cfg(test)]
@@ -20,7 +20,7 @@ const CALLBACK_CONFIRM: &str = "confirm";
 const CALLBACK_CLIP: &str = "clip";
 const CALLBACK_LIVE: &str = "live";
 
-/// Постоянная клавиатура управления под полем ввода (ТЗ, п. 5.5).
+/// Persistent control keyboard below the input field (spec, section 5.5).
 pub fn control_keyboard(role: Role) -> Value {
     let mut rows = vec![json!(["📸 Снимок", "📊 Статус", "🎥 Вживую"])];
     if role == Role::Full {
@@ -30,7 +30,7 @@ pub fn control_keyboard(role: Role) -> Value {
     json!({"keyboard": rows, "resize_keyboard": true})
 }
 
-/// Сохраняемое состояние бота: переживает опросы и перезапуск процесса.
+/// Persisted bot state: survives polling cycles and process restarts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BotSnapshot {
     pub owner_chat_id: i64,
@@ -39,15 +39,15 @@ pub struct BotSnapshot {
     pub alerts: Vec<AlertEvent>,
 }
 
-/// Ошибки взаимодействия с Bot API (ТЗ, п. 5.5 и 5.10).
+/// Bot API interaction errors (spec, sections 5.5 and 5.10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TelegramError {
-    /// HTTP 400/401/403 — повторять бессмысленно, фиксируем и сообщаем карточкой TG.
+    /// HTTP 400/401/403 — pointless to retry; log and report via a Telegram card.
     Fatal {
         status: u16,
         description: String,
     },
-    /// Сетевой сбой или 429/5xx — допускается повтор с паузой.
+    /// Network failure or 429/5xx — retry with backoff is allowed.
     Retryable {
         description: String,
     },
@@ -67,11 +67,11 @@ impl std::fmt::Display for TelegramError {
     }
 }
 
-/// Транспорт Bot API: принимает имя метода и JSON-тело, возвращает поле `result`.
+/// Bot API transport: takes a method name and JSON body, returns the `result` field.
 pub trait Transport: Send + Sync {
     fn call(&self, method: &str, payload: &Value) -> Result<Value, TelegramError>;
 
-    /// Отправка снимка с подписью и клавиатурой одним сообщением (multipart в HTTP, заглушка в моках).
+    /// Send a photo with caption and keyboard in one message (multipart over HTTP, stubbed in mocks).
     fn send_photo(
         &self,
         chat_id: i64,
@@ -87,7 +87,7 @@ pub trait Transport: Send + Sync {
     }
 }
 
-/// Параметры файла для multipart-загрузки в Bot API.
+/// File parameters for multipart upload to the Bot API.
 struct UploadFile<'a> {
     field_name: &'a str,
     file_name: &'a str,
@@ -95,7 +95,7 @@ struct UploadFile<'a> {
     bytes: &'a [u8],
 }
 
-/// Боевой HTTP-транспорт поверх `ureq` + `rustls` (без OpenSSL, подходит для Android 7).
+/// Production HTTP transport over `ureq` + `rustls` (no OpenSSL, suitable for Android 7).
 #[derive(Clone)]
 pub struct HttpTransport {
     agent: ureq::Agent,
@@ -103,7 +103,7 @@ pub struct HttpTransport {
     token: String,
 }
 
-/// Резолвер с адресом, полученным штатным API операционной системы; TLS SNI остаётся по домену из URL.
+/// Resolver using an address obtained via the OS's standard API; TLS SNI still uses the domain from the URL.
 #[derive(Debug)]
 struct PinnedResolver {
     ips: Vec<std::net::IpAddr>,
@@ -136,7 +136,7 @@ impl HttpTransport {
         Self::with_api_root_and_ip(api_root, token, None)
     }
 
-    /// Вариант с заранее разрешённым IPv4 от ОС (Android InetAddress обходит сбои getaddrinfo после смены Wi-Fi).
+    /// Variant with an OS-resolved IPv4 address (Android InetAddress avoids getaddrinfo failures after Wi-Fi switches).
     pub fn with_api_root_and_ip(
         api_root: impl Into<String>,
         token: impl Into<String>,
@@ -145,7 +145,7 @@ impl HttpTransport {
         Self::with_api_root_and_ips(api_root, token, resolved_ip.into_iter().collect())
     }
 
-    /// Вариант со списком заранее разрешённых IPv4 от ОС: перебираем все адреса Telegram по очереди.
+    /// Variant with a list of OS-resolved IPv4 addresses: tries all Telegram addresses in turn.
     pub fn with_api_root_and_ips(
         api_root: impl Into<String>,
         token: impl Into<String>,
@@ -218,7 +218,7 @@ impl HttpTransport {
         parse_api_response(&mut response)
     }
 
-    /// Отправить файл документом в канал/чат как резервную копию (без перекодирования Telegram, до 50 МБ).
+    /// Send a file as a document to a channel/chat as a backup (no Telegram re-encoding, up to 50 MB).
     pub fn send_document(
         &self,
         chat_id: i64,
@@ -240,7 +240,7 @@ impl HttpTransport {
         )
     }
 
-    /// Удалить служебное или устаревшее сообщение (если у бота есть права на удаление).
+    /// Delete a service or outdated message (if the bot has delete permissions).
     pub fn delete_message(&self, chat_id: i64, message_id: i64) -> Result<Value, TelegramError> {
         self.call(
             "deleteMessage",
@@ -248,7 +248,7 @@ impl HttpTransport {
         )
     }
 
-    /// Отправка видеоролика с подписью (ТЗ, п. 5.5 «Прислать ролик»).
+    /// Send a video clip with a caption (spec, section 5.5 "Send clip").
     pub fn send_video(
         &self,
         chat_id: i64,
@@ -269,7 +269,7 @@ impl HttpTransport {
         )
     }
 
-    /// Заменить превью-кадр на полноценный снимок в том же сообщении (`editMessageMedia`).
+    /// Replace the preview frame with a full-resolution photo in the same message (`editMessageMedia`).
     pub fn edit_photo_media(
         &self,
         chat_id: i64,
@@ -312,7 +312,7 @@ impl HttpTransport {
         parse_api_response(&mut response)
     }
 
-    /// Скачать голосовое сообщение через `getFile` + файловый endpoint Bot API.
+    /// Download a voice message via `getFile` + the Bot API file endpoint.
     pub fn download_voice(&self, file_id: &str) -> Result<Vec<u8>, TelegramError> {
         let info = self.call("getFile", &json!({"file_id": file_id}))?;
         let path = info
@@ -329,7 +329,7 @@ impl HttpTransport {
             })
     }
 
-    /// Быстрая проверка ключа и связи через `getMe` (для предполётной диагностики).
+    /// Quick token and connectivity check via `getMe` (for pre-flight diagnostics).
     pub fn ping(&self) -> Result<String, TelegramError> {
         let value = self.call("getMe", &json!({}))?;
         Ok(value
@@ -339,7 +339,7 @@ impl HttpTransport {
             .to_string())
     }
 
-    /// Регистрирует меню команд и краткое описание бота в Telegram (идемпотентно).
+    /// Registers the command menu and short bot description in Telegram (idempotent).
     pub fn configure_menu(&self) -> Result<(), TelegramError> {
         self.call(
             "setMyCommands",
@@ -365,8 +365,8 @@ impl HttpTransport {
         Ok(())
     }
 
-    /// Получить пачку обновлений `getUpdates` (long polling 15 с: Telegram отвечает сразу при событии,
-    /// а в простое не будит модем пустыми запросами; HTTP-таймаут клиента 40 с это покрывает).
+    /// Fetch a batch of updates via `getUpdates` (15s long polling: Telegram responds immediately on an event,
+    /// and doesn't wake the modem with empty requests when idle; the 40s client HTTP timeout covers this).
     pub fn get_updates(&self, offset: i64) -> Result<Vec<Update>, TelegramError> {
         let value = self.call("getUpdates", &json!({"offset": offset, "timeout": 15}))?;
         let arr = value
@@ -444,7 +444,7 @@ fn parse_api_response(
     Ok(parsed.get("result").cloned().unwrap_or(Value::Null))
 }
 
-/// Действие, для которого в Telegram выбирается целевое устройство (Б15).
+/// Action for which a target device is selected in Telegram (B15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetAction {
     Snapshot,
@@ -481,7 +481,7 @@ impl TargetAction {
     }
 }
 
-/// Действия, которые движок просит выполнить (в тестах проверяются напрямую).
+/// Actions the engine asks the caller to execute (checked directly in tests).
 #[derive(Debug, Clone, PartialEq)]
 pub enum BotAction {
     SendMessage {
@@ -571,12 +571,12 @@ pub enum BotAction {
     TargetCommand {
         chat_id: i64,
         action: TargetAction,
-        /// `"hub"` — головное устройство, иначе идентификатор камеры в реестре.
+        /// `"hub"` is the head unit; otherwise a camera ID in the registry.
         target: String,
-        /// Для сирены: `true` — включить на 30 с, `false` — выключить.
+        /// For the siren: `true` — turn on for 30s, `false` — turn off.
         start: bool,
         file_id: Option<String>,
-        /// Для снимка: `"back"` или `"front"`, если владелец выбрал конкретный объектив.
+        /// For a snapshot: `"back"` or `"front"` if the owner selected a specific lens.
         lens: Option<String>,
     },
     RequestLensPicker {
@@ -592,9 +592,9 @@ pub enum BotAction {
     ChangeSetting {
         chat_id: i64,
         target: String,
-        /// Имя параметра (`sensitivity`, `large_only`, `night_enabled`, `record_audio`, `siren_auto`, `tech_silent`, `switch_camera`).
+        /// Setting name (`sensitivity`, `large_only`, `night_enabled`, `record_audio`, `siren_auto`, `tech_silent`, `switch_camera`).
         key: String,
-        /// Новое значение или шаг изменения (например, `10` / `-10` для чувствительности).
+        /// New value or step delta (e.g. `10` / `-10` for sensitivity).
         value: Value,
         message_id: Option<i64>,
     },
@@ -671,13 +671,13 @@ pub fn build_target_picker(
     (text, json!({"inline_keyboard": rows}))
 }
 
-/// Настройки движка Telegram.
+/// Telegram engine configuration.
 #[derive(Debug, Clone)]
 pub struct BotConfig {
     pub place: String,
-    /// Окно слияния повторных событий в одно, миллисекунды (по умолчанию 60 с).
+    /// Merge window for repeated events into one alert, in milliseconds (default 60s).
     pub merge_window_ms: i64,
-    /// Пауза простой очереди перед следующим получателем, миллисекунды.
+    /// Simple queue delay before the next recipient, in milliseconds.
     pub queue_step_ms: i64,
 }
 
@@ -691,7 +691,7 @@ impl Default for BotConfig {
     }
 }
 
-/// Движок бота: хранит людей, приглашения и активные события.
+/// Bot engine: stores people, invites, and active events.
 pub struct BotEngine<T: Transport> {
     transport: T,
     config: BotConfig,
@@ -699,7 +699,7 @@ pub struct BotEngine<T: Transport> {
     people: Vec<Person>,
     invites: Vec<Invite>,
     alerts: Vec<AlertEvent>,
-    /// Ожидающие выбора камеры голосовые сообщения: chat_id → (file_id, получено в ms).
+    /// Voice messages awaiting camera selection: chat_id -> (file_id, received_at_ms).
     pending_voices: std::collections::HashMap<i64, (String, i64)>,
 }
 
@@ -751,7 +751,7 @@ impl<T: Transport> BotEngine<T> {
         &self.transport
     }
 
-    /// Обновить транспорт (свежий ключ бота и адреса после смены сети).
+    /// Update the transport (fresh bot token and addresses after a network change).
     pub fn set_transport(&mut self, transport: T) {
         self.transport = transport;
     }
@@ -760,7 +760,7 @@ impl<T: Transport> BotEngine<T> {
         &self.alerts
     }
 
-    /// Зарегистрировать активную тревогу из восстановленного состояния ядра без повторной отправки фото.
+    /// Register an active alert from restored core state without resending the photo.
     pub fn track_alert(&mut self, alert_id: &str, place: &str, started_at_ms: i64) {
         if self.alerts.iter().any(|a| a.id == alert_id) {
             return;
@@ -840,12 +840,12 @@ impl<T: Transport> BotEngine<T> {
         Ok(actions)
     }
 
-    /// Обработать пачку обновлений `getUpdates` и вернуть выполненные действия.
+    /// Process a batch of `getUpdates` updates and return the resulting actions.
     pub fn handle_updates(&mut self, updates: &[Update], now_ms: i64) -> Vec<BotAction> {
         let mut actions = Vec::new();
         for update in updates {
             if let Some(msg) = &update.message {
-                // Работаем только с личными чатами, группы игнорируем (ТЗ, п. 5.5).
+                // Only handle private chats; ignore groups (spec, section 5.5).
                 if msg.chat.kind != "private" {
                     continue;
                 }
@@ -1041,7 +1041,7 @@ impl<T: Transport> BotEngine<T> {
         let role = person.role;
         let name = person.display_name.clone();
 
-        // Панель настроек выбранного устройства: "n:sens:<delta>:<target>", "n:toggle:<key>:<target>", "n:switch:<target>".
+        // Settings panel for the selected device: "n:sens:<delta>:<target>", "n:toggle:<key>:<target>", "n:switch:<target>".
         if let Some(rest) = cb.data.strip_prefix("n:") {
             if role != Role::Full {
                 return;
@@ -1128,7 +1128,7 @@ impl<T: Transport> BotEngine<T> {
             return;
         }
 
-        // Выбор целевой камеры для команд пульта: "t:<action>:<hub|device_id>", "t:stop_siren:<target>", "t:cancel".
+        // Target camera selection for console commands: "t:<action>:<hub|device_id>", "t:stop_siren:<target>", "t:cancel".
         if let Some(rest) = cb.data.strip_prefix("t:") {
             let message_id = cb.message.as_ref().map(|m| m.message_id);
             if rest == "cancel" {
@@ -1285,7 +1285,7 @@ impl<T: Transport> BotEngine<T> {
             return;
         }
 
-        // Инлайн-тумблеры охраны по устройствам: "g:all:on", "g:all:off", "g:dev:<device_id>".
+        // Inline guard toggles per device: "g:all:on", "g:all:off", "g:dev:<device_id>".
         if let Some(rest) = cb.data.strip_prefix("g:") {
             if role != Role::Full {
                 return;
@@ -1387,7 +1387,7 @@ impl<T: Transport> BotEngine<T> {
                     callback_id: cb.id.clone(),
                     text: "Тревога подтверждена — запись идёт".to_string(),
                 });
-                // Сигнал не глохнет на одном человеке: остальные получают подтверждение (ТЗ, п. 5.5).
+                // The alert doesn't stop with one person: others get the confirmation too (spec, section 5.5).
                 for other in self.active_people(now_ms) {
                     if other.chat_id != person_chat_id && other.role != Role::NotifyOnly {
                         actions.push(BotAction::SendMessage {

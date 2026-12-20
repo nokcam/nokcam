@@ -1,5 +1,5 @@
-//! Утилита упаковки и подписи пакетов данных RAM (ТЗ, п. 4.7).
-//! Пример: cargo run -p nokcam_core --example sign_ram -- <data_dir> <out_dir> <seed_hex>
+//! Utility for packing and signing RAM data packages (spec, section 4.7).
+//! Example: cargo run -p nokcam_core --example sign_ram -- <data_dir> <out_dir> <seed_hex>
 
 use std::collections::BTreeMap;
 use std::env;
@@ -69,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(out_dir)?;
     let mut packages = BTreeMap::new();
 
-    // Каждый подкаталог data/ становится независимым пакетом.
+    // Each subdirectory under data/ becomes an independent package.
     for entry in fs::read_dir(data_dir)? {
         let path = entry?.path();
         if !path.is_dir() {

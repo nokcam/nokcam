@@ -1,9 +1,9 @@
-//! Защита от вскрытия и повреждения по акселерометру (ТЗ, п. 5.8).
-//! Все расчёты строго локальные: GPS и сеть не используются.
+//! Accelerometer-based tamper and damage detection (spec, 5.8).
+//! All calculations are strictly local: no GPS or network used.
 
 const GRAVITY: f32 = 9.81;
 const IMPACT_THRESHOLD: f32 = 14.0;
-const MOVE_ANGLE_COS: f32 = 0.82; // ~35° от исходной ориентации
+const MOVE_ANGLE_COS: f32 = 0.82; // ~35° from the initial orientation
 const MOVE_HOLD_MS: i64 = 1_500;
 const COOLDOWN_MS: i64 = 300_000;
 
@@ -32,7 +32,7 @@ impl TamperDetector {
             .unwrap_or(true)
     }
 
-    /// Обработка замера акселерометра (м/с², включая гравитацию).
+    /// Processes an accelerometer sample (m/s², including gravity).
     pub fn process_sample(&mut self, x: f32, y: f32, z: f32, now_ms: i64) -> Option<TamperKind> {
         if !x.is_finite() || !y.is_finite() || !z.is_finite() {
             return None;
@@ -42,7 +42,7 @@ impl TamperDetector {
             return None;
         }
         let Some((bx, by, bz)) = self.baseline else {
-            // Базовый вектор покоя запоминаем на первом замере после постановки на охрану.
+            // Record the resting baseline vector on the first sample after arming.
             self.baseline = Some((x / mag, y / mag, z / mag));
             return None;
         };
@@ -96,7 +96,7 @@ mod tests {
             det.process_sample(18.0, 0.0, GRAVITY, 100),
             Some(TamperKind::Impact)
         );
-        // Повторный удар в течение 5 минут не спамит.
+        // A repeated impact within 5 minutes does not spam events.
         assert_eq!(det.process_sample(20.0, 0.0, GRAVITY, 200), None);
     }
 
@@ -104,7 +104,7 @@ mod tests {
     fn sustained_tilt_triggers_moved_after_hold_time() {
         let mut det = TamperDetector::default();
         assert_eq!(det.process_sample(0.0, 0.0, GRAVITY, 0), None);
-        // Камеру наклонили на 90° (ось Z стала горизонтальной).
+        // Camera tilted by 90° (Z axis became horizontal).
         for t in (100..1_500).step_by(100) {
             assert_eq!(det.process_sample(GRAVITY, 0.0, 0.0, t), None);
         }

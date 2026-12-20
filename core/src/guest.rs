@@ -1,5 +1,5 @@
-//! Временные гостевые ссылки живого просмотра через VPS-хаб (Ветвь 2, задача Н2).
-//! Хранит активные сеансы в памяти процесса: при перезапуске VPS все гостевые ссылки истекают.
+//! Temporary guest live-view links via the VPS hub (Branch 2, task N2).
+//! Keeps active sessions in process memory: all guest links expire when the VPS restarts.
 
 use std::collections::HashMap;
 

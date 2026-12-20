@@ -1,6 +1,6 @@
-//! Подписанные пакеты тревог для офлайн-ретрансляции по Bluetooth без Wi-Fi и роутера (ТЗ, 3.4).
-//! Каждый пакет подписывается HMAC-SHA256 ключом системы, чтобы чужое устройство не могло
-//! внедрить ложную тревогу в mesh-цепочку.
+//! Signed alarm packets for offline Bluetooth relay without Wi-Fi or a router (spec, 3.4).
+//! Each packet is signed with HMAC-SHA256 using the system key so a foreign device
+//! cannot inject a false alarm into the mesh chain.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -54,7 +54,7 @@ fn compute_mac(secret: &str, packet: &UnsignedPacket<'_>) -> Result<String, Stri
     Ok(out)
 }
 
-/// Создать подписанный JSON-пакет тревоги для отправки по Bluetooth.
+/// Creates a signed JSON alarm packet for sending over Bluetooth.
 pub fn seal(
     registry: &crate::devices::DeviceRegistry,
     origin: &str,
@@ -100,7 +100,7 @@ pub fn seal(
     .map_err(|e| format!("Ошибка упаковки ретрансляции: {e}"))
 }
 
-/// Проверить подпись и целостность пакета, принятого по Bluetooth.
+/// Verifies the signature and integrity of a packet received over Bluetooth.
 pub fn verify_and_decode(
     secret: &str,
     expected_system_id: &str,
@@ -155,7 +155,7 @@ fn hex_to_bytes(s: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
-/// Подготовить base64-миниатюру к ретрансляции, проверяя лимит Bluetooth-пакета.
+/// Encodes a base64 thumbnail for relay, checking the Bluetooth packet size limit.
 pub fn thumbnail_to_b64(jpeg: &[u8]) -> Result<String, String> {
     let encoded = B64.encode(jpeg);
     if encoded.len() > MAX_THUMB_B64_LEN {

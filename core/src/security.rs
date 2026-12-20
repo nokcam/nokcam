@@ -1,10 +1,10 @@
-//! Защита от подбора пароля страницы и PIN (ТЗ, п. 5.15a).
-//! Нарастающая пауза после серии неверных попыток, без блокировки навсегда.
+//! Brute-force protection for the web page password and PIN (spec, section 5.15a).
+//! Progressive delay after consecutive failed attempts, without permanent lockout.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LockoutDecision {
     Allowed,
-    /// Слишком рано повторять — показать честный таймер ожидания.
+    /// Too early to retry — show an honest countdown timer.
     Wait {
         remaining_ms: i64,
     },
@@ -38,7 +38,7 @@ impl RateLimiter {
         }
     }
 
-    /// Зафиксировать неверную попытку. Возвращает длительность новой паузы (0 — ещё без паузы).
+    /// Record a failed attempt. Returns the new delay duration (0 — no delay yet).
     pub fn record_failure(&mut self, now_ms: i64) -> i64 {
         self.consecutive_failures += 1;
         if self.consecutive_failures <= self.max_free_attempts {
@@ -53,7 +53,7 @@ impl RateLimiter {
         pause
     }
 
-    /// Успешный вход сбрасывает счётчик ошибок.
+    /// A successful login resets the failure counter.
     pub fn record_success(&mut self) {
         self.consecutive_failures = 0;
         self.locked_until_ms = None;
