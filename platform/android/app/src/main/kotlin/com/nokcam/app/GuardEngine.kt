@@ -299,12 +299,23 @@ object GuardEngine {
         }
         cameraController?.onCameraError = { error ->
             val tk = SecretStore(app).getToken()
+            val diagPrefs = app.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
             val ownerId = app.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
             if (tk != null && ownerId != 0L) {
                 ioExecutor.execute {
                     if (error != null) {
-                        sendTg(app, tk, ownerId, "📷 Сбой камеры ($error) на «${android.os.Build.MODEL}» — пробуем переподключиться автоматически. Если ошибка повторится, откройте приложение один раз.", tech = true)
-                    } else {
+                        // Rate-limit camera error alerts: a stuck HAL on OxygenOS/HyperOS can flap every 3 s.
+                        val now = System.currentTimeMillis()
+                        val lastNotif = diagPrefs.getLong("last_camera_error_notif_ms", 0L)
+                        if (now - lastNotif > 30 * 60_000L) {
+                            diagPrefs.edit()
+                                .putLong("last_camera_error_notif_ms", now)
+                                .putBoolean("camera_error_notified", true)
+                                .apply()
+                            sendTg(app, tk, ownerId, "📷 Сбой камеры ($error) на «${android.os.Build.MODEL}» — пробуем переподключиться автоматически. Если ошибка повторится, откройте приложение один раз.", tech = true)
+                        }
+                    } else if (diagPrefs.getBoolean("camera_error_notified", false)) {
+                        diagPrefs.edit().putBoolean("camera_error_notified", false).apply()
                         sendTg(app, tk, ownerId, "✅ Камера на «${android.os.Build.MODEL}» восстановлена после сбоя.", tech = true)
                     }
                 }
@@ -1923,8 +1934,9 @@ object GuardEngine {
                             Log.i("nokcam", "P2P до хаба молчал, но хаб найден в локальной Wi-Fi — остаёмся камерой")
                             return@execute
                         }
-                        if (!networkStable || !EmergencyCellular.hasInternet(ctx)) {
-                            Log.i("nokcam", "Хаб молчит >45 с, но сеть нестабильна или нет интернета — откладываем смену роли")
+                        val hasLan = isOnWifi(ctx) || HotspotManager.currentNetwork != null
+                        if (!networkStable || (!hasLan && !EmergencyCellular.hasInternet(ctx))) {
+                            Log.i("nokcam", "Хаб молчит >45 с, но локальная сеть и интернет недоступны — откладываем смену роли")
                             return@execute
                         }
                         val localId = prefs.getString("device_id", "").orEmpty().orEmpty()
@@ -2795,6 +2807,8 @@ object GuardEngine {
     )
 
     @Volatile private var lowBatterySleep = false
+    @Volatile private var proactiveHandoverInFlight = false
+    @Volatile private var lastProactiveHandoverAtMs = 0L
     fun isLowBatterySleep(): Boolean = lowBatterySleep
 
     /** Deep sleep at <=20% on battery or weak cable; wake at >=35% (level-first policy in core).
@@ -2822,6 +2836,26 @@ object GuardEngine {
         val sleeping = NativeBridge.evaluateLowBatterySleep(
             pwr.hasBattery, pwr.levelPct, pwr.plugged, pwr.insufficient, lowBatterySleep,
         )
+        // Proactive handover before deep sleep: if the hub is draining toward the 20% floor (21..35%),
+        // pass command to a healthier reachable camera while we are still online and responsive.
+        val isHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .getString("local_role", "Hub") == "Hub"
+        if (isHub && pwr.hasBattery && (!pwr.plugged || pwr.insufficient) &&
+            pwr.levelPct in 21..35 &&
+            !lowBatterySleep && !proactiveHandoverInFlight &&
+            System.currentTimeMillis() - lastProactiveHandoverAtMs > 10 * 60_000L
+        ) {
+            proactiveHandoverInFlight = true
+            ioExecutor.execute {
+                try {
+                    maybeProactiveHandover(ctx, pwr.levelPct)
+                } catch (e: Exception) {
+                    Log.w("nokcam", "Упреждающая передача управления не удалась: ${e.message}", e)
+                } finally {
+                    proactiveHandoverInFlight = false
+                }
+            }
+        }
         if (sleeping && !lowBatterySleep) {
             lowBatterySleep = true
             prefs.edit()
@@ -2850,6 +2884,53 @@ object GuardEngine {
             }
         } else if (!sleeping && lowBatterySleep) {
             onPowerRestored(ctx)
+        }
+    }
+
+    /** Picks the best reachable camera (plugged or >5% more charge) and hands over command before sleep. */
+    private fun maybeProactiveHandover(ctx: Context, levelPct: Int) {
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        val localId = prefs.getString("device_id", "").orEmpty()
+        val state = org.json.JSONObject(NativeBridge.homeStateJson())
+        val devices = state.optJSONArray("devices") ?: return
+        val orderArr = org.json.JSONObject(NativeBridge.getHubSyncJson()).optJSONArray("successor_order")
+        val order = (0 until (orderArr?.length() ?: 0)).map { orderArr!!.optString(it) }
+        var best: org.json.JSONObject? = null
+        var bestScore = Int.MIN_VALUE
+        for (i in 0 until devices.length()) {
+            val d = devices.optJSONObject(i) ?: continue
+            val id = d.optString("id")
+            if (id == localId || d.optString("role") != "Camera" || !d.optBoolean("online")) continue
+            val tel = d.optJSONObject("telemetry")
+            val plugged = tel?.optBoolean("plugged") == true
+            val batt = tel?.optInt("battery_pct", -1) ?: -1
+            if (!plugged && (batt < 0 || batt < levelPct + 5)) continue
+            // Prefer mains-powered peers, then higher battery, then seniority in successor_order.
+            val rank = order.indexOf(id).let { if (it < 0) 99 else it }
+            val score = (if (plugged) 1_000 else 0) + batt * 2 - rank
+            if (score > bestScore) {
+                bestScore = score
+                best = d
+            }
+        }
+        val target = best ?: return
+        val targetId = target.optString("id")
+        val targetName = target.optString("name", targetId)
+        lastProactiveHandoverAtMs = System.currentTimeMillis()
+        Log.i("nokcam", "Заряд $levelPct % — упреждающе передаём управление узлу $targetId")
+        val res = transferHubTo(ctx, targetId)
+        if (res.optBoolean("ok")) {
+            val tk = SecretStore(ctx).getToken()
+            val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+            if (tk != null && ownerId != 0L) {
+                sendTg(
+                    ctx, tk, ownerId,
+                    "🔋 Заряд $levelPct % — управление системой передано узлу «$targetName» до засыпания. Это устройство продолжает снимать локально до 20 %.",
+                    tech = true,
+                )
+            }
+        } else {
+            Log.w("nokcam", "Передача управления узлу $targetId не удалась: ${res.optString("error")}")
         }
     }
 
