@@ -213,6 +213,7 @@ class CameraController(
                 activeCamera = bindPipeline(provider)
                 cameraErrorAttempts = 0
                 observeCameraState(activeCamera!!)
+                DiagLog.event("camera_start")
             } catch (e: Exception) {
                 Log.e("nokcam", "Не удалось запустить камеру", e)
                 scheduleCameraRecovery("bind_exception: ${e.javaClass.simpleName}")
@@ -375,6 +376,7 @@ class CameraController(
     fun recordingStartedAtMs(): Long = videoRecorder.recordingStartedAtMs
 
     fun stop() {
+        DiagLog.event("camera_stop")
         cameraRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         cameraRetryRunnable = null
         observedCamera?.cameraInfo?.cameraState?.removeObservers(lifecycleOwner)

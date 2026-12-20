@@ -47,10 +47,12 @@ object PerimeterManager {
                 HotspotManager.startHosting(ctx, ssid, pass, onCredentials = { creds ->
                     val p = ctx.getSharedPreferences("nokcam_hotspot", Context.MODE_PRIVATE)
                     p.edit().putInt("host_started_count", p.getInt("host_started_count", 0) + 1).apply()
+                    DiagLog.event("ap_host_start", JSONObject().put("ssid_hash", DiagLog.hashIdentifier(creds.optString("ssid"))))
                     Log.i(TAG, "Аварийная сеть ${creds.optString("ssid")} готова, ожидаем камеры")
                 }, onFailed = {
                     val p = ctx.getSharedPreferences("nokcam_hotspot", Context.MODE_PRIVATE)
                     p.edit().putInt("host_failed_count", p.getInt("host_failed_count", 0) + 1).apply()
+                    DiagLog.event("ap_host_failed")
                 })
             } else {
                 Log.i(TAG, "Роутер молчит, но подъём сети закреплён за первым живым преемником")
@@ -72,9 +74,11 @@ object PerimeterManager {
                         ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != false
                 ) {
                     internetAvailable = true
-                    if (routerLostAtMs > 0L) {
-                        Log.i(TAG, "Роутер вернулся в сеть после ${(System.currentTimeMillis() - routerLostAtMs) / 1000} с")
-                    }
+                if (routerLostAtMs > 0L) {
+                    val downSec = (System.currentTimeMillis() - routerLostAtMs) / 1000
+                    Log.i(TAG, "Роутер вернулся в сеть после $downSec с")
+                    DiagLog.event("router_recovered", JSONObject().put("down_sec", downSec))
+                }
                     routerLostAtMs = 0L
                     handler.removeCallbacks(failoverCheck)
                 }
@@ -93,6 +97,7 @@ object PerimeterManager {
                 internetAvailable = false
                 if (routerLostAtMs == 0L) {
                     routerLostAtMs = System.currentTimeMillis()
+                    DiagLog.event("router_lost", JSONObject().put("source", "onLost"))
                     Log.w(TAG, "Wi-Fi роутер пропал — начинаем 10-минутную паузу (тревоги страхует Bluetooth)")
                     handler.postDelayed(failoverCheck, ROUTER_GRACE_MS)
                 }

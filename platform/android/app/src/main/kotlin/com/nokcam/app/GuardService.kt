@@ -30,6 +30,7 @@ class GuardService : Service() {
     override fun onCreate() {
         super.onCreate()
         GuardEngine.init(applicationContext)
+        DiagLog.event("service_start")
         acquireLocks()
         GuardWatchdog.ensureWakeOnChargeJob(applicationContext)
         GuardWatchdog.schedule(applicationContext)
@@ -72,6 +73,7 @@ class GuardService : Service() {
     }
 
     override fun onDestroy() {
+        DiagLog.event("service_stop")
         PerimeterManager.stop(applicationContext)
         try { unregisterReceiver(powerReceiver) } catch (e: IllegalArgumentException) { android.util.Log.w("nokcam", "Ресивер питания уже снят", e) }
         wakeLock?.let { if (it.isHeld) it.release() }

@@ -213,6 +213,7 @@ object GuardEngine {
 
     @Synchronized
     fun init(context: Context) {
+        DiagLog.init(context)
         if (started) return
         val app = context.applicationContext
         appContext = app
@@ -298,6 +299,11 @@ object GuardEngine {
             maybeSendEventVideoToTelegram(app, alertId, file)
         }
         cameraController?.onCameraError = { error ->
+            if (error != null) {
+                DiagLog.event("camera_error", org.json.JSONObject().put("error", error))
+            } else {
+                DiagLog.event("camera_recovered")
+            }
             val tk = SecretStore(app).getToken()
             val diagPrefs = app.getSharedPreferences("nokcam_power", Context.MODE_PRIVATE)
             val ownerId = app.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
@@ -1242,6 +1248,13 @@ object GuardEngine {
             .apply()
         onSteppedDownToCamera(ctx)
         Log.i("nokcam", "Управление передано узлу $targetDeviceId (эпоха $newEpoch)")
+        DiagLog.event(
+            "hub_transfer",
+            org.json.JSONObject()
+                .put("target", targetDeviceId)
+                .put("from_epoch", oldEpoch)
+                .put("to_epoch", newEpoch),
+        )
         return org.json.JSONObject().put("ok", true).put("epoch", newEpoch)
     }
 
@@ -1326,6 +1339,16 @@ object GuardEngine {
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
                 lastNetworkChangeAtMs = System.currentTimeMillis()
+                val transport = runCatching {
+                    val caps = cm.getNetworkCapabilities(network)
+                    when {
+                        caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true -> "wifi"
+                        caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "cellular"
+                        caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "ethernet"
+                        else -> "other"
+                    }
+                }.getOrDefault("unknown")
+                DiagLog.event("net_available", org.json.JSONObject().put("transport", transport))
                 Log.i("nokcam", "Сеть изменилась (onAvailable) — уведомляем iroh и обновим P2P-адреса через 3 с")
                 ioExecutor.execute { P2pTransport.notifyNetworkChange() }
                 mainHandler.postDelayed({
@@ -1345,6 +1368,7 @@ object GuardEngine {
 
             override fun onLost(network: android.net.Network) {
                 lastNetworkChangeAtMs = System.currentTimeMillis()
+                DiagLog.event("net_lost")
                 Log.i("nokcam", "Сеть потеряна (onLost) — уведомляем iroh для переключения на живой путь, роль узла не меняем")
                 ioExecutor.execute { P2pTransport.notifyNetworkChange() }
             }
@@ -1653,6 +1677,7 @@ object GuardEngine {
     /** Sends a Telegram message: technical notifications can be sent silently (no sound). */
     private fun sendTg(ctx: Context, token: String, chatId: Long, text: String, tech: Boolean = false): Boolean {
         val silent = tech && ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getBoolean("tech_silent", true)
+        if (tech) DiagLog.event("tech_tg", org.json.JSONObject().put("text", text))
         try { NativeBridge.enqueueWebhooks("nokcam", text, if (tech) "normal" else "urgent") } catch (_: Exception) {}
         return NativeBridge.sendTelegramMessage(token, chatId, text, silent)
     }
@@ -2862,6 +2887,13 @@ object GuardEngine {
                 .putBoolean("low_battery_sleep", true)
                 .putLong("outage_started_ms", System.currentTimeMillis())
                 .apply()
+            DiagLog.event(
+                "power_sleep",
+                org.json.JSONObject()
+                    .put("level_pct", pwr.levelPct)
+                    .put("plugged", pwr.plugged)
+                    .put("insufficient", pwr.insufficient),
+            )
             stopCamera()
             GuardService.start(ctx) // recreate the notification and release the WakeLock
             val token = SecretStore(ctx).getToken()
@@ -2952,6 +2984,10 @@ object GuardEngine {
         }
         val since = prefs.getLong("outage_started_ms", 0L)
         prefs.edit().putBoolean("low_battery_sleep", false).apply()
+        DiagLog.event(
+            "power_wake",
+            org.json.JSONObject().put("slept_ms", if (since > 0) System.currentTimeMillis() - since else 0L),
+        )
         // Re-acquire the CPU/Wi-Fi locks immediately instead of waiting up to 15 min for the watchdog.
         GuardService.start(ctx)
         val armed = ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("guard_armed", false)

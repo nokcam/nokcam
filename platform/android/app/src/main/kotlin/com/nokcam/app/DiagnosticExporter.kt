@@ -41,6 +41,18 @@ object DiagnosticExporter {
                 val logs = readLogcatTail(300)
                 zip.write(redact(logs, token).toByteArray())
                 zip.closeEntry()
+
+                // Persistent on-device logs survive reboots and network loss; redact line by line.
+                val eventsDir = File(context.filesDir, "events")
+                for (name in listOf("diag.jsonl", "diag.jsonl.1", "journal.jsonl", "peer_health.json")) {
+                    val file = File(eventsDir, name)
+                    if (!file.isFile) continue
+                    zip.putNextEntry(ZipEntry(name))
+                    file.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                        lines.forEach { line -> zip.write((redact(line, token) + "\n").toByteArray(Charsets.UTF_8)) }
+                    }
+                    zip.closeEntry()
+                }
             }
 
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", zipFile)
@@ -78,6 +90,7 @@ object DiagnosticExporter {
         if (!token.isNullOrBlank()) out = out.replace(token, "[redacted]")
         out = out.replace(Regex("\\b\\d{6,12}:[A-Za-z0-9_-]{30,}\\b"), "[redacted]")
         out = out.replace(Regex("(?i)(pin|token|password|chat_id)[=: ]+\\S+"), "$1=[redacted]")
+        out = out.replace(Regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d+)?\\b"), "[redacted_ip]")
         return out
     }
 }
