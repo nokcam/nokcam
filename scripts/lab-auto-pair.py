@@ -46,10 +46,13 @@ def adb(adb_path: str, serial: str, *args: str) -> str:
     return proc.stdout.strip()
 
 
+SENSITIVE_PARTS = ("token", "secret", "credential", "password", "private_key", "api_key")
+
+
 def redact_secrets(value):
     if isinstance(value, dict):
         return {
-            k: ("<redacted>" if k in {"shared_secret", "secret", "token"} else redact_secrets(v))
+            k: ("<redacted>" if any(part in k.lower() for part in SENSITIVE_PARTS) else redact_secrets(v))
             for k, v in value.items()
         }
     if isinstance(value, list):
