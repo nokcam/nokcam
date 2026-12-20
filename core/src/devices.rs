@@ -1070,7 +1070,30 @@ impl DeviceRegistry {
                 manual_pin: manual_hub_id == Some(peer.id.as_str()),
             });
         }
-        let ranked = rank_successor_candidates(&candidates, incumbent);
+        let mut ranked = rank_successor_candidates(&candidates, incumbent);
+        // Dampen runner-up churn too: keep the current rank-1 unless a challenger beats it by >=800 points.
+        if ranked.len() > 1 && ranked.first() == self.successor_order.first() {
+            if let Some(prev_second) = self.successor_order.get(1) {
+                let new_second = &ranked[1];
+                if prev_second != new_second {
+                    let prev_score = candidates
+                        .iter()
+                        .find(|c| &c.device_id == prev_second)
+                        .map(score_successor)
+                        .unwrap_or(i64::MIN / 2);
+                    let new_score = candidates
+                        .iter()
+                        .find(|c| &c.device_id == new_second)
+                        .map(score_successor)
+                        .unwrap_or(i64::MIN / 2);
+                    if prev_score > i64::MIN / 4 && new_score < prev_score + 800 {
+                        if let Some(pos) = ranked.iter().position(|id| id == prev_second) {
+                            ranked.swap(1, pos);
+                        }
+                    }
+                }
+            }
+        }
         if ranked != self.successor_order {
             self.successor_order = ranked;
             return true;
