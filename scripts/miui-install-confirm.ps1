@@ -1,6 +1,6 @@
-﻿# Общий помощник установки APK через ADB с автоподтверждением диалога MIUI / HyperOS.
-# На HyperOS кнопка «Установить» заблокирована первые секунды обратного отсчёта (enabled="false"),
-# поэтому ждём активную семантическую кнопку в XML, а не нажимаем вслепую по старому ID.
+﻿# Shared helper for installing an APK via ADB with automatic confirmation of the MIUI / HyperOS dialog.
+# On HyperOS, the "Install" button is disabled for the first few countdown seconds (enabled="false"),
+# so we wait for an enabled semantic button in the UI XML instead of blindly tapping a stale ID.
 
 function Get-NodeBoundsCenter {
     param([string]$NodeXml)
@@ -19,7 +19,7 @@ function Invoke-MiuiAdbInstall {
         [int]$TimeoutSeconds = 90
     )
 
-    # Будим экран и снимаем незащищённый кейгард: иначе HyperOS прячет диалог USB-установки.
+    # Wake the screen and dismiss the unsecured keyguard: otherwise HyperOS hides the USB install dialog.
     & $AdbPath -s $Serial shell input keyevent 224 | Out-Null
     & $AdbPath -s $Serial shell wm dismiss-keyguard | Out-Null
     & $AdbPath -s $Serial shell svc power stayon usb | Out-Null
@@ -37,7 +37,7 @@ function Invoke-MiuiAdbInstall {
         if (-not $needConfirmChecked) {
             $needConfirm = ((& $AdbPath -s $Serial shell settings get global adb_install_need_confirm 2>$null) -join "").Trim()
             if ($needConfirm -eq "1") {
-                Write-Host "Подсказка: на устройстве включено подтверждение USB-установки (adb_install_need_confirm=1)."
+                Write-Host "Hint: USB install confirmation is enabled on the device (adb_install_need_confirm=1)."
             }
             $needConfirmChecked = $true
         }
@@ -63,7 +63,7 @@ function Invoke-MiuiAdbInstall {
                             if ($pos) {
                                 & $AdbPath -s $Serial shell input tap $pos[0] $pos[1] | Out-Null
                                 $tapped = $true
-                                Write-Host "MIUI/HyperOS: диалог установки подтверждён автоматически"
+                                Write-Host "MIUI/HyperOS: install dialog confirmed automatically"
                                 break
                             }
                         }
@@ -77,16 +77,16 @@ function Invoke-MiuiAdbInstall {
     if (-not $proc.WaitForExit(10000)) {
         $proc.Kill()
         Remove-Item $outFile, $errFile -Force -ErrorAction SilentlyContinue
-        throw "Установка зависла дольше $TimeoutSeconds с"
+        throw "Installation hung for more than $TimeoutSeconds s"
     }
     & $AdbPath -s $Serial shell rm -f $remoteUi | Out-Null
     $result = ((Get-Content $outFile -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content $errFile -Raw -ErrorAction SilentlyContinue)).Trim()
     Remove-Item $outFile, $errFile -Force -ErrorAction SilentlyContinue
     if ($result -notmatch "Success") {
         if ($result -match "INSTALL_FAILED_USER_RESTRICTED") {
-            throw "MIUI/HyperOS отклонила установку без подтверждения. На телефоне один раз: Настройки → Расширенные настройки → Для разработчиков → «Установка через USB» (и «Отладка по USB (настройки безопасности)») → включить для nokcam. После этого диалог больше не появляется."
+            throw "MIUI/HyperOS rejected the unconfirmed install. On the phone once: Settings → Additional settings → Developer options → 'Install via USB' (and 'USB debugging (Security settings)') → enable for nokcam. After that, the dialog no longer appears."
         }
-        throw "Установка не выполнена: $result"
+        throw "Installation failed: $result"
     }
-    Write-Host "Установлено: $ApkPath"
+    Write-Host "Installed: $ApkPath"
 }

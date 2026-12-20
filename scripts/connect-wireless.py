@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Подключение к Android 11+ по беспроводной отладке с автопоиском порта через mDNS.
+"""Connect to Android 11+ wireless debugging with automatic mDNS port discovery.
 
-На MIUI / HyperOS порт беспроводной отладки меняется после каждого перезапуска adbd,
-а сам adbd засыпает при выключенном экране. Скрипт находит актуальный порт `_adb-tls-connect._tcp`
-через `adb mdns services` и включает удержание экрана при питании от USB.
+On MIUI / HyperOS, the wireless debugging port changes every time adbd restarts,
+and adbd itself sleeps when the screen turns off. The script finds the current `_adb-tls-connect._tcp`
+port via `adb mdns services` and enables keep-awake while plugged into USB.
 
-Пример:
+Examples:
   python scripts/connect-wireless.py --ip 192.168.137.185
   python scripts/connect-wireless.py --serial ecc9ecb1
 """
@@ -35,7 +35,7 @@ def find_mdns_endpoint(adb_path: str, ip: str | None, serial: str | None) -> str
         if "_adb-tls-connect._tcp" not in line:
             continue
         if serial:
-            # Имя службы начинается с adb-<serial>- (например, adb-ecc9ecb1-XXXX._adb-tls-connect._tcp)
+            # Service name starts with adb-<serial>- (e.g. adb-ecc9ecb1-XXXX._adb-tls-connect._tcp)
             if not re.search(rf"\badb-{re.escape(serial)}-", line):
                 continue
         elif ip and f"{ip}:" not in line:
@@ -47,38 +47,38 @@ def find_mdns_endpoint(adb_path: str, ip: str | None, serial: str | None) -> str
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Автоподключение к беспроводной отладке по mDNS")
+    parser = argparse.ArgumentParser(description="Auto-connect to wireless debugging via mDNS")
     target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("--ip", help="IP-адрес телефона в локальной сети или хот-споте")
-    target.add_argument("--serial", help="Серийный номер устройства (adb-номер) для поиска по mDNS без знания IP")
-    parser.add_argument("--adb", default="adb", help="Путь к adb.exe")
-    parser.add_argument("--no-keep-awake", action="store_true", help="Не менять настройки удержания экрана")
+    target.add_argument("--ip", help="Phone IP address on the local network or hotspot")
+    target.add_argument("--serial", help="Device serial number (adb ID) for mDNS discovery without knowing the IP")
+    parser.add_argument("--adb", default="adb", help="Path to adb.exe")
+    parser.add_argument("--no-keep-awake", action="store_true", help="Do not change screen keep-awake settings")
     args = parser.parse_args()
 
     endpoint = find_mdns_endpoint(args.adb, args.ip, args.serial)
     if not endpoint:
         target_desc = args.ip or args.serial
         print(
-            f"Порт _adb-tls-connect для {target_desc} не найден по mDNS. "
-            "Разблокируйте экран телефона один раз и повторите команду.",
+            f"_adb-tls-connect port for {target_desc} not found via mDNS. "
+            "Unlock the phone screen once and re-run the command.",
             file=sys.stderr,
         )
         return 1
 
     print(adb(args.adb, "connect", endpoint))
     serial = endpoint
-    # Разбудить экран и снять незащищённый кейгард после подключения.
+    # Wake the screen and dismiss the unsecured keyguard after connecting.
     adb(args.adb, "-s", serial, "shell", "input", "keyevent", "224")
     adb(args.adb, "-s", serial, "shell", "wm", "dismiss-keyguard")
 
     if not args.no_keep_awake:
-        # Не давать MIUI/HyperOS усыплять отладку при подключённом питании и держать экран дольше.
+        # Prevent MIUI/HyperOS from sleeping debugging while plugged in, and keep the screen on longer.
         adb(args.adb, "-s", serial, "shell", "settings", "put", "global", "stay_on_while_plugged_in", "3")
         adb(args.adb, "-s", serial, "shell", "settings", "put", "system", "screen_off_timeout", "600000")
         adb(args.adb, "-s", serial, "shell", "settings", "put", "global", "wifi_sleep_policy", "2")
         adb(args.adb, "-s", serial, "shell", "svc", "power", "stayon", "true")
 
-    print(f"Готово: {serial}")
+    print(f"Done: {serial}")
     return 0
 
 

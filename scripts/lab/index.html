@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>nokcam — диагностика связи</title>
+  <title>nokcam — connectivity diagnostics</title>
   <style>
     :root { color-scheme: dark; --bg: #0b0f12; --card: #141a20; --line: #26313b; --fg: #e6edf3; --muted: #8b98a5; --ok: #3fb950; --err: #f85149; --accent: #58a6ff; }
     * { box-sizing: border-box; }
@@ -36,83 +36,83 @@
 </head>
 <body>
   <header>
-    <h1>Диагностический стенд nokcam</h1>
-    <div class="notice">Поток идёт напрямую с камеры телефона на этот экран по Wi-Fi. Камера и микрофон компьютера не используются и не запрашиваются.</div>
+    <h1>nokcam diagnostic bench</h1>
+    <div class="notice">The stream goes directly from the phone camera to this screen over Wi-Fi. The PC's camera and microphone are not used or requested.</div>
   </header>
 
   <div class="grid">
     <section class="card" data-idx="0">
-      <h2>📱 POCO F5 (головное устройство)</h2>
+      <h2>📱 POCO F5 (hub device)</h2>
       <div class="row">
-        <input class="host" value="192.168.31.106" spellcheck="false" aria-label="IP POCO F5">
-        <input class="port" value="47833" inputmode="numeric" aria-label="Порт POCO F5">
+        <input class="host" value="192.168.31.106" spellcheck="false" aria-label="POCO F5 IP">
+        <input class="port" value="47833" inputmode="numeric" aria-label="POCO F5 port">
       </div>
       <div class="row">
         <button class="primary act-stream">▶ MJPEG</button>
         <button class="primary act-webrtc">⚡ WebRTC</button>
         <button class="primary act-h264">🎬 H.264 (P2P)</button>
-        <button class="act-probe">Канал</button>
-        <button class="act-stop">Остановить</button>
+        <button class="act-probe">Probe</button>
+        <button class="act-stop">Stop</button>
       </div>
       <div class="screen">
-        <img alt="Поток MJPEG">
+        <img alt="MJPEG stream">
         <video autoplay playsinline muted style="width:100%;height:100%;object-fit:contain;display:none;background:#000;transition:transform .15s"></video>
         <canvas class="h264-canvas"></canvas>
-        <div class="placeholder">Эфир ещё не открыт</div>
+        <div class="placeholder">Stream not opened yet</div>
         <div class="badge" hidden></div>
       </div>
       <div class="row player-bar" style="margin-top:8px">
-        <button class="act-mute" title="Звук">🔇</button>
-        <input class="vol" type="range" min="0" max="100" value="80" style="flex:1" title="Громкость">
-        <button class="act-rotate" title="Повернуть на 90°">↻</button>
-        <button class="act-fs" title="На весь экран">⛶</button>
+        <button class="act-mute" title="Sound">🔇</button>
+        <input class="vol" type="range" min="0" max="100" value="80" style="flex:1" title="Volume">
+        <button class="act-rotate" title="Rotate 90°">↻</button>
+        <button class="act-fs" title="Fullscreen">⛶</button>
       </div>
-      <div class="status">Статус: <span class="st">не проверен</span></div>
-      <pre class="log">Нажмите «Проверить канал» или «Открыть эфир».</pre>
+      <div class="status">Status: <span class="st">not checked</span></div>
+      <pre class="log">Click "Probe" or open a stream.</pre>
     </section>
 
     <section class="card" data-idx="1">
-      <h2>📷 POCO F3 (камера)</h2>
+      <h2>📷 POCO F3 (camera)</h2>
       <div class="row">
-        <input class="host" value="192.168.31.108" spellcheck="false" aria-label="IP POCO F3">
-        <input class="port" value="47833" inputmode="numeric" aria-label="Порт POCO F3">
+        <input class="host" value="192.168.31.108" spellcheck="false" aria-label="POCO F3 IP">
+        <input class="port" value="47833" inputmode="numeric" aria-label="POCO F3 port">
       </div>
       <div class="row">
         <button class="primary act-stream">▶ MJPEG</button>
         <button class="primary act-webrtc">⚡ WebRTC</button>
         <button class="primary act-h264">🎬 H.264 (P2P)</button>
-        <button class="act-probe">Канал</button>
-        <button class="act-stop">Остановить</button>
+        <button class="act-probe">Probe</button>
+        <button class="act-stop">Stop</button>
       </div>
       <div class="screen">
-        <img alt="Поток MJPEG">
+        <img alt="MJPEG stream">
         <video autoplay playsinline muted style="width:100%;height:100%;object-fit:contain;display:none;background:#000;transition:transform .15s"></video>
         <canvas class="h264-canvas"></canvas>
-        <div class="placeholder">Эфир ещё не открыт</div>
+        <div class="placeholder">Stream not opened yet</div>
         <div class="badge" hidden></div>
       </div>
       <div class="row player-bar" style="margin-top:8px">
-        <button class="act-mute" title="Звук">🔇</button>
-        <input class="vol" type="range" min="0" max="100" value="80" style="flex:1" title="Громкость">
-        <button class="act-rotate" title="Повернуть на 90°">↻</button>
-        <button class="act-fs" title="На весь экран">⛶</button>
+        <button class="act-mute" title="Sound">🔇</button>
+        <input class="vol" type="range" min="0" max="100" value="80" style="flex:1" title="Volume">
+        <button class="act-rotate" title="Rotate 90°">↻</button>
+        <button class="act-fs" title="Fullscreen">⛶</button>
       </div>
-      <div class="status">Статус: <span class="st">не проверен</span></div>
-      <pre class="log">Нажмите «Проверить канал» или «Открыть эфир».</pre>
+      <div class="status">Status: <span class="st">not checked</span></div>
+      <pre class="log">Click "Probe" or open a stream.</pre>
     </section>
 
     <section class="card" id="pc-card">
-      <h2>💻 Этот компьютер (симулятор камеры)</h2>
+      <h2>💻 This PC (camera simulator)</h2>
       <div class="row">
-        <button class="primary" id="pc-toggle">▶ Запустить камеру ПК</button>
-        <button id="pc-refresh">Обновить статус узла</button>
+        <button class="primary" id="pc-toggle">▶ Start PC camera</button>
+        <button id="pc-refresh">Refresh node status</button>
       </div>
       <div class="screen">
         <canvas id="pc-canvas" width="640" height="360" style="display:block;width:100%;height:100%;object-fit:contain"></canvas>
         <div class="badge" id="pc-badge" hidden></div>
       </div>
-      <div class="status">Узел ПК: <span id="pc-status" class="st">не запущен</span></div>
-      <pre class="log" id="pc-log">Запустите lab_peer (cargo run -p nokcam_core --example lab_peer). Веб-камера ноутбука не используется.</pre>
+      <div class="status">PC node: <span id="pc-status" class="st">not running</span></div>
+      <pre class="log" id="pc-log">Start lab_peer (cargo run -p nokcam_core --example lab_peer). The laptop webcam is not used.</pre>
     </section>
   </div>
 
@@ -186,7 +186,7 @@
           img.src = "about:blank";
           img.style.display = "none";
           ph.style.display = "block";
-          ph.textContent = "Эфир остановлен";
+          ph.textContent = "Stream stopped";
           badge.hidden = true;
         }
 
@@ -219,43 +219,43 @@
 
         card.querySelector(".act-probe").addEventListener("click", function () {
           rememberAddress();
-          setStatus("проверяю…");
-          log.textContent = "Запрос к " + address() + " …";
+          setStatus("checking…");
+          log.textContent = "Requesting " + address() + " …";
           var url = "/api/probe?host=" + encodeURIComponent(hostEl.value.trim()) +
                     "&port=" + encodeURIComponent(portEl.value.trim()) + "&seconds=3";
           fetch(url).then(function (r) { return r.json(); }).then(function (data) {
             var lines = [];
             (data.steps || []).forEach(function (s) {
-              if (s.step === "tcp") lines.push(s.ok ? "✅ TCP-соединение: " + s.ms + " мс" : "❌ TCP: " + s.error);
-              if (s.step === "ping") lines.push(s.ok ? "✅ GET /ping: " + s.ms + " мс · охрана=" + s.body.guard + " · эпоха=" + s.body.epoch : "❌ /ping: " + s.error);
+              if (s.step === "tcp") lines.push(s.ok ? "✅ TCP connection: " + s.ms + " ms" : "❌ TCP: " + s.error);
+              if (s.step === "ping") lines.push(s.ok ? "✅ GET /ping: " + s.ms + " ms · guard=" + s.body.guard + " · epoch=" + s.body.epoch : "❌ /ping: " + s.error);
               if (s.step === "mjpeg") {
                 if (s.frames > 0) {
-                  lines.push((s.ok ? "✅" : "⚠️") + " MJPEG: " + s.frames + " кадров за " + s.seconds + " с · " + s.fps + " к/с · " + (s.resolution || "?") + " · " + s.kbps + " кбит/с");
-                  lines.push("   интервал кадров: средний " + s.avg_frame_ms + " мс, макс " + s.max_frame_ms + " мс");
+                  lines.push((s.ok ? "✅" : "⚠️") + " MJPEG: " + s.frames + " frames in " + s.seconds + " s · " + s.fps + " fps · " + (s.resolution || "?") + " · " + s.kbps + " kbps");
+                  lines.push("   frame interval: avg " + s.avg_frame_ms + " ms, max " + s.max_frame_ms + " ms");
                 }
-                if (s.error) lines.push("❌ Поток: " + s.error);
+                if (s.error) lines.push("❌ Stream: " + s.error);
               }
             });
             if (data.error) lines.push("❌ " + data.error);
-            log.textContent = lines.join("\n") || "Пустой ответ";
-            setStatus(data.ok ? "канал работает" : "есть сбой", data.ok ? "ok" : "err");
+            log.textContent = lines.join("\n") || "Empty response";
+            setStatus(data.ok ? "channel OK" : "failure detected", data.ok ? "ok" : "err");
           }).catch(function (err) {
-            log.textContent = "❌ Ошибка запроса к стенду: " + err.message;
-            setStatus("ошибка стенда", "err");
+            log.textContent = "❌ Bench request error: " + err.message;
+            setStatus("bench error", "err");
           });
         });
 
         card.querySelector(".act-stream").addEventListener("click", function () {
           stop();
           rememberAddress();
-          ph.textContent = "Подключение к камере…";
+          ph.textContent = "Connecting to camera…";
           ph.style.display = "block";
           img.style.display = "block";
           badge.hidden = false;
-          badge.textContent = "Подключение…";
-          setStatus("открываю поток…");
-          // Сервер приложения сравнивает путь целиком, без отрезания query-параметров.
-          // crossOrigin нужен, чтобы считать реальные смены кадров через canvas, а не тикать таймер вхолостую.
+          badge.textContent = "Connecting…";
+          setStatus("opening stream…");
+          // The app server compares the full path without stripping query parameters.
+          // crossOrigin lets us measure real frame changes via canvas instead of ticking an idle timer.
           img.crossOrigin = "anonymous";
           lastSrc = address() + "/preview/stream";
           img.src = lastSrc;
@@ -264,17 +264,17 @@
           var frameCount = 0;
           img.onload = function () {
             ph.style.display = "none";
-            setStatus("эфир идёт напрямую с телефона", "ok");
+            setStatus("streaming directly from phone", "ok");
           };
           img.onerror = function () {
             if (lastSrc) {
-              setStatus("не удалось открыть поток", "err");
-              log.textContent = "❌ Браузер не смог загрузить " + lastSrc + "\nПроверьте, запущено ли приложение на телефоне и одна ли Wi-Fi сеть.";
+              setStatus("failed to open stream", "err");
+              log.textContent = "❌ Browser could not load " + lastSrc + "\nCheck that the app is running on the phone and both devices are on the same Wi-Fi network.";
             }
           };
           timer = setInterval(function () {
             if (img.naturalWidth <= 0) {
-              badge.textContent = "Ожидание кадров…";
+              badge.textContent = "Waiting for frames…";
               return;
             }
             var now = Date.now();
@@ -289,17 +289,17 @@
                 frameCount++;
               }
             } catch (err) {
-              badge.textContent = "LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " (замер FPS недоступен)";
+              badge.textContent = "LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " (FPS measurement unavailable)";
               return;
             }
             var silentMs = lastFrameAt ? (now - lastFrameAt) : 0;
             if (lastFrameAt === 0) {
-              badge.textContent = "LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " · кадров: " + frameCount;
+              badge.textContent = "LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " · frames: " + frameCount;
             } else if (silentMs > 3000) {
-              badge.textContent = "⚠️ ПОТОК ЗАВИС · нет новых кадров " + Math.round(silentMs / 1000) + " с";
-              setStatus("поток завис — кадры не поступают", "err");
+              badge.textContent = "⚠️ STREAM STALLED · no new frames for " + Math.round(silentMs / 1000) + " s";
+              setStatus("stream stalled — no frames arriving", "err");
             } else {
-              badge.textContent = "LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " · кадров: " + frameCount;
+              badge.textContent = "LIVE · " + img.naturalWidth + "×" + img.naturalHeight + " · frames: " + frameCount;
             }
           }, 1000);
         });
@@ -325,13 +325,13 @@
           stop();
           rememberAddress();
           if (typeof VideoDecoder === "undefined") {
-            setStatus("WebCodecs недоступен: откройте стенд на этом ПК через http://localhost:8899/", "err");
-            log.textContent = "Браузер включает WebCodecs только на адресе localhost или по HTTPS.\nОткройте http://localhost:8899/ вместо " + location.host;
+            setStatus("WebCodecs unavailable: open the bench on this PC via http://localhost:8899/", "err");
+            log.textContent = "Browsers enable WebCodecs only on localhost or HTTPS.\nOpen http://localhost:8899/ instead of " + location.host;
             return;
           }
           h264Abort = new AbortController();
           var signal = h264Abort.signal;
-          // Создаём AudioContext в момент клика (жест пользователя), чтобы браузер разрешил звук.
+          // Create the AudioContext inside the click handler (user gesture) so the browser allows audio.
           var AC = window.AudioContext || window.webkitAudioContext;
           if (AC) {
             h264AudioCtx = new AC({ latencyHint: "interactive" });
@@ -341,8 +341,8 @@
           }
           canvas.style.display = "block";
           badge.hidden = false;
-          badge.textContent = "H.264: подключение…";
-          setStatus("H.264: открываю поток…");
+          badge.textContent = "H.264: connecting…";
+          setStatus("H.264: opening stream…");
           var lines = [];
           var frames = 0, audioFrames = 0, skipped = 0, bytes = 0, lastFrames = 0, lastBytes = 0, lastAt = Date.now();
           var rotation = 0;
@@ -368,7 +368,7 @@
               nextAudioAt += framesCount / sr;
               audioFrames++;
             } catch (e) {
-              lines.push("⚠️ Звук: " + e.message);
+              lines.push("⚠️ Audio: " + e.message);
             } finally {
               data.close();
             }
@@ -384,9 +384,9 @@
               }
             },
             error: function (err) {
-              lines.push("❌ Декодер: " + err.message);
+              lines.push("❌ Decoder: " + err.message);
               log.textContent = lines.join("\n");
-              setStatus("ошибка декодера H.264", "err");
+              setStatus("H.264 decoder error", "err");
             }
           });
           h264Decoder = decoder;
@@ -397,8 +397,8 @@
             var kbps = Math.round((bytes - lastBytes) * 8 / dt / 1000);
             lastFrames = frames; lastBytes = bytes; lastAt = now;
             var q = decoder.state === "configured" ? decoder.decodeQueueSize : "-";
-            badge.textContent = "H.264 · " + canvas.width + "×" + canvas.height + " · " + fps + " к/с · " + kbps + " кбит/с" +
-              (audioFrames > 0 ? " · 🔊 звук: " + audioFrames : "") + " · очередь: " + q + (skipped ? " · пропущено: " + skipped : "");
+            badge.textContent = "H.264 · " + canvas.width + "×" + canvas.height + " · " + fps + " fps · " + kbps + " kbps" +
+              (audioFrames > 0 ? " · 🔊 audio: " + audioFrames : "") + " · queue: " + q + (skipped ? " · skipped: " + skipped : "");
           }, 1000);
 
           fetch("/api/h264?host=" + encodeURIComponent(hostEl.value.trim()) +
@@ -410,7 +410,7 @@
               function readExact(n) {
                 while (buf.byteLength < n) {
                   return reader.read().then(function (res) {
-                    if (res.done) throw new Error("Поток закрыт");
+                    if (res.done) throw new Error("Stream closed");
                     var next = new Uint8Array(buf.byteLength + res.value.byteLength);
                     next.set(buf, 0); next.set(res.value, buf.byteLength);
                     buf = next;
@@ -428,7 +428,7 @@
                   var flags = dv.getUint8(1);
                   var pts = Number(dv.getBigUint64(2, false));
                   var len = dv.getUint32(10, false);
-                  if (len <= 0 || len > 4000000) throw new Error("Некорректный размер кадра: " + len);
+                  if (len <= 0 || len > 4000000) throw new Error("Invalid frame size: " + len);
                     return readExact(len).then(function (payload) {
                     bytes += len;
                     if (type === 1) {
@@ -456,20 +456,20 @@
                 });
               }
               return readExact(5).then(function (head) {
-                if (String.fromCharCode(head[0], head[1], head[2], head[3]) !== "NOKH") throw new Error("Неверная магия потока");
+                if (String.fromCharCode(head[0], head[1], head[2], head[3]) !== "NOKH") throw new Error("Invalid stream magic");
                 return readExact(14).then(function (ch) {
-                  if (ch[0] !== 1) throw new Error("Ожидался кадр конфигурации");
+                  if (ch[0] !== 1) throw new Error("Expected configuration frame");
                   var dv = new DataView(ch.buffer);
                   var jsonLen = dv.getUint32(10, false);
                   return readExact(jsonLen).then(function (jb) {
                     var cfg = JSON.parse(new TextDecoder().decode(jb));
                     rotation = cfg.rotation || 0;
-                    lines.push("Поток NOKH: " + cfg.width + "×" + cfg.height + ", поворот=" + rotation + "°, кодек=" + cfg.codec);
+                    lines.push("NOKH stream: " + cfg.width + "×" + cfg.height + ", rotation=" + rotation + "°, codec=" + cfg.codec);
                     if (cfg.audio && typeof AudioDecoder !== "undefined") {
                       try {
                         h264AudioDecoder = new AudioDecoder({
                           output: playAudioData,
-                          error: function (err) { lines.push("❌ AAC-декодер: " + err.message); log.textContent = lines.join("\n"); }
+                          error: function (err) { lines.push("❌ AAC decoder: " + err.message); log.textContent = lines.join("\n"); }
                         });
                         h264AudioDecoder.configure({
                           codec: cfg.audio.codec,
@@ -477,20 +477,20 @@
                           numberOfChannels: cfg.audio.channels,
                           description: new Uint8Array(cfg.audio.config)
                         });
-                        lines.push("Звук AAC: " + cfg.audio.sampleRate + " Гц, " + cfg.audio.channels + " канал — нажмите 🔊 для прослушивания");
+                        lines.push("AAC audio: " + cfg.audio.sampleRate + " Hz, " + cfg.audio.channels + " ch — click 🔊 to listen");
                       } catch (e) {
-                        lines.push("⚠️ Звук не настроен: " + e.message);
+                        lines.push("⚠️ Audio not configured: " + e.message);
                       }
                     } else {
-                      lines.push("Звук в этом потоке отсутствует");
+                      lines.push("No audio in this stream");
                     }
                     return VideoDecoder.isConfigSupported({ codec: cfg.codec, optimizeForLatency: true }).then(function (sup) {
                       if (!sup.supported) {
-                        lines.push("Кодек " + cfg.codec + " не поддержан, пробую avc1.640028");
+                        lines.push("Codec " + cfg.codec + " unsupported, trying avc1.640028");
                         cfg.codec = "avc1.640028";
                       }
                       decoder.configure({ codec: cfg.codec, optimizeForLatency: true });
-                      setStatus("H.264 идёт через аппаратный декодер", "ok");
+                      setStatus("H.264 playing via hardware decoder", "ok");
                       log.textContent = lines.join("\n");
                       function loop() {
                         return readFrameHeader().then(loop);
@@ -503,7 +503,7 @@
             })
             .catch(function (err) {
               if (err.name === "AbortError") return;
-              setStatus("H.264 ошибка: " + err.message, "err");
+              setStatus("H.264 error: " + err.message, "err");
               lines.push("❌ " + err.message);
               log.textContent = lines.join("\n");
             });
@@ -513,14 +513,14 @@
           stop();
           rememberAddress();
           rtcStarted = true;
-          ph.textContent = "Согласование WebRTC (ICE + DTLS)…";
+          ph.textContent = "WebRTC negotiation (ICE + DTLS)…";
           ph.style.display = "block";
           video.style.display = "block";
           badge.hidden = false;
-          badge.textContent = "WebRTC: подключение…";
-          setStatus("WebRTC: сбор кандидатов…");
+          badge.textContent = "WebRTC: connecting…";
+          setStatus("WebRTC: gathering candidates…");
 
-          // Для туннельной карточки (4G) используем локальный TURN на ПК, проброшенный через iroh.
+          // For the tunnel card (4G), use the local TURN on the PC forwarded via iroh.
           var rtcConfig = hostEl.value.trim() === "127.0.0.1"
             ? { iceServers: [{ urls: ["turn:192.168.31.104:3478"], username: "lab", credential: "labpass" }] }
             : { iceServers: [] };
@@ -559,7 +559,7 @@
             var now = Date.now();
             var fps = Math.round((frames - lastFrames) * 1000 / (now - lastFpsAt));
             lastFrames = frames; lastFpsAt = now;
-            badge.textContent = "WebRTC · " + video.videoWidth + "×" + video.videoHeight + " · " + fps + " к/с · кадров: " + frames;
+            badge.textContent = "WebRTC · " + video.videoWidth + "×" + video.videoHeight + " · " + fps + " fps · frames: " + frames;
           }, 1000);
 
           pc.createOffer().then(function (offer) {
@@ -573,9 +573,9 @@
               setTimeout(resolve, 2000);
             });
           }).then(function () {
-            setStatus("WebRTC: обмен SDP с телефоном…");
+            setStatus("WebRTC: exchanging SDP with phone…");
             var offerSdp = localPc.localDescription.sdp;
-            lines.push("Локальных ICE-кандидатов: " + (offerSdp.match(/a=candidate:/g) || []).length);
+            lines.push("Local ICE candidates: " + (offerSdp.match(/a=candidate:/g) || []).length);
             return fetch("/api/webrtc?host=" + encodeURIComponent(hostEl.value.trim()) +
                          "&port=" + encodeURIComponent(portEl.value.trim()), {
               method: "POST",
@@ -583,22 +583,22 @@
               body: JSON.stringify({ type: "offer", sdp: offerSdp })
             }).then(function (r) { return r.json(); });
           }).then(function (ans) {
-            if (!ans.ok) throw new Error(ans.error || "Телефон отклонил offer");
+            if (!ans.ok) throw new Error(ans.error || "Phone rejected the offer");
             var remoteCands = ans.sdp.match(/a=candidate:[^\r\n]+/g) || [];
-            lines.push("SDP answer получен, кандидатов на телефоне: " + remoteCands.length);
+            lines.push("SDP answer received, phone candidates: " + remoteCands.length);
             remoteCands.slice(0, 6).forEach(function (c) { lines.push("  " + c); });
-            if (!remoteCands.length) lines.push("Фрагмент SDP: " + ans.sdp.substring(0, 500).replace(/\r/g, " "));
+            if (!remoteCands.length) lines.push("SDP excerpt: " + ans.sdp.substring(0, 500).replace(/\r/g, " "));
             log.textContent = lines.join("\n");
             return localPc.setRemoteDescription(new RTCSessionDescription(ans));
           }).catch(function (err) {
-            setStatus("WebRTC ошибка: " + err.message, "err");
+            setStatus("WebRTC error: " + err.message, "err");
             lines.push("❌ " + err.message);
             log.textContent = lines.join("\n");
           });
         });
       });
 
-      // Симулятор камеры на ПК: рисует тестовый сигнал, жмёт WebCodecs H.264 и отдаёт узлу lab_peer.
+      // PC camera simulator: draws a test pattern, encodes WebCodecs H.264, and feeds the lab_peer node.
       (function () {
         var btn = document.getElementById("pc-toggle");
         var refresh = document.getElementById("pc-refresh");
@@ -616,14 +616,14 @@
         function pollStatus() {
           fetch("/peer/status").then(function (r) { return r.json(); }).then(function (s) {
             if (s.ok) {
-              status.textContent = "онлайн · код сопряжения: " + s.pair_code + " · камер: " + s.peers;
+              status.textContent = "online · pairing code: " + s.pair_code + " · cameras: " + s.peers;
               status.className = "st ok";
             } else {
-              status.textContent = "не запущен (" + (s.error || "") + ")";
+              status.textContent = "not running (" + (s.error || "") + ")";
               status.className = "st err";
             }
           }).catch(function () {
-            status.textContent = "стенд перезапускается…";
+            status.textContent = "bench restarting…";
           });
         }
         refresh.addEventListener("click", pollStatus);
@@ -657,7 +657,7 @@
 
         function startCamera() {
           if (typeof VideoEncoder === "undefined") {
-            log.textContent = "VideoEncoder недоступен — откройте http://localhost:8899/";
+            log.textContent = "VideoEncoder unavailable — open http://localhost:8899/";
             return;
           }
           frameIdx = 0; sentFrames = 0; headerSent = false;
@@ -687,7 +687,7 @@
               sendPacket("/peer/push_frame", pkt);
               sentFrames++;
             },
-            error: function (e) { log.textContent = "Ошибка VideoEncoder: " + e.message; }
+            error: function (e) { log.textContent = "VideoEncoder error: " + e.message; }
           });
           encoder.configure({ codec: "avc1.42E01F", width: 640, height: 360, bitrate: 600000, framerate: 15, latencyMode: "realtime", avc: { format: "annexb" } });
           timer = setInterval(function () {
@@ -697,16 +697,16 @@
             frame.close();
             frameIdx++;
             badge.hidden = false;
-            badge.textContent = "PC H.264 · " + sentFrames + " кадров отправлено";
+            badge.textContent = "PC H.264 · " + sentFrames + " frames sent";
           }, 66);
-          btn.textContent = "⏹ Остановить камеру ПК";
-          log.textContent = "Синтетическая камера запущена: поток NOKH передаётся на P2P-узел ПК (порт 47990).";
+          btn.textContent = "⏹ Stop PC camera";
+          log.textContent = "Synthetic camera started: NOKH stream is sent to the PC P2P node (port 47990).";
         }
 
         function stopCamera() {
           if (timer) { clearInterval(timer); timer = null; }
           if (encoder) { try { encoder.close(); } catch (e) {} encoder = null; }
-          btn.textContent = "▶ Запустить камеру ПК";
+          btn.textContent = "▶ Start PC camera";
         }
         btn.addEventListener("click", function () {
           if (encoder) stopCamera(); else startCamera();

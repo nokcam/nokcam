@@ -1,150 +1,150 @@
-# Как устроен nokcam: техническая расшифровка для владельца продукта
+# How nokcam works: a technical walkthrough for the product owner
 
-> Этот документ объясняет архитектуру nokcam простым языком — без лишнего жаргона, но с конкретикой. Для каждого модуля: какую проблему он решает, как работает внутри, почему выбран именно этот подход (и что отвергли), какие подводные камни мы уже прошли и какова цена решения.
-
----
-
-## 1. Общий скелет: одно ядро на Rust + тонкие оболочки
-
-**Проблема.** Камера должна работать на старом планшете с Android 7.0 (2 ГБ ОЗУ), на современном флагмане с Android 15/16 и потенциально на ПК или VPS. Если писать логику отдельно под каждую платформу, баги придётся чинить по три раза, а поведение охраны будет разным.
-
-**Как работает.** Вся логика — детектор движения, журнал событий, шифрование копий, очереди, P2P-связь, Telegram-бот, эпохи хаба — живёт в Rust-ядре `core/`. Оно компилируется в нативную библиотеку `.so` под три архитектуры Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`). Kotlin-прослойка отвечает только за то, что умеет делать сама ОС Android: открыть камеру, записать видео через аппаратный кодировщик, показать уведомление, запросить разрешение. Интерфейс — статические HTML/CSS/JS на чистом ES5 внутри WebView (без React/Vue и сборщиков фронтенда).
-
-**Почему так, а не иначе.** Отвергли Flutter/React Native (лишний рантайм и вес на слабых устройствах, плюс сложный доступ к Camera2/MediaCodec) и чистый Kotlin-прототип (сложнее переносить ядро на другие ОС и тестировать сетевые сценарии). Rust даёт скорость C++, защиту от переполнения буферов и лёгкое кросс-компилирование.
-
-**Цена и грабли.** Kotlin и Rust общаются через JNI — границу вызовов нужно держать узкой. Gradle **не пересобирает** Rust сам: если забыть прогнать `cargo ndk`, APK получит старую `.so` и упадёт или будет вести себя по-старому. Поэтому есть скрипт `scripts/install-dev.ps1`, а на каждый модуль ядра пишутся юнит-тесты (`cargo test`, 103 теста на момент написания).
+> This document explains nokcam's architecture in plain language — without unnecessary jargon, but with concrete details. For each module: the problem it solves, how it works internally, why we chose this approach (and what we rejected), the pitfalls we have already hit, and the cost of the solution.
 
 ---
 
-## 2. Детектор движения: сетка 16×9 вместо тяжёлого ИИ
+## 1. Overall skeleton: one Rust core + thin shells
 
-**Проблема.** Камера смотрит 24/7. Нужно замечать человека, игнорировать мерцание лампы, тени от веток и смену экспозиции, и при этом не сажать батарею и не греть телефон.
+**Problem.** The camera must run on an old tablet with Android 7.0 (2 GB RAM), a modern flagship with Android 15/16, and potentially on a PC or VPS. If we wrote the logic separately for each platform, we would have to fix bugs three times, and guard behavior would diverge across platforms.
 
-**Как работает.** Поток анализа CameraX (`ImageAnalysis`) даёт кадры 640×360. Прослойка извлекает только плоскость яркости Y (без цвета — она уже идёт первой в формате YUV_420_888) и прореживает её до **160×90**. В Rust-ядре кадр усредняется в сетку **16×9 = 144 ячейки**. Для каждой ячейки хранится фоновый уровень яркости; если изменилось достаточно соседних ячеек (порог зависит от чувствительности 0–100 % и «только крупное движение»), возникает событие. Пользователь может закрасить до 143 ячеек как зоны «не следить» (окно с улицей, вентилятор).
+**How it works.** All logic — motion detection, the event journal, backup encryption, queues, P2P connectivity, the Telegram bot, hub epochs — lives in the Rust core `core/`. It compiles into a native `.so` library for three Android architectures (`arm64-v8a`, `armeabi-v7a`, `x86_64`). The Kotlin shell handles only what the Android OS itself can do: open the camera, record video via the hardware encoder, show a notification, request a permission. The UI is static HTML/CSS/JS written in pure ES5 inside a WebView (no React/Vue or frontend bundlers).
 
-**Адаптация к обстановке.** Если в конкретный час ночи владелец несколько раз нажал «Всё в порядке», ядро аккуратно повышает порог чувствительности именно для этого часа (а не глобально).
+**Why this and not something else.** We rejected Flutter/React Native (extra runtime and binary size on weak devices, plus complex Camera2/MediaCodec access) and a pure Kotlin prototype (harder to port the core to other OSes and to test network scenarios). Rust provides C++-level speed, buffer-overflow safety, and easy cross-compilation.
 
-**Почему не нейросеть на каждом кадре.** Непрерывный ИИ на CPU съедает батарею даже на пустой комнате. Детектор по яркости стоит копейки по CPU, а локальный ИИ «человек/питомец» (блок Б8) включается только **по уже случившемуся событию движения**, чтобы отфильтровать кошку.
-
----
-
-## 3. Кадр момента события без задержки (цветной буфер)
-
-**Проблема.** Классическая боль охранных камер: быстрый взмах руки вызывает тревогу, но на фото в Telegram приходит уже пустая комната. Причина: `ImageCapture.takePicture()` делает **новый** снимок с сенсора через 200–600 мс после детекции, пока движущийся объект уже вышел из кадра.
-
-**Как работает.** Пока активна охрана, раз в 600 мс прослойка конвертирует текущий кадр анализа (640×360) из YUV в цветной JPEG через встроенный в Android класс `YuvImage` и складывает в кольцевой буфер в оперативной памяти — всего **5 последних кадров (~200 КБ ОЗУ)**.
-Когда ядро сообщает о движении:
-1. В ту же миллисекунду на диск сохраняется последний кадр из буфера (`event_..._pre.jpg`) с точным штампом времени движения. Именно он первым улетает в приложение и Telegram — с человеком или рукой в кадре.
-2. Через 1,5 с делается полноразмерный снимок 1280×960 (`event_..._hi.jpg`), который обновляет карточку события локально — без второго спама в Telegram.
-
-**Грабли.** Если разрешение анализа 160×90, кадр слишком мелкий для Telegram; если 640×360 — нужно следить, чтобы не вырастилась нагрузка на Rust (поэтому детектор получает даунсэмпл 160×90, а полный кадр используется только для буфера). В темноте со вспышкой буферный кадр может быть тёмным — тогда сначала включается фонарик на 400 мс, а снимок делается уже с подсветкой.
+**Cost and pitfalls.** Kotlin and Rust communicate over JNI — the call boundary must be kept narrow. Gradle does **not** rebuild Rust on its own: if you forget to run `cargo ndk`, the APK gets a stale `.so` and crashes or behaves like the old build. That is why we have the `scripts/install-dev.ps1` script, and every core module has unit tests (`cargo test`, 103 tests at the time of writing).
 
 ---
 
-## 4. Видео без разрыва: непрерывная ротация сегментов
+## 2. Motion detector: a 16×9 grid instead of heavy AI
 
-**Проблема.** Если при тревоге останавливать кольцевой буфер и запускать новую запись ролика, кодировщик CameraX пересоздаётся — между «до» и «после» возникает разрыв ~0,5–1 с, и самый важный момент входа может выпасть.
+**Problem.** The camera watches 24/7. It needs to spot a person while ignoring lamp flicker, tree-branch shadows, and exposure shifts — all without draining the battery or overheating the phone.
 
-**Как работает.** Пока охрана активна, `VideoRecorder` непрерывно пишет 2-секундные MP4-сегменты в кэш, храня последние 3. При тревоге мы **не останавливаем** поток: забираем 2 последних завершённых сегмента (4 с до детекции), даём текущему 2-секундному сегменту дописаться и продолжаем писать следующие сегменты до конца ролика (по умолчанию 15 с). Затем `Mp4Merger` склеивает их в один MP4 через штатные `MediaExtractor` / `MediaMuxer` **без перекодирования** — просто корректируя временные метки.
+**How it works.** CameraX's analysis stream (`ImageAnalysis`) delivers 640×360 frames. The shell extracts only the luminance Y plane (no color — it already comes first in `YUV_420_888`) and downsamples it to **160×90**. In the Rust core, the frame is averaged into a **16×9 = 144-cell** grid. Each cell tracks a background luminance level; when enough neighboring cells change (the threshold depends on the 0–100% sensitivity setting and "large motion only"), an event is raised. The user can mask up to 143 cells as "do not watch" zones (a street-facing window, a fan).
 
-**Почему не FFmpegKit.** Тянуть в APK 30+ МБ нативных библиотек FFmpeg ради склейки H.264 невыгодно (к тому же FFmpegKit официально архивирован). Штатный `MediaMuxer` делает то же самое аппаратно-независимо и бесплатно по весу. Для аварийной непрерывной записи (подтверждённая угроза или нет реакции 3 минуты) используются сегменты по 60 с. А на слабых планшетах, чей HAL не тянет 4 потока камеры одновременно, кольцевой буфер автоматически отключается с фолбэком на обычную запись по событию.
+**Adapting to the environment.** If the owner taps "All clear" several times during a particular night hour, the core gently raises the sensitivity threshold for that specific hour (rather than globally).
 
----
-
-## 5. Живой просмотр и мегафон: лестница из трёх ступеней
-
-**Проблема.** В реальных сетях (домашний Wi-Fi, мобильный CGNAT у оператора, симметричный NAT) невозможно гарантировать один способ передачи видео.
-
-**Как работает.** Приложение пробует ступени от самой качественной к самой надёжной:
-1. **WebRTC** (аппаратный H.264 + Opus) — основной режим в локальной сети и при пробиваемом NAT. Если за 6 с медиа не пошло — сеанс закрывается.
-2. **H.264 + AAC по P2P-туннелю** — собственный лёгкий протокол поверх QUIC-туннеля `iroh` (локальный HTTP-прокси на `127.0.0.1`). На зрителе видео декодируется аппаратным `MediaCodec` в `TextureView`, а звук идёт через `AudioTrack` — работает даже на Android 7.0 без WebCodecs.
-3. **MJPEG / обложки-превью** — аварийный режим для очень слабой сети и экономии батареи на главном экране.
-
-**Мегафон (push-to-talk).** Голос с пульта владельца передаётся прямо на камеру по тому же зашифрованному P2P-каналу — без обязательного VPS. Если отключилась Bluetooth-колонка, звук автоматически переключается на динамик телефона, а владельцу уходит тихое техническое уведомление.
+**Why not run a neural network on every frame.** Continuous AI on the CPU drains the battery even in an empty room. A luminance-based detector costs almost no CPU, while local AI person/pet classification (Block B8) runs only **after a motion event has already fired**, to filter out the cat.
 
 ---
 
-## 6. P2P без обязательного сервера: `iroh`, QUIC и сторож релеев
+## 3. Zero-latency moment-of-event snapshot (color buffer)
 
-**Проблема.** У камеры дома и у владельца в 4G разные сети, часто за CGNAT. Классический VPN или проброс портов на роутере слишком сложен для обычного человека, а облачный сервер видеонаблюдения стоит денег и видит все записи.
+**Problem.** The classic pain point of security cameras: a quick hand wave triggers an alarm, but the photo in Telegram shows an empty room. The reason: `ImageCapture.takePicture()` takes a **new** frame from the sensor 200–600 ms after detection, by which time the moving object has already left the frame.
 
-**Как работает.** Используется библиотека `iroh` (Rust): каждое устройство получает постоянный криптографический ключ (NodeId). Соединение устанавливается по ID узла: сначала пробуется прямой QUIC-канал (NAT hole-punching), а если оператор блокирует прямые UDP-пакеты — трафик идёт через публичные релеи `n0` (тот же QUIC, зашифрованный端到端, релей видит только зашифрованные пакеты). Сопряжение — по QR-коду или 6-значному одноразовому коду, без общего Wi-Fi.
+**How it works.** While guard is armed, every 600 ms the shell converts the current analysis frame (640×360) from YUV to a color JPEG using Android's built-in `YuvImage` class and stores it in a ring buffer in RAM — just the **last 5 frames (~200 KB of RAM)**.
+When the core reports motion:
+1. In the same millisecond, the latest buffered frame is saved to disk (`event_..._pre.jpg`) with the exact motion timestamp. That is the image sent first to the app and Telegram — with the person or hand still in frame.
+2. After 1.5 s, a full-resolution 1280×960 snapshot (`event_..._hi.jpg`) is taken to update the event card locally — without a second Telegram spam message.
 
-**Грабли, которые мы уже победили (А1):**
-- **Ложная ротация релея.** Раньше, если один из камер был выключен и не отвечал, приложение решало, что сломался собственный домашний релей, и переключало регион, ломая живые соединения. Теперь ротация запускается, только если у самого узла потеряно соединение со всеми релеями или есть явная ошибка.
-- **Молчаливый разрыв.** Бывает, что оператор молча рвёт TCP-сессию до релея без ошибки в API. Добавлен сторож: если релей был онлайн, а потом пропал из списка активных более чем на ~60 с — узел принудительно переподключается.
-
-**Честное ограничение.** Публичные релеи `n0` бесплатны, но не контролируются нами: при росте числа устройств возможны задержки. Поэтому при 2+ устройствах мы честно предупреждаем пользователя и в дорожной карте предусмотрен резервный собственный `iroh-relay` на VPS.
-
----
-
-## 7. Кто главный: эпохи и защита от «двух хабов»
-
-**Проблема.** Если домашний хаб потерял связь на минуту, а в это время камера сама стала хабом, при возврате старого хаба в сети окажутся два «мозга», рассылающие противоречивые команды охраны.
-
-**Как работает.** У системы есть счётчик **эпохи** (`epoch`) и упорядоченный список преемников (`successor_order`). Если хаб молчит >45–60 с, первый доступный преемник принимает роль с `epoch + 1`. Когда старый хаб возвращается, он видит большую эпоху (или старший ранг при равной) и **уступает** управление, сохраняя себе роль обычной камеры. Все команды охраны (`/remote/guard`) проверяются на актуальную эпоху (fencing) — команда от старой эпохи отклоняется с кодом 409.
-
-**Синхронизация охраны без гонок (Б12).** Раньше кнопка «Включить» ставила на охрану все узлы, а «Снять» снимала только локальный хаб, а отложенная постановка через 60 с не отменялась. Теперь любая команда «Снять охрану» отменяет отложенный таймер (по поколению команды) и рассылается всем узлам единым методом `setGuardEverywhere` — и из приложения, и из Telegram.
+**Pitfalls.** If the analysis resolution is 160×90, the frame is too small for Telegram; if it is 640×360, we must watch the CPU load on Rust (so the detector receives the 160×90 downsample, and the full frame is used only for the buffer). In the dark with a flash, the buffered frame may be dark — in that case, the flashlight turns on for 400 ms first, and the snapshot is taken with illumination.
 
 ---
 
-## 8. Автоподъём после перезагрузки на Android 14–16
+## 4. Gapless video: continuous segment rotation
 
-**Проблема.** Google постепенно запрещает фоновые приложениям запускать камеру и микрофон. На Android 14+ запуск сервиса с типом `camera` из `BOOT_COMPLETED` вызывает краш (`ForegroundServiceStartNotAllowedException`), а прямой `startActivity` из фона молча блокируется системой (`BAL_BLOCK`, код 102) без исключения в коде.
+**Problem.** If an alarm stops the ring buffer and starts a new clip recording, the CameraX encoder is recreated — leaving a ~0.5–1 s gap between "before" and "after", so the crucial entry moment can be lost.
 
-**Как работает наше решение (проверено на реальном POCO F5 с HyperOS 2 и эмуляторе Android 16):**
-1. **Direct Boot:** флаг «охрана была включена» дублируется в Device Protected Storage — он доступен ещё до ввода PIN после перезагрузки.
-2. **До разблокировки экрана:** `BootReceiver` ловит `LOCKED_BOOT_COMPLETED` и показывает срочное уведомление `BOOT-01` («Разблокируйте телефон один раз — камера запустится»).
-3. **После разблокировки (или если PIN экрана нет):** приложение на 1 кадр прикрепляет невидимое окно-оверлей 1×1 (`TYPE_APPLICATION_OVERLAY`). В момент отрисовки первого кадра (`OnPreDrawListener`) окно получает право запуска активности (`BAL_ALLOW_VISIBLE_WINDOW`). Открывается `MainActivity` с флагом восстановления, легально поднимает `GuardService` с камерой и через 10 с сама сворачивается, гася экран.
+**How it works.** While guard is armed, `VideoRecorder` continuously writes 2-second MP4 segments to cache, keeping the last 3. On an alarm, we **do not stop** the stream: we take the last 2 completed segments (4 s before detection), let the current 2-second segment finish, and keep recording subsequent segments until the clip ends (15 s by default). Then `Mp4Merger` stitches them into a single MP4 using the stock `MediaExtractor` / `MediaMuxer` **without re-encoding** — simply adjusting timestamps.
 
-**Честная граница ОС.** Если на телефоне установлен PIN/биометрия экрана, Android 14+ физически не даёт открыть камеру до первой разблокировки после перезагрузки. Для стационарной камеры мы рекомендуем режим «Свайп без PIN» (внутренний PIN nokcam при этом продолжает защищать настройки и снятие охраны), а в мастере разрешений честно предупреждаем об этом.
+**Why not FFmpegKit.** Bundling 30+ MB of native FFmpeg libraries into the APK just to concatenate H.264 is wasteful (and FFmpegKit has been officially archived). The stock `MediaMuxer` does the same job with zero binary-size cost. For emergency continuous recording (confirmed threat or no response for 3 minutes), 60-second segments are used. On weak tablets whose HAL cannot handle 4 simultaneous camera streams, the ring buffer is automatically disabled with a fallback to standard event-based recording.
 
 ---
 
-## 9. Секреты, PIN и именованные коды доступа
+## 5. Live view and megaphone: a three-step ladder
 
-**Проблема.** Ключ Telegram-бота, системный секрет P2P и PIN-коды не должны лежать в открытом виде или перебираться за секунды при утере телефона.
+**Problem.** In real-world networks (home Wi-Fi, carrier CGNAT, symmetric NAT), no single video transport can be guaranteed.
 
-**Как работает.** Секреты шифруются алгоритмом **AES-256/GCM**, ключ от которого хранится в аппаратном **Android Keystore** (в недоступном приложениям TEE/StrongBox). PIN владельца хешируется через **PBKDF2WithHmacSHA256 (120 000 итераций, случайная соль 16 байт)** со сравнением за постоянное время и общим лимитером попыток (экспоненциальная пауза после ошибок). Старые хеши SHA-256 автоматически мигрируют на PBKDF2 при первом успешном вводе.
+**How it works.** The app tries the steps from highest quality to most resilient:
+1. **WebRTC** (hardware H.264 + Opus) — primary mode on LAN and with hole-punchable NAT. If media does not start within 6 s, the session is closed.
+2. **H.264 + AAC over a P2P tunnel** — a lightweight custom protocol over an `iroh` QUIC tunnel (local HTTP proxy on `127.0.0.1`). On the viewer, video is decoded by hardware `MediaCodec` into a `TextureView`, and audio plays via `AudioTrack` — working even on Android 7.0 without WebCodecs.
+3. **MJPEG / preview covers** — fallback mode for very weak networks and battery saving on the main screen.
 
-**Именованные коды (Б1).** Владелец может завести коды «Маша», «Смена 1» с отдельными правами: ставить на охрану, снимать охрану, закрывать ложные тревоги. Отзыв — в 2 тапа, метка кода пишется в журнал причин.
-
----
-
-## 10. Шифрованные копии `.nke` и 24 слова восстановления
-
-**Проблема.** Если телефон украли или он сломался, записи на нём теряются. Но отправлять видео на чужой WebDAV/S3 в открытом виде небезопасно.
-
-**Как работает.** Перед выгрузкой на WebDAV, SMB, S3 или в облака OAuth файл шифруется потоково алгоритмом **XChaCha20-Poly1305** (формат контейнера `NKENC01`) на случайном ключе системы. Ключ восстанавливается по фразе из **24 слов** (BIP-39), которую владелец записывает на бумаге. На сервере хранилища остаётся бессмысленный набор байтов.
-
-**Грабли.** При обрыве связи задачи копий копятся в очереди с экспоненциальной паузой повтора. Однажды мы поймали на реальном F5 краш ядра: при удалении выполненных задач по заранее собранным индексам массив сдвигался, и цикл вылетал за границы (`index out of bounds`). Исправлено переходом на идентификаторы задач + регрессионный тест.
+**Megaphone (push-to-talk).** Voice from the owner's console goes directly to the camera over the same encrypted P2P channel — with no mandatory VPS. If a Bluetooth speaker disconnects, audio automatically switches to the phone speaker, and a silent technical notification is sent to the owner.
 
 ---
 
-## 11. Telegram-пульт и защита от ночного спама
+## 6. Serverless P2P: `iroh`, QUIC, and the relay watchdog
 
-**Проблема.** Бот должен работать, даже когда приложение смахнули из недавних, а технические уведомления («камера вернулась в сеть», «заряд 22 %») не должны будить владельца посреди ночи.
+**Problem.** The camera at home and the owner on 4G are on different networks, often behind CGNAT. A classic VPN or router port forwarding is too complex for an average user, while a cloud surveillance server costs money and can see all recordings.
 
-**Как работает.**
-- Опрос бота живёт в фоновом `GuardService`, а не в WebView. Ключ бота можно перенести новому хабу при смене головного устройства.
-- При обрыве интернета тревоги и снимки складываются в очередь `unsent_alerts` на диске и досылаются при восстановлении связи.
-- Кнопка «🛡 Охрана» (или `/guard`) открывает **инлайн-панель по каждому устройству** (`🟢/⚪/⚫`) + общие кнопки «Включить все» / «Снять все». Хаб узнаёт реальное состояние камер из их периодических `/ping`.
-- **Тихие технические уведомления:** сторож камер, питание, восстановление связи, суточная отметка жизни и недельный отчёт отправляются с флагом `disable_notification: true` (без звука). Тревоги движения, `LENS-01` (закрытый объектив), вскрытие и несанкционированное снятие камеры с охраны остаются громкими.
+**How it works.** We use the `iroh` library (Rust): every device gets a persistent cryptographic key (NodeId). A connection is established by node ID: first a direct QUIC channel is attempted (NAT hole-punching), and if the carrier blocks direct UDP packets, traffic goes through public `n0` relays (still QUIC, end-to-end encrypted; the relay sees only encrypted packets). Pairing uses a QR code or a one-time 6-digit code, without needing a shared Wi-Fi network.
 
----
+**Pitfalls we have already solved (A1):**
+- **False relay rotation.** Previously, if one of the cameras was powered off and unresponsive, the app concluded that its own home relay was broken and switched regions, breaking live connections. Now rotation triggers only if the node itself has lost connectivity to all relays or has an explicit error.
+- **Silent disconnects.** Sometimes a carrier silently drops the TCP session to the relay without an API error. We added a watchdog: if a relay was online and then disappeared from the active list for more than ~60 s, the node forcibly reconnects.
 
-## 12. Батарея, совместимость Android 7–16 и диагностика без слежки
-
-**Как экономим батарею.** Ночной слух анализирует только уровень звука в децибелах (без записи аудио) и подсвечивает сцену фонариком. Если заряд без кабеля падает до 22 %, камера переходит в глубокий сон (будильник просыпается при подключении зарядки). При разрядке на зарядке от слабого USB-кабеля ПК приложение честно предупреждает.
-
-**Совместимость.** Любой API новее Android 7.0 (API 24) вызывается только с проверкой версии и фолбэком. В настройках есть мастер «Автономность и фоновая работа»: он проверяет уведомления, полноэкранный вызов восстановления (Android 14+), оверлей поверх окон, точные будильники (Android 12+), оптимизацию батареи и статус PIN-блокировки экрана, давая прямые кнопки переходов под оболочку (Xiaomi/HyperOS, Samsung, Oppo/Vivo, Huawei, stock).
-
-**Приватность диагностики.** Мы не собираем IP-адреса и время охраны. База совместимости содержит 6000 моделей устройств, а анонимный технический отчёт (модель, чип, версия Android, статусы разрешений) отправляется только вручную после предпросмотра его содержимого пользователем.
+**Honest limitation.** Public `n0` relays are free, but not controlled by us: as device counts grow, latency is possible. That is why we honestly warn users with 2+ devices, and the roadmap includes a backup self-hosted `iroh-relay` on a VPS.
 
 ---
 
-## Короткая шпаргалка для разговора с CTO или инвестором
+## 7. Who is in charge: epochs and split-brain protection
 
-- **Почему это не очередная облачная камера:** вся детекция, запись, P2P и даже Telegram-бот работают на самом телефоне; обязательного VPS нет, а при его наличии трафик идёт端到端-зашифрованным QUIC.
-- **Где сложность, которую мы уже решили:** обход ограничений фонового запуска камеры Android 14–16 через Direct Boot + видимый оверлей до первого кадра; бесшовное видео через непрерывную ротацию сегментов; мгновенный снимок из RAM-буфера YUV; консистентность охраны через эпохи и отменяемые отложенные команды.
-- **Честные ограничения:** при PIN-блокировке экрана Android 14+ требует одной разблокировки после перезагрузки; публичные релеи `n0` — общий ресурс, поэтому предусмотрен свой резервный релей; для режима «камера без экрана» нужен хотя бы базовый охлаждаемый корпус (перегрев защищён паузой кодировщика).
+**Problem.** If the home hub loses connectivity for a minute, and a camera promotes itself to hub in the meantime, two "brains" sending conflicting guard commands will appear on the network when the old hub returns.
+
+**How it works.** The system maintains an **epoch** counter (`epoch`) and an ordered list of successors (`successor_order`). If the hub is silent for >45–60 s, the first reachable successor takes over with `epoch + 1`. When the old hub returns, it sees a higher epoch (or a senior rank on an equal epoch) and **yields** control, keeping its role as a regular camera. All guard commands (`/remote/guard`) validate the current epoch (fencing) — a command from an old epoch is rejected with HTTP 409.
+
+**Race-free guard sync (B12).** Previously, "Arm" armed all nodes, "Disarm" disarmed only the local hub, and a delayed 60 s arming could not be cancelled. Now any "Disarm" command cancels the pending timer (by command generation) and propagates to all nodes through a single method, `setGuardEverywhere` — from both the app and Telegram.
+
+---
+
+## 8. Auto-recovery after reboot on Android 14–16
+
+**Problem.** Google is progressively restricting background apps from launching the camera and microphone. On Android 14+, starting a `camera`-type service from `BOOT_COMPLETED` crashes (`ForegroundServiceStartNotAllowedException`), while a direct `startActivity` from the background is silently blocked by the system (`BAL_BLOCK`, code 102) with no exception in code.
+
+**How our solution works (verified on a real POCO F5 with HyperOS 2 and an Android 16 emulator):**
+1. **Direct Boot:** the "guard was armed" flag is mirrored into Device Protected Storage — accessible before entering the PIN after a reboot.
+2. **Before screen unlock:** `BootReceiver` catches `LOCKED_BOOT_COMPLETED` and shows an urgent `BOOT-01` notification ("Unlock your phone once — the camera will start").
+3. **After unlock (or if there is no screen PIN):** the app briefly attaches an invisible 1×1 overlay window (`TYPE_APPLICATION_OVERLAY`). When the first frame is drawn (`OnPreDrawListener`), the window gains permission to launch an activity (`BAL_ALLOW_VISIBLE_WINDOW`). `MainActivity` opens with the recovery flag, legally starts `GuardService` with the camera, and after 10 s minimizes itself and turns off the screen.
+
+**Honest OS boundary.** If a screen PIN/biometric lock is set, Android 14+ physically prevents opening the camera before the first unlock after a reboot. For a stationary camera, we recommend "Swipe without PIN" (the internal nokcam PIN still protects settings and disarming), and we clearly warn about this in the permissions wizard.
+
+---
+
+## 9. Secrets, PINs, and named access codes
+
+**Problem.** The Telegram bot token, system P2P secret, and PIN codes must not sit in plaintext or be brute-forceable within seconds if the phone is lost.
+
+**How it works.** Secrets are encrypted with **AES-256/GCM**, whose key is stored in the hardware **Android Keystore** (inside the TEE/StrongBox, inaccessible to other apps). The owner PIN is hashed with **PBKDF2WithHmacSHA256 (120,000 iterations, 16-byte random salt)**, compared in constant time, and rate-limited globally (exponential backoff after failed attempts). Legacy SHA-256 hashes are automatically migrated to PBKDF2 on the first successful entry.
+
+**Named codes (B1).** The owner can create codes like "Masha" or "Shift 1" with individual permissions: arm, disarm, or close false alarms. Revocation takes 2 taps, and the code label is written to the audit log.
+
+---
+
+## 10. Encrypted `.nke` backups and the 24-word recovery phrase
+
+**Problem.** If a phone is stolen or breaks, the recordings on it are lost. But uploading videos to a third-party WebDAV/S3 in plaintext is unsafe.
+
+**How it works.** Before uploading to WebDAV, SMB, S3, or OAuth clouds, the file is streamed through **XChaCha20-Poly1305** encryption (`NKENC01` container format) under a random system key. The key can be recovered from a **24-word** phrase (BIP-39) that the owner writes down on paper. On the storage server, only meaningless bytes remain.
+
+**Pitfalls.** When connectivity drops, backup tasks accumulate in a queue with exponential retry backoff. Once on a real F5, we caught a core crash: when deleting completed tasks by precomputed indices, the array shifted and the loop went out of bounds (`index out of bounds`). Fixed by switching to task IDs plus a regression test.
+
+---
+
+## 11. Telegram remote and night-spam protection
+
+**Problem.** The bot must keep working even when the app is swiped away from recents, and technical notifications ("camera back online", "battery 22%") must not wake the owner in the middle of the night.
+
+**How it works.**
+- Bot polling lives in the background `GuardService`, not in the WebView. The bot token can be handed over to a new hub when changing the primary device.
+- When the internet drops, alarms and snapshots are queued on disk in `unsent_alerts` and sent once connectivity returns.
+- The "🛡 Guard" button (or `/guard`) opens an **inline panel per device** (`🟢/⚪/⚫`) plus global "Arm all" / "Disarm all" buttons. The hub learns the real camera states from their periodic `/ping`.
+- **Silent technical notifications:** camera watchdog, power, connectivity recovery, daily heartbeat, and the weekly report are sent with `disable_notification: true` (no sound). Motion alarms, `LENS-01` (blocked lens), tamper, and unauthorized disarming remain loud.
+
+---
+
+## 12. Battery, Android 7–16 compatibility, and tracking-free diagnostics
+
+**How we save battery.** Night listening analyzes only the sound level in decibels (without recording audio) and illuminates the scene with the flashlight. If battery drops to 22% while unplugged, the camera enters deep sleep (an alarm wakes it when charging is connected). If the phone discharges while plugged into a weak PC USB port, the app warns the user honestly.
+
+**Compatibility.** Any API newer than Android 7.0 (API 24) is called only behind a version check and fallback. Settings include the "Autonomy & background operation" wizard: it checks notifications, full-screen recovery intent (Android 14+), display-over-other-apps overlay, precise alarms (Android 12+), battery optimization, and screen PIN lock status, providing direct navigation buttons tailored to the OEM skin (Xiaomi/HyperOS, Samsung, Oppo/Vivo, Huawei, stock).
+
+**Diagnostic privacy.** We do not collect IP addresses or guard schedules. The compatibility database contains 6,000 device models, and an anonymous technical report (model, chip, Android version, permission statuses) is sent only manually after the user previews its contents.
+
+---
+
+## Quick cheat sheet for talking to a CTO or investor
+
+- **Why this is not just another cloud camera:** all detection, recording, P2P, and even the Telegram bot run on the phone itself; no mandatory VPS is needed, and when a VPS is used, traffic flows over end-to-end-encrypted QUIC.
+- **Hard problems we have already solved:** bypassing Android 14–16 background camera launch restrictions via Direct Boot + a visible overlay until the first frame; gapless video via continuous segment rotation; instant snapshots from a YUV RAM buffer; guard consistency via epochs and cancellable delayed commands.
+- **Honest limitations:** with a screen PIN, Android 14+ requires one unlock after reboot; public `n0` relays are a shared resource, so a self-hosted backup relay is provided; running a "screenless camera" requires at least a basic cooled enclosure (overheating is mitigated by pausing the encoder).

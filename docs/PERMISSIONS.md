@@ -1,167 +1,167 @@
-# Разрешения nokcam и особенности прошивок
+# nokcam Permissions and OEM Quirks
 
-nokcam не собирает геолокацию, не передаёт данные третьим лицам и не требует чужих облаков. Разрешения запрашиваются только тогда, когда нужны для конкретной функции. Ниже — полный список того, что объявлено в `AndroidManifest.xml`, для каких версий Android оно действует и что будет при отказе.
+nokcam does not collect location data, does not share data with third parties, and does not require third-party clouds. Permissions are requested only when needed for a specific feature. Below is the full list of permissions declared in `AndroidManifest.xml`, the Android versions they apply to, and what happens if the user denies them.
 
-## 1. Камера, микрофон и экран
+## 1. Camera, Microphone, and Screen
 
-| Разрешение | Версии Android | Зачем нужно | Если отклонить |
+| Permission | Android versions | Why it is needed | If denied |
 |---|---|---|---|
-| `CAMERA` | 7.0+ | Съёмка видео, фото, детектор движения, живой просмотр, сканирование QR при добавлении камеры. | Камера не работает; охрана не ставится на охрану (блокирующая проверка). |
-| `RECORD_AUDIO` | 7.0+ | Опциональный звук в записи, «ночной слух», голосовые команды и переговорная связь. | Видео и детектор движения продолжают работать без звука. |
-| `VIBRATE` | 7.0+ | Тактильный отклик и вибрация при тревоге. | Тревога приходит без вибрации. |
-| `USE_FULL_SCREEN_INTENT` | 7.0+ | Показ экрана тревоги поверх блокировки и кратковременный подъём окна для восстановления охраны после перезагрузки на Android 14/15+. | Тревога показывается обычным уведомлением; после перезагрузки может потребоваться одно касание по уведомлению восстановления. |
+| `CAMERA` | 7.0+ | Video and photo capture, motion detector, live view, QR scanning when adding a camera. | The camera does not work; arming the guard is blocked (blocking check). |
+| `RECORD_AUDIO` | 7.0+ | Optional audio in recordings, "night listening", voice commands, and two-way talk. | Video and motion detection keep working without audio. |
+| `VIBRATE` | 7.0+ | Haptic feedback and vibration on alarms. | Alarms arrive without vibration. |
+| `USE_FULL_SCREEN_INTENT` | 7.0+ | Showing the alarm screen over the lock screen and briefly launching a recovery window to restore guard after reboot on Android 14/15+. | Alarms are shown as regular notifications; after a reboot, a single tap on the recovery notification may be required. |
 
-## 2. Сеть, P2P и точка доступа
+## 2. Network, P2P, and Hotspot
 
-| Разрешение | Версии Android | Зачем нужно | Если отклонить |
+| Permission | Android versions | Why it is needed | If denied |
 |---|---|---|---|
-| `INTERNET` | 7.0+ | Telegram-бот, P2P-туннели `iroh`, живой просмотр, облачные копии. | Приложение работает только локально на устройстве. |
-| `ACCESS_NETWORK_STATE` | 7.0+ | Понимать, есть ли сеть и интернет, переключаться между LAN и P2P, определять отключение роутера. | Статус связи в интерфейсе будет неточным. |
-| `ACCESS_WIFI_STATE` | 7.0+ | Чтение состояния Wi-Fi и адреса для локального сервера. | Локальное обнаружение камер в сети не сработает. |
-| `CHANGE_WIFI_STATE` | 7.0+ | Включение аварийной точки доступа после 10 минут молчания роутера; тип сервиса `connectedDevice` на Android 14+. | Автоматический подъём точки доступа без роутера будет недоступен. |
-| `CHANGE_WIFI_MULTICAST_STATE` | 7.0+ | Поиск узлов в локальной сети через mDNS/NSD. | Камеры в одной Wi-Fi-сети можно подключить вручную по IP/коду. |
-| `ACCESS_FINE_LOCATION` + `ACCESS_COARSE_LOCATION` | 7.0–12L (API 24–32, `maxSdkVersion=32`) | Требование ОС Android для сканирования Wi-Fi и вызова `startLocalOnlyHotspot()`. Геолокация в приложении **не используется и не сохраняется**. | На Android 8–12 система не даст поднять аварийную точку доступа или прочитать уровень Wi-Fi; остальные функции работают. |
-| `NEARBY_WIFI_DEVICES` (`neverForLocation`) | 13+ (API 33+) | Разрешение «Устройства поблизости» для точки доступа и прямого Wi-Fi без доступа к геолокации. | Аварийная точка доступа не запустится на Android 13+. |
-| `WRITE_SETTINGS` | 7.0–7.1 (API 24–25, `maxSdkVersion=25`) | Однократное разрешение на скрытый системный вызов `setWifiApEnabled` для автономного подъёма точки доступа. | На Android 7 точку доступа придётся включать вручную. |
+| `INTERNET` | 7.0+ | Telegram bot, `iroh` P2P tunnels, live view, cloud backups. | The app works locally on the device only. |
+| `ACCESS_NETWORK_STATE` | 7.0+ | Detecting whether a network and internet are available, switching between LAN and P2P, detecting router outages. | Connection status in the UI may be inaccurate. |
+| `ACCESS_WIFI_STATE` | 7.0+ | Reading Wi-Fi state and the local IP address for the local server. | Automatic discovery of cameras on the local network will not work. |
+| `CHANGE_WIFI_STATE` | 7.0+ | Starting an emergency hotspot after 10 minutes of router silence; `connectedDevice` service type on Android 14+. | Automatically starting a hotspot when the router is down will be unavailable. |
+| `CHANGE_WIFI_MULTICAST_STATE` | 7.0+ | Discovering nodes on the local network via mDNS/NSD. | Cameras on the same Wi-Fi network can be added manually by IP/code. |
+| `ACCESS_FINE_LOCATION` + `ACCESS_COARSE_LOCATION` | 7.0–12L (API 24–32, `maxSdkVersion=32`) | Android OS requirement for Wi-Fi scanning and calling `startLocalOnlyHotspot()`. Location is **not used or stored** by the app. | On Android 8–12, the system will block starting an emergency hotspot or reading Wi-Fi signal level; all other features work. |
+| `NEARBY_WIFI_DEVICES` (`neverForLocation`) | 13+ (API 33+) | "Nearby devices" permission for hotspot and direct Wi-Fi without location access. | The emergency hotspot will not start on Android 13+. |
+| `WRITE_SETTINGS` | 7.0–7.1 (API 24–25, `maxSdkVersion=25`) | One-time permission for the hidden system call `setWifiApEnabled` to start a hotspot autonomously. | On Android 7, the hotspot must be turned on manually. |
 
-## 3. Bluetooth-ретрансляция без интернета
+## 3. Offline Bluetooth Relay
 
-| Разрешение | Версии Android | Зачем нужно | Если отклонить |
+| Permission | Android versions | Why it is needed | If denied |
 |---|---|---|---|
-| `BLUETOOTH` | 7.0–11 (API 24–30, `maxSdkVersion=30`) | Обнаружение и пересылка тревог со снимками по BLE при пропадании Wi-Fi. | Bluetooth-страховка отключена. |
-| `BLUETOOTH_SCAN` (`neverForLocation`) | 12+ (API 31+) | Поиск соседних узлов nokcam по BLE. | Автоматический поиск соседей по Bluetooth недоступен. |
-| `BLUETOOTH_CONNECT` | 12+ (API 31+) | Подключение к BLE-узлам и вывод сирены на Bluetooth-колонку. | Нет BLE-ретрансляции и вывода звука на колонку. |
-| `BLUETOOTH_ADVERTISE` | 12+ (API 31+) | Видимость устройства для соседних камер по BLE. | Другие узлы не смогут найти это устройство по Bluetooth. |
+| `BLUETOOTH` | 7.0–11 (API 24–30, `maxSdkVersion=30`) | Discovering nearby nodes and relaying alerts with snapshots over BLE when Wi-Fi is lost. | Bluetooth fallback is disabled. |
+| `BLUETOOTH_SCAN` (`neverForLocation`) | 12+ (API 31+) | Discovering nearby nokcam nodes over BLE. | Automatic Bluetooth peer discovery is unavailable. |
+| `BLUETOOTH_CONNECT` | 12+ (API 31+) | Connecting to BLE nodes and routing the siren to a Bluetooth speaker. | No BLE relay and no audio output to a Bluetooth speaker. |
+| `BLUETOOTH_ADVERTISE` | 12+ (API 31+) | Making the device visible to neighboring cameras over BLE. | Other nodes will not be able to find this device over Bluetooth. |
 
-## 4. Фоновая работа, энергия и уведомления
+## 4. Background Operation, Power, and Notifications
 
-| Разрешение | Версии Android | Зачем нужно | Если отклонить |
+| Permission | Android versions | Why it is needed | If denied |
 |---|---|---|---|
-| `POST_NOTIFICATIONS` | 13+ (API 33+) | Уведомления о тревогах, разряде, перегреве и статус работы сервиса. | Тревоги в шторке не показываются; Telegram продолжает работать. |
-| `WAKE_LOCK` | 7.0+ | Не давать процессору и Wi-Fi уснуть во время охраны, отпускать блокировку при разряде 22%. | Прошивка может усыпить камеру при выключенном экране. |
-| `RECEIVE_BOOT_COMPLETED` | 7.0+ | Восстановление охраны после перезагрузки и регистрация задачи пробуждения по зарядке. | После перезагрузки потребуется открыть приложение вручную. |
-| `FOREGROUND_SERVICE` | 7.0+ | Постоянный сервис охраны с уведомлением. | Система будет чаще выгружать камеру в фоне. |
-| `FOREGROUND_SERVICE_CAMERA` | 10+ (API 29+) | Запись и анализ видео в фоне, пока охрана активна. | На Android 10+ фоновая камера будет ограничена. |
-| `FOREGROUND_SERVICE_MICROPHONE` | 14+ (API 34+) | Фоновая запись звука и «ночной слух», когда в настройках включена «Охрана со звуком». | На Android 14+ звук в фоне не записывается (видео продолжает работать). |
-| `FOREGROUND_SERVICE_CONNECTED_DEVICE` | 14+ (API 34+) | Безопасный фоновый запуск сервиса после перезагрузки или из сторожа (когда тип `camera` в фоне запрещён ОС). | На Android 14+ сервис не сможет подняться из фона без открытия приложения. |
-| `MODIFY_AUDIO_SETTINGS` | 7.0+ | Маршрутизация звука в WebRTC (эхоподавление, громкая связь при воспроизведении голосовых сообщений и переговорной связи). | Возможен эхо-эффект или воспроизведение голосовых клипов через разговорный динамик. |
-| `SCHEDULE_EXACT_ALARM` | 12+ (API 31+) | Точный сторож перезапуска сервиса и режим «Фотоловушка». На Android 12–13 выдаётся автоматически; на Android 14+ при чистой установке включается одним тапом через кнопку мастера «Точные будильники сторожа». | Сторож использует неточный будильник с задержкой (`setAndAllowWhileIdle`). |
+| `POST_NOTIFICATIONS` | 13+ (API 33+) | Notifications for alarms, low battery, overheating, and service status. | Alarms are not shown in the notification shade; Telegram continues to work. |
+| `WAKE_LOCK` | 7.0+ | Keeping the CPU and Wi-Fi awake while armed; releasing the lock at 22% battery. | The OEM firmware may suspend the camera when the screen is off. |
+| `RECEIVE_BOOT_COMPLETED` | 7.0+ | Restoring guard after reboot and scheduling a wake-up task on power connection. | The app must be opened manually after a reboot. |
+| `FOREGROUND_SERVICE` | 7.0+ | Persistent guard service with a notification. | The system will more frequently kill the camera in the background. |
+| `FOREGROUND_SERVICE_CAMERA` | 10+ (API 29+) | Recording and analyzing video in the background while guard is active. | Background camera access is restricted on Android 10+. |
+| `FOREGROUND_SERVICE_MICROPHONE` | 14+ (API 34+) | Background audio recording and "night listening" when "Guard with sound" is enabled in settings. | Background audio is not recorded on Android 14+ (video keeps working). |
+| `FOREGROUND_SERVICE_CONNECTED_DEVICE` | 14+ (API 34+) | Safely starting the service in the background after reboot or from the watchdog (when the OS forbids the `camera` type from the background). | On Android 14+, the service cannot start from the background without opening the app. |
+| `MODIFY_AUDIO_SETTINGS` | 7.0+ | WebRTC audio routing (echo cancellation, speakerphone for voice messages and two-way talk). | Echo may occur, or voice clips may play through the earpiece. |
+| `SCHEDULE_EXACT_ALARM` | 12+ (API 31+) | Precise service restart watchdog and "Camera Trap" mode. Granted automatically on Android 12–13; on a clean install on Android 14+, enabled in one tap via the wizard's "Precise watchdog alarms" button. | The watchdog uses an inexact alarm with delay (`setAndAllowWhileIdle`). |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | 7.0+ | The "Unrestricted battery" button in settings. | Doze and OEM skins will restrict background operation. |
+| `SYSTEM_ALERT_WINDOW` | 6.0+ (API 23+) | Invisible 1×1 helper window for auto-recovery after reboot on Android 14+: it legally launches the guard recovery window from the background (`BAL_ALLOW_VISIBLE_WINDOW`). The app never draws ads or overlays on other apps. | On Android 14+ without a PIN, guard resumes only after tapping the recovery notification. |
 
-> **Почему без `USE_EXACT_ALARM`:** Google Play разрешает `USE_EXACT_ALARM` только приложениям-будильникам, таймерам и календарям. Для охранной камеры это разрешение — риск отклонения при модерации. Поэтому используется `SCHEDULE_EXACT_ALARM` + фолбэк на неточный будильник. При обновлении старой сборки, где `USE_EXACT_ALARM` уже стоял, Android отзовёт его — мастер покажет кнопку включения точных будильников.
+> **Why no `USE_EXACT_ALARM`:** Google Play allows `USE_EXACT_ALARM` only for alarm clock, timer, and calendar apps. For a security camera, this permission risks rejection during review. Therefore, nokcam uses `SCHEDULE_EXACT_ALARM` with a fallback to an inexact alarm. When updating an older build that already declared `USE_EXACT_ALARM`, Android revokes it — the wizard will show a button to enable precise alarms.
 >
-> **Проверено на Android 16 (API 36, эмулятор):** если в мастере выдано исключение из оптимизации батареи (`isIgnoringBatteryOptimizations == true`), система автоматически ставит приложение в whitelist точных будильников (`exactAllowReason=allow-listed` в `dumpsys alarm`), и пункт «Точные будильники сторожа» сразу зелёный. Если исключение батареи не выдано, на Android 14+ мастер покажет кнопку включения точных будильников отдельно.
-| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | 7.0+ | Кнопка «Без ограничений батареи» в настройках. | Doze и фирменные оболочки будут ограничивать фоновую работу. |
-| `SYSTEM_ALERT_WINDOW` | 6.0+ (API 23+) | Служебное невидимое окно 1×1 при автоподъёме после перезагрузки на Android 14+: оно легально открывает окно восстановления охраны из фона (`BAL_ALLOW_VISIBLE_WINDOW`). Никакой рекламы или чужих окон приложение не рисует. | На Android 14+ без PIN охрана поднимется только по тапу на уведомление восстановления. |
+> **Verified on Android 16 (API 36, emulator):** if the battery optimization exemption is granted in the wizard (`isIgnoringBatteryOptimizations == true`), the system automatically puts the app on the exact-alarm allowlist (`exactAllowReason=allow-listed` in `dumpsys alarm`), and "Precise watchdog alarms" turns green immediately. If the battery exemption is not granted, the wizard shows a separate button to enable precise alarms on Android 14+.
 
-## Мастер «Автономность и фоновая работа» (Настройки)
+## Wizard: "Autonomy & Background Operation" (Settings)
 
-Приложение программно проверяет готовность устройства к круглосуточной охране и показывает статус каждого пункта с прямой кнопкой перехода в нужный системный экран:
+The app programmatically checks whether the device is ready for 24/7 security monitoring and shows the status of each item with a direct button to the corresponding system screen:
 
-| Проверка | API | Как проверяется |
+| Check | API | How it is checked |
 |---|---|---|
-| Уведомления | 33+ | `POST_NOTIFICATIONS` выдано |
-| Полноэкранный вызов восстановления | 34+ | `NotificationManager.canUseFullScreenIntent()` |
-| Поверх других окон (автоподъём) | 23+ | `Settings.canDrawOverlays()` |
-| Точные будильники сторожа | 31+ | `AlarmManager.canScheduleExactAlarms()` |
-| Исключение из оптимизации батареи | 23+ | `PowerManager.isIgnoringBatteryOptimizations()` |
-| PIN/биометрия экрана | 23+ | `KeyguardManager.isDeviceSecure()` — на Android 14+ честно предупреждает, что после перезагрузки потребуется одна разблокировка |
-| Автозапуск оболочки | все | Определяется по базе 6000 моделей (`DeviceAdvisor`), переход на экран автозапуска Xiaomi/Oppo/Vivo/Huawei/Samsung с фолбэком |
-| Анонимный отчёт совместимости | все | Ручная отправка с предпросмотром полей (модель, SoC, версия ОС, статусы разрешений) — без IP, серийников и ключей |
+| Notifications | 33+ | `POST_NOTIFICATIONS` granted |
+| Full-screen recovery call | 34+ | `NotificationManager.canUseFullScreenIntent()` |
+| Display over other apps (auto-recovery) | 23+ | `Settings.canDrawOverlays()` |
+| Precise watchdog alarms | 31+ | `AlarmManager.canScheduleExactAlarms()` |
+| Battery optimization exemption | 23+ | `PowerManager.isIgnoringBatteryOptimizations()` |
+| Screen PIN/biometrics | 23+ | `KeyguardManager.isDeviceSecure()` — on Android 14+, honestly warns that one unlock will be required after reboot |
+| OEM autostart | all | Detected against a database of 6,000 models (`DeviceAdvisor`); opens the autostart screen on Xiaomi/Oppo/Vivo/Huawei/Samsung with fallbacks |
+| Anonymous compatibility report | all | Manual submission with a field preview (model, SoC, OS version, permission statuses) — no IPs, serial numbers, or keys |
 
-## 5. Опциональный резерв без интернета: SMS и звонок
+## 5. Optional Offline Backup: SMS and Call
 
-Функция выключена по умолчанию. Включается вручную в «Настройки → Автономность и фоновая работа → Резерв без интернета».
+This feature is disabled by default. It is enabled manually under "Settings → Autonomy & background operation → Offline backup".
 
-| Разрешение | Версии Android | Зачем нужно | Если отклонить |
+| Permission | Android versions | Why it is needed | If denied |
 |---|---|---|---|
-| `SEND_SMS` | 7.0+ | Отправка аварийного SMS при тревоге без интернета и ответ на команды. | Аварийные SMS не отправляются. |
-| `RECEIVE_SMS` | 7.0+ | Приём команд `NOKCAM STATUS / ARM / DISARM <пин>` строго с номеров из белого списка. | Управление по входящим SMS отключено. |
-| `CALL_PHONE` | 7.0+ | Автоматический звонок на основной номер при критической тревоге без интернета. | Автозвонок отключён. |
-| `READ_PHONE_STATE` | 7.0+ | Проверка наличия SIM и выбор SIM-слота на двухсимочных устройствах. | На части устройств система может показать диалог выбора SIM. |
+| `SEND_SMS` | 7.0+ | Sending an emergency SMS on an offline alarm and replying to commands. | Emergency SMS messages are not sent. |
+| `RECEIVE_SMS` | 7.0+ | Receiving `NOKCAM STATUS / ARM / DISARM <pin>` commands strictly from allowlisted numbers. | Control via incoming SMS is disabled. |
+| `CALL_PHONE` | 7.0+ | Automatically calling the primary number on a critical offline alarm. | Automatic calling is disabled. |
+| `READ_PHONE_STATE` | 7.0+ | Checking for a SIM card and selecting the SIM slot on dual-SIM devices. | On some devices, the system may show a SIM selection dialog. |
 
-## 6. Обновления приложения
+## 6. App Updates
 
-| Разрешение | Версии Android | Зачем нужно | Если отклонить |
+| Permission | Android versions | Why it is needed | If denied |
 |---|---|---|---|
-| `REQUEST_INSTALL_PACKAGES` | 8.0+ (API 26+) | Установка обновления APK, скачанного с официального GitHub Releases (для сборок вне Google Play). | Обновления устанавливаются вручную. В сборке для Google Play обновления выполняются только средствами Play. |
+| `REQUEST_INSTALL_PACKAGES` | 8.0+ (API 26+) | Installing an APK update downloaded from official GitHub Releases (for builds distributed outside Google Play). | Updates are installed manually. In the Google Play build, updates are handled exclusively by Play. |
 
-## Особенности производителей (не заменяются разрешениями Android)
+## Manufacturer Quirks (not replaceable by Android permissions)
 
-На части прошивок стандартных разрешений недостаточно — производитель требует ручного включения в своих настройках. Приложение определяет бренд и предлагает кнопку прямого перехода:
+On some OEM skins, standard permissions are not enough — the manufacturer requires manual toggles in system settings. The app detects the brand and offers a direct navigation button:
 
-- **Xiaomi / Redmi / POCO (MIUI, HyperOS):** разрешить «Автозапуск» и выбрать «Без ограничений» в экономии батареи; для стабильной работы закрепить приложение в списке недавних.
-- **Samsung:** исключить nokcam из «Спящих приложений» и добавить в список «Не оптимизировать».
-- **Oppo / Realme / OnePlus (ColorOS / OxygenOS):** разрешить автозапуск и фоновую активность, закрепить в недавних.
-- **Vivo / iQOO:** разрешить «Фоновый запуск» и высокий фоновый расход энергии.
-- **Huawei / Honor:** добавить в «Защищённые приложения» и отключить автоматическое управление батареей.
-- **Tecno / Infinix / Itel:** отключить экономию батареи для nokcam и разрешить автозапуск.
+- **Xiaomi / Redmi / POCO (MIUI, HyperOS):** allow "Autostart" and choose "No restrictions" in battery saver; pin the app in the recents list for stability.
+- **Samsung:** exclude nokcam from "Sleeping apps" and add it to "Never sleeping apps".
+- **Oppo / Realme / OnePlus (ColorOS / OxygenOS):** allow autostart and background activity, and pin the app in recents.
+- **Vivo / iQOO:** allow "Background launch" and high background power usage.
+- **Huawei / Honor:** add to "Protected apps" and disable automatic battery management.
+- **Tecno / Infinix / Itel:** disable battery saver for nokcam and allow autostart.
 
-## Восстановление охраны после перезагрузки (проверено на стенде 16.12.2026)
+## Restoring Guard After Reboot (verified on the bench on 16.12.2026)
 
-Чтобы камера поднялась после перезагрузки или разряда без участия человека, важны три вещи: доставка системного события загрузки, разрешение на полноэкранный вызов и защита от усыпления.
+For the camera to resume after a reboot or battery drain without human intervention, three things matter: delivery of the system boot event, full-screen intent permission, and protection against sleep.
 
-| Среда | Поведение после перезагрузки | Что нужно включить |
+| Environment | Behavior after reboot | What must be enabled |
 |---|---|---|
-| **Android 7–13 без PIN экрана** (проверено: POCO F3 Android 11, ASUS Android 7, OnePlus 6) | `BOOT_COMPLETED` приходит сразу, `BootReceiver` запускает `GuardService` напрямую (без оверлея и без разблокировки экрана свайпом). Если HAL временно отклоняет камеру при загрузке или оболочка блокирует фронтальную камеру за выключенным экраном, сторож перезапускает поток, а после 2 неудач переключается на запасной объектив | Автозапуск производителя + «Без ограничений батареи» |
-| **Android 14–16 без PIN экрана** (проверено: POCO F5, HyperOS 2, Android 15; эмулятор API 36.1) | `BootReceiver` прикрепляет служебный оверлей 1×1, дожидается первого кадра отрисовки (`BAL_ALLOW_VISIBLE_WINDOW`) и открывает окно восстановления; камера запускается из видимого окна (`PROC_STATE_TOP`), через 10 с окно сворачивается и экран гаснет | «Поверх других окон» (`SYSTEM_ALERT_WINDOW`), «Полноэкранные уведомления», «Без ограничений батареи» |
-| **Xiaomi / MIUI (Android 11+, проверено на POCO F3)** | При обновлении APK через `adb install -r` MIUI может сбросить `POST_NOTIFICATIONS` и `SYSTEM_ALERT_WINDOW` — тогда `BootReceiver` пишет «Нет разрешения на уведомления». После выдачи разрешений окно восстановления поднимается через оверлей, но MIUI может выгрузить процесс (`LOW_MEMORY`) при загрузке, если он не закреплён в автозапуске | Открыть приложение один раз после обновления APK, выдать разрешения заново через мастер «Автономность», включить «Автозапуск» и «Без ограничений» в настройках MIUI |
-| **Android 14–16 с PIN/графическим ключом** (проверено: POCO F5, HyperOS 2, Android 15) | До первой разблокировки ОС держит данные приложения зашифрованными и не даёт запустить камеру. nokcam сразу показывает уведомление **`BOOT-01`** на экране блокировки; после одной разблокировки охрана поднимается сама | Для личного телефона — ничего снимать не нужно. Для стационарной охранной камеры без человека рекомендуем режим экрана «Свайп без PIN» (снятие охраны и настройки всё равно защищены внутренним PIN nokcam) |
+| **Android 7–13 without a screen PIN** (tested: POCO F3 Android 11, ASUS Android 7, OnePlus 6) | `BOOT_COMPLETED` arrives immediately, and `BootReceiver` starts `GuardService` directly (no overlay, no swipe unlock). If the HAL temporarily rejects the camera during boot or the OEM skin blocks the front camera with the screen off, the watchdog restarts the stream and, after 2 failures, switches to the fallback lens | OEM autostart + "Unrestricted battery" |
+| **Android 14–16 without a screen PIN** (tested: POCO F5, HyperOS 2, Android 15; API 36.1 emulator) | `BootReceiver` attaches a 1×1 helper overlay, waits for the first drawn frame (`BAL_ALLOW_VISIBLE_WINDOW`), and opens the recovery window; the camera starts from the visible window (`PROC_STATE_TOP`), then after 10 s the window minimizes and the screen turns off | "Display over other apps" (`SYSTEM_ALERT_WINDOW`), "Full-screen notifications", "Unrestricted battery" |
+| **Xiaomi / MIUI (Android 11+, tested on POCO F3)** | When updating the APK via `adb install -r`, MIUI may revoke `POST_NOTIFICATIONS` and `SYSTEM_ALERT_WINDOW` — `BootReceiver` then logs "No notification permission". Once permissions are re-granted, the recovery window launches via the overlay, but MIUI may still kill the process (`LOW_MEMORY`) during boot unless it is pinned in autostart | Open the app once after the APK update, re-grant permissions via the "Autonomy" wizard, and enable "Autostart" and "No restrictions" in MIUI settings |
+| **Android 14–16 with a PIN/pattern** (tested: POCO F5, HyperOS 2, Android 15) | Before the first unlock, the OS keeps app data encrypted and blocks starting the camera. nokcam immediately shows a **`BOOT-01`** notification on the lock screen; guard resumes automatically after a single unlock | For a personal phone — nothing needs to be disabled. For an unattended stationary security camera, we recommend "Swipe without PIN" screen lock (disarming and settings remain protected by the internal nokcam PIN) |
 
-**Почему мы просим «Полноэкранные уведомления» и «Точные будильники»:** начиная с Android 14 система запрещает фоновый запуск камеры и микрофона из приёмника загрузки. Полноэкранный вызов — единственный штатный способ (как у будильника) на несколько секунд показать окно приложения поверх блокировки и легально запустить камеру. Точный будильник нужен сторожу самовосстановления и режиму «Фотоловушка», чтобы прошивка не откладывала проверку на часы в глубоком сне.
+**Why we request "Full-screen notifications" and "Precise alarms":** starting with Android 14, the system forbids starting camera and microphone services from a boot receiver in the background. A full-screen intent is the only standard mechanism (like an alarm clock) to briefly show an app window over the lock screen and legally start the camera. The precise alarm is needed by the self-healing watchdog and "Camera Trap" mode so the firmware cannot postpone checks for hours during deep sleep.
 
-**PIN SIM-карты:** если на SIM включён PIN, после перезагрузки мобильный интернет не работает до ввода PIN на экране. Для стационарных охранных устройств рекомендуем отключить PIN SIM-карты в настройках безопасности (локальная запись при этом работает и без него).
+**SIM card PIN:** if a PIN is enabled on the SIM card, mobile data will not work after a reboot until the PIN is entered on screen. For stationary security devices, we recommend disabling the SIM PIN in security settings (local recording works without it anyway).
 
-## Замеры производительности и энергопотребления (Б13, 17.12.2026)
+## Performance and Power Benchmarks (Block B13, 17.12.2026)
 
-Стенд: **POCO F3** (Snapdragon 870, 8 ГБ ОЗУ, Android 11 / MIUI, экран погашен, дежурная охрана активна, P2P/Telegram на связи). Замеры `top` по PID в установившемся режиме. На всех ступеньках на F3 шла фоновая аварийная запись по незакрытой тестовой тревоге.
+Bench: **POCO F3** (Snapdragon 870, 8 GB RAM, Android 11 / MIUI, screen off, standby guard active, P2P/Telegram connected). `top` measurements per PID in steady state. On all stages on the F3, background emergency recording was running due to an open test alarm.
 
-| Компонент | Ступень 1: исходное состояние | Ступень 2: отвязка `Preview` + пауза MJPEG + кэш JS (`5f2a55b`) | Ступень 3: финал Б13-Э (+ long polling, 10 FPS детектор, кэш батареи — `8326f48`) |
+| Component | Stage 1: baseline | Stage 2: unbind `Preview` + pause MJPEG + JS cache (`5f2a55b`) | Stage 3: final B13-E (+ long polling, 10 FPS detector, battery cache — `8326f48`) |
 |---|---|---|---|
-| `com.nokcam.app.dev` (CPU) | **49–58 %** одного ядра (MJPEG 20 к/с + 30 FPS в детектор + `GL Thread` + GC) | **15,5 %** одного ядра | **3,3 %** одного ядра (в 15–17 раз ниже исходного) |
-| `camera.provider` (HAL Xiaomi, CPU) | **89 %** (10 потоков `Preview_*`) | **8 %** | **3–8 %** |
-| `cameraserver` (CPU) | **17 %** | **0,5 %** | **~0,5 %** |
-| RSS процесса приложения | **~213 МБ** | **~157 МБ** | **~165–195 МБ** (зависит от активной записи) |
-| Без активной охраны (фон) | 49–57 % | **< 2 %** | **< 2 %** |
+| `com.nokcam.app.dev` (CPU) | **49–58%** of one core (MJPEG 20 fps + 30 FPS to detector + `GL Thread` + GC) | **15.5%** of one core | **3.3%** of one core (15–17× lower than baseline) |
+| `camera.provider` (Xiaomi HAL, CPU) | **89%** (10 `Preview_*` threads) | **8%** | **3–8%** |
+| `cameraserver` (CPU) | **17%** | **0.5%** | **~0.5%** |
+| App process RSS | **~213 MB** | **~157 MB** | **~165–195 MB** (depends on active recording) |
+| Without active guard (background) | 49–57% | **< 2%** | **< 2%** |
 
-**Что дало переход между ступеньками:**
-- **Ступень 1 → 2:** пауза локального MJPEG и превью при погашенном экране/в фоне (`34d5fde`), отвязка `Preview` use-case от камеры без перезапуска записи (`d4e3aa4`), пауза JS-опроса `document.hidden` и кэш JSON (`5f2a55b`).
-- **Ступень 2 → 3:** long polling Telegram `timeout: 15` на выделенном потоке `tgExecutor` (`cc19e49`), пропуск кадров в детекторе до 10 FPS в покое без влияния на аппаратную запись (`3a63fbd`), чтение батареи раз в 15 с (`8326f48`), защита CAM-01 от бесконечных переключений объективов (`0c35044`).
+**What drove each stage transition:**
+- **Stage 1 → 2:** pausing local MJPEG and preview when the screen is off / in background (`34d5fde`), unbinding the `Preview` use case without restarting recording (`d4e3aa4`), pausing JS polling when `document.hidden`, and caching JSON (`5f2a55b`).
+- **Stage 2 → 3:** Telegram long polling `timeout: 15` on a dedicated `tgExecutor` thread (`cc19e49`), throttling frames to the detector to 10 FPS at idle without affecting hardware recording (`3a63fbd`), reading battery every 15 s (`8326f48`), and protecting CAM-01 against endless lens switching (`0c35044`).
 
-> **Проверки:** эмулятор Android 7.0 (API 24) и POCO F5 (Android 15, HyperOS 2) — без крашей; `lintDirectRelease` / `lintPlayRelease` зелёные; 111 тестов ядра зелёные.
+> **Checks:** Android 7.0 emulator (API 24) and POCO F5 (Android 15, HyperOS 2) — no crashes; `lintDirectRelease` / `lintPlayRelease` green; 111 core tests green.
 
-### Часовой автономный прогон Б13-Э на POCO F3 (19.12.2026, 16:53–17:53)
+### One-Hour Battery-Only Run of B13-E on POCO F3 (19.12.2026, 16:53–17:53)
 
-USB-питание отключено на полный час; экран погашен, дежурная охрана активна (аппаратный кольцевой буфер 30 FPS + детектор 10 FPS + P2P `iroh` + Telegram long polling), активных тревог и живого просмотра нет. Замеры по Wi-Fi ADB каждые 5 минут (`samples.jsonl` + `samples_tail.jsonl`).
+USB power was disconnected for a full hour; screen off, standby guard active (hardware 30 FPS ring buffer + 10 FPS detector + `iroh` P2P + Telegram long polling), no active alarms or live view. Measured over Wi-Fi ADB every 5 minutes (`samples.jsonl` + `samples_tail.jsonl`).
 
-| Метрика | Начало (16:53) | Конец (17:53) | Итог за час |
+| Metric | Start (16:53) | End (17:53) | One-hour summary |
 |---|---|---|---|
-| Заряд батареи (`dumpsys battery`) | **98 %** | **93 %** | **−5 п.п./час** (целочисленный индикатор MIUI) |
-| Температура батареи | **31,7 °C** | **26,0 °C** | **−5,7 °C** — нагрева нет, устройство остыло до комнатной температуры |
-| CPU приложения `com.nokcam.app.dev` | — | **1,1 %** (мгновенный) | **10,5 %** ядра (среднее по 5-мин замерам) / **12,6 %** ядра (по дельте CPU-времени 302 с за 40,1 мин), т.е. **~1,6 % от всех 8 ядер** |
-| CPU `cameraserver` / HAL | — | **~1 %** / **0 %** | Без утечек и фонового спама |
-| Память (VmRSS основного процесса) | **144,8 МБ** | **89,0 МБ** | Утечки нет; суммарный PSS пакета в конце — **80,9 МБ** |
-| Живучесть и стабильность | `alive: true`, `plugged: false` | `alive: true`, `plugged: false` | 13/13 замеров живой; 0 крашей, ANR и OOM в logcat |
+| Battery level (`dumpsys battery`) | **98%** | **93%** | **−5 percentage points/hour** (MIUI integer gauge) |
+| Battery temperature | **31.7 °C** | **26.0 °C** | **−5.7 °C** — no heating; the device cooled down to room temperature |
+| App CPU `com.nokcam.app.dev` | — | **1.1%** (instantaneous) | **10.5%** of one core (average across 5-min samples) / **12.6%** of one core (by CPU-time delta of 302 s over 40.1 min), i.e. **~1.6% of all 8 cores** |
+| `cameraserver` / HAL CPU | — | **~1%** / **0%** | No leaks or background spam |
+| Memory (main process VmRSS) | **144.8 MB** | **89.0 MB** | No leaks; total package PSS at the end — **80.9 MB** |
+| Liveness and stability | `alive: true`, `plugged: false` | `alive: true`, `plugged: false` | 13/13 samples alive; 0 crashes, ANRs, or OOMs in logcat |
 
-**Вывод:** цель по нагреву (≤ +3 °C) перевыполнена с запасом — за час охраны F3 остыл на 5,7 °C. Средняя нагрузка CPU (10,5–12,6 % одного ядра) уложилась в критерий дежурной охраны. Расход 5 п.п./час на целочисленной шкале MIUI чуть выше ориентира 3–4 %/ч (реальный интервал с учётом округления — 4,0–5,9 п.п./час); для многодневной автономности на F3 требуется внешнее питание, что нормально для стационарной камеры. Дополнительно перед релизом проверяется отклик UI < 100 мс (Б13).
+**Conclusion:** the heating target (≤ +3 °C) was exceeded with margin — the F3 cooled by 5.7 °C during an hour of guard. Average CPU load (10.5–12.6% of one core) met the standby guard criterion. Consumption of 5 percentage points/hour on MIUI's integer scale is slightly above the 3–4%/h target (the real range accounting for rounding is 4.0–5.9 percentage points/hour); multi-day autonomy on the F3 requires external power, which is normal for a stationary camera. UI response latency < 100 ms is also verified before release (B13).
 
-#### Энергия в ватт-часах и влияние состояния аккумулятора
+#### Energy in Watt-Hours and the Effect of Battery Health
 
-Проценты заряда зависят от ёмкости и износа конкретной батареи, поэтому дополнительно сняты счётчики заряда (`charge`) и модель `dumpsys batterystats --charged` за тот же прогон:
+Percentage drain depends on the capacity and wear of the specific battery, so coulomb-counter (`charge`) readings and a `dumpsys batterystats --charged` model were also captured for the same run:
 
-- **Реальный расход по кулонометру:** `charge` 2470 → 2351 мА·ч за 1 ч 03 мин (**Δ = 119 мА·ч**) при среднем напряжении ~4,21 В → **~0,50 Вт·ч**, средняя мощность всего телефона в дежурной охране — **~0,48 Вт (480 мВт)**.
-- **Оценка Android (`batterystats`):** computed drain **137 мА·ч** (~0,58 Вт), actual drain **153–183 мА·ч** (~0,64–0,77 Вт).
-- **Структура потребления nokcam (UID `u0a351`):** всего **13,8 мА·ч**, из которых **12,7 мА·ч** — удержание `PARTIAL_WAKE_LOCK` (процессор не уходит в глубокий suspend ради мгновенного отклика P2P/Telegram), `system_services` — 0,93 мА·ч, датчики — 0,15 мА·ч, Wi-Fi — <0,01 мА·ч.
-- **Здоровье батареи стенда:** система насчитала текущую ёмкость F3 как **3050 мА·ч** (заводская — 4520 мА·ч, износ ~32 %).
+- **Actual coulomb-counter drain:** `charge` 2470 → 2351 mAh over 1 h 03 min (**Δ = 119 mAh**) at an average voltage of ~4.21 V → **~0.50 Wh**, average whole-phone power in standby guard — **~0.48 W (480 mW)**.
+- **Android estimate (`batterystats`):** computed drain **137 mAh** (~0.58 W), actual drain **153–183 mAh** (~0.64–0.77 W).
+- **nokcam breakdown (UID `u0a351`):** **13.8 mAh** total, of which **12.7 mAh** is holding a `PARTIAL_WAKE_LOCK` (keeping the CPU out of deep suspend for instant P2P/Telegram response), `system_services` — 0.93 mAh, sensors — 0.15 mAh, Wi-Fi — <0.01 mAh.
+- **Bench battery health:** the system reported the F3's current capacity as **3050 mAh** (factory rating 4520 mAh, ~32% wear).
 
-Ориентировочное время работы в дежурной охране без подзарядки (при 0,48–0,58 Вт):
+Estimated runtime in standby guard without charging (at 0.48–0.58 W):
 
-| Состояние аккумулятора | Эффективная ёмкость | Энергия (~3,85 В) | Автономность |
+| Battery condition | Effective capacity | Energy (~3.85 V) | Runtime |
 |---|---|---|---|
-| Новый F3 / флагман 4520 мА·ч | 4520 мА·ч | ~17,4 Вт·ч | **~30–36 часов** |
-| Текущий F3 (износ 32 %) | 3050 мА·ч | ~11,7 Вт·ч | **~20–24 часа** (Android прогнозирует ~17 ч от 93 %) |
-| Телефон с новой батареей 4000 мА·ч | 4000 мА·ч | ~15,4 Вт·ч | **~26–32 часа** |
-| Сильно изношенный аккумулятор (−50 %) | 2000 мА·ч | ~7,7 Вт·ч | **~13–16 часов** |
+| New F3 / 4520 mAh flagship | 4520 mAh | ~17.4 Wh | **~30–36 hours** |
+| Current F3 (32% wear) | 3050 mAh | ~11.7 Wh | **~20–24 hours** (Android predicts ~17 h from 93%) |
+| Phone with a new 4000 mAh battery | 4000 mAh | ~15.4 Wh | **~26–32 hours** |
+| Heavily worn battery (−50%) | 2000 mAh | ~7.7 Wh | **~13–16 hours** |
 
-**Сценарий принудительного глубокого сна при отключении питания:** при разряде до **22 %** без кабеля приложение автоматически останавливает камеру и запись, отпускает `PARTIAL_WAKE_LOCK`, переводит устройство в глубокий сон (`lowBatterySleep`) и отправляет тихое уведомление в Telegram. В этом режиме остаются только ресивер `ACTION_POWER_CONNECTED` и редкий сторож, поэтому остаток заряда сохраняется долго и аккумулятор не уходит в опасный глубокий разряд 0 %. При подключении питания (или заряде >25 %) охрана автоматически возобновляется, а владельцу приходит сообщение о длительности сна и контрольный снимок (`GuardEngine.updateLowBatterySleep` / `onPowerRestored`).
+**Forced deep-sleep scenario when unplugged:** when battery drops to **22%** without a cable, the app automatically stops the camera and recording, releases the `PARTIAL_WAKE_LOCK`, puts the device into deep sleep (`lowBatterySleep`), and sends a silent Telegram notification. In this mode only the `ACTION_POWER_CONNECTED` receiver and a rare watchdog remain active, so the remaining charge lasts a long time and the battery never reaches a dangerous 0% deep discharge. When power is connected (or charge exceeds 25%), guard resumes automatically, and the owner receives a message with the sleep duration and a verification snapshot (`GuardEngine.updateLowBatterySleep` / `onPowerRestored`).
 
-**Устройства с извлечённой батареей (питание напрямую от USB-адаптера):** если `ACTION_BATTERY_CHANGED` сообщает `EXTRA_PRESENT=false` (старое устройство без аккумулятора), nokcam считает его стационарно запитанным от сети: фиктивный низкий процент заряда ядра Linux не запускает глубокий сон и не выдаёт ложное предупреждение о слабом кабеле, а в статусе отображается «Внешнее питание (аккумулятор извлечён)». При нулевом или нечитаемом заряде (`level ≤ 0`) сон по разряду также не срабатывает.
+**Devices with the battery removed (powered directly from a USB adapter):** if `ACTION_BATTERY_CHANGED` reports `EXTRA_PRESENT=false` (an old device without a battery), nokcam treats it as mains-powered: a bogus low charge percentage from the Linux kernel does not trigger deep sleep or a false weak-cable warning, and the status shows "External power (battery removed)". At zero or unreadable charge (`level ≤ 0`), low-battery sleep is also not triggered.

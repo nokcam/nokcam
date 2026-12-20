@@ -53,7 +53,7 @@ android {
         }
     }
 
-    // Одна кодовая база и общая подпись; варианты различаются только правилами площадки.
+    // One codebase and shared signing; variants differ only by store distribution rules.
     flavorDimensions += "distribution"
     productFlavors {
         create("direct") {

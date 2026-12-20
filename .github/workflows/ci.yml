@@ -72,7 +72,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
@@ -91,11 +91,11 @@ jobs:
       - name: Assemble debug APK
         working-directory: platform/android
         run: ./gradlew assembleDirectDebug --no-daemon
-      # Сборка релиза без ключа (unsigned) прогоняет R8/ProGuard и ловит вырезанные JNI-классы (org.jni_zero и др.).
+      # Building the unsigned release runs R8/ProGuard and catches stripped JNI classes (org.jni_zero, etc.).
       - name: Assemble release APK (R8 / ProGuard check)
         working-directory: platform/android
         run: ./gradlew assembleDirectRelease assemblePlayRelease --no-daemon
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nokcam-debug-apk
           path: platform/android/app/build/outputs/apk/direct/debug/*.apk
@@ -108,12 +108,12 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: platform/desktop/Dockerfile

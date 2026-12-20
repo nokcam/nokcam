@@ -1,23 +1,23 @@
 # nokcam roadmap
 
-Порядок версий — рабочий ориентир, а не жёсткий контракт. Приоритеты могут меняться по итогам голосования сообщества в [GitHub Discussions](https://github.com/nokcam/nokcam/discussions).
+Version ordering is a working guide, not a hard contract. Priorities may change based on community voting in [GitHub Discussions](https://github.com/nokcam/nokcam/discussions).
 
-- **0.1 — «Лягушка» (финальная добивка и публичный запуск).** Работает полностью без сервера и аккаунта на Android 7.0+ (одно или несколько устройств):
-  - камера, головное устройство (хаб) и пульты с прямой связью по зашифрованным P2P-туннелям (`iroh`: QUIC + NAT hole-punching, релеи n0);
-  - детектор движения с зонами «не следить», ночной режим (фонарик, «ночной слух» по уровню звука, чужой свет в темноте), локальная запись JPEG/MP4 с кольцевым буфером;
-  - живой эфир (WebRTC → H.264 по P2P → MJPEG) и живой голосовой мегафон без VPS;
-  - тревоги и пульт в Telegram (роли, снимки, статус, сирена, очередь при обрыве);
-  - зонированная охрана и тумблеры на плитках, именованные локальные PIN-коды с правами и журнал причин, экран инцидента с кадрами нескольких камер;
-  - копии записей на свои облака (WebDAV, SMB, S3, Telegram, Google Диск, Dropbox, Яндекс.Диск) с опциональным шифрованием;
-  - быстрый мастер настройки на 5–6 шагов, режим «Фотоловушка», самовосстановление после перезагрузки и опциональная установка головного на собственный VPS по SSH;
-  - финальный этап перед публичным выпуском: новый визуальный дизайн по мокапам, публикация в Google Play, RuStore и F-Droid (сборки из одного кода через Product Flavors с учётом правил каждой площадки, например по платежам).
+- **0.1 — "Frog" (final polish and public launch).** Runs entirely without a server or account on Android 7.0+ (one or more devices):
+  - camera, hub, and consoles with direct connectivity over encrypted P2P tunnels (`iroh`: QUIC + NAT hole-punching, n0 relays);
+  - motion detector with "do not watch" zones, night mode (flashlight, "night listening" by sound level, foreign light in the dark), local JPEG/MP4 recording with a ring buffer;
+  - live stream (WebRTC → H.264 over P2P → MJPEG) and live voice megaphone without a VPS;
+  - alerts and remote control in Telegram (roles, snapshots, status, siren, offline queue);
+  - per-zone guard and tile toggles, named local PIN codes with permissions and an audit log, an incident screen with frames from multiple cameras;
+  - backups to your own clouds (WebDAV, SMB, S3, Telegram, Google Drive, Dropbox, Yandex Disk) with optional encryption;
+  - quick 5–6 step setup wizard, "Camera Trap" mode, self-recovery after reboot, and optional SSH deployment of the hub to your own VPS;
+  - final stage before public release: new visual design from mockups, publishing to Google Play, RuStore, and F-Droid (builds from one codebase via Product Flavors respecting each store's rules, e.g., billing).
 
-  **Всё локальное, P2P и собственная инфраструктура бесплатны навсегда и без искусственных лимитов на число устройств.**
+  **Everything local, P2P, and self-hosted is free forever with no artificial device limits.**
 
-- **0.2 — `NokCam Cloud` (опциональная подписка).** Облачная координация аккаунтов: семейные и бизнес-профили с разграничением прав, восстановление при потере телефона, одновременная работа устройства в нескольких объектах. Сервер хранит только аккаунты и права — видеопотоки идут напрямую P2P или через собственный VPS пользователя.
-- **0.3 — Локальный ИИ и внешнее оборудование.** Расширенное распознавание объектов на устройстве (курьерские посылки, зоны), IP-камеры (ONVIF, RTSP) и Bluetooth-датчики (BTHome), компьютер как камера и настольные пульты.
-- **0.4+ — Платформы и экосистемы.** iOS/macOS-клиенты, интеграция с умным домом (Matter, Home Assistant), расширения сообщества.
+- **0.2 — `NokCam Cloud` (optional subscription).** Cloud account coordination: family and business profiles with role-based permissions, recovery on phone loss, and a device participating in multiple sites simultaneously. The server stores only accounts and permissions — video streams go directly over P2P or through the user's own VPS.
+- **0.3 — Local AI and external hardware.** Expanded on-device object recognition (delivery packages, zones), IP cameras (ONVIF, RTSP) and Bluetooth sensors (BTHome), a computer as a camera, and desktop consoles.
+- **0.4+ — Platforms and ecosystems.** iOS/macOS clients, smart home integrations (Matter, Home Assistant), and community extensions.
 
-Подробное дерево будущих функций и темы для голосования: [FUTURE_ROADMAP.md](FUTURE_ROADMAP.md).
+Detailed feature tree and voting topics: [FUTURE_ROADMAP.md](FUTURE_ROADMAP.md).
 
-Поддержать разработку: [GitHub Sponsors](https://github.com/sponsors/nokcam).
+Support development: [GitHub Sponsors](https://github.com/sponsors/nokcam).

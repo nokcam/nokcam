@@ -16,7 +16,7 @@ if (-not $SkipBuild) {
     Push-Location $androidDir
     try {
         & .\gradlew.bat assembleDebug assembleDebugAndroidTest --console=plain
-        if ($LASTEXITCODE -ne 0) { throw "Сборка Gradle завершилась с ошибкой $LASTEXITCODE" }
+        if ($LASTEXITCODE -ne 0) { throw "Gradle build failed with exit code $LASTEXITCODE" }
     } finally {
         Pop-Location
     }
@@ -24,12 +24,12 @@ if (-not $SkipBuild) {
 
 & (Join-Path $PSScriptRoot "install-dev.ps1") -Serial $Serial -SkipBuild
 
-# Тестовый APK ставим один раз, дальше прогоны идут через am instrument без переустановки и диалогов MIUI.
+# Install the test APK once; subsequent runs go through am instrument without reinstalling or MIUI dialogs.
 . (Join-Path $PSScriptRoot "miui-install-confirm.ps1")
 $testApk = Join-Path $androidDir "app\build\outputs\apk\androidTest\debug\app-debug-androidTest.apk"
 Invoke-MiuiAdbInstall -AdbPath $adb -Serial $Serial -ApkPath $testApk -TimeoutSeconds 60
 
-# С ПК разрешения применяются мгновенно; внутри тестового процесса MIUI делает это с задержкой.
+# From the PC, permissions apply immediately; inside the test process MIUI applies them with a delay.
 & $adb -s $Serial shell "pm grant com.nokcam.app.dev android.permission.CAMERA; pm grant com.nokcam.app.dev android.permission.RECORD_AUDIO; pm grant com.nokcam.app.dev android.permission.NEARBY_WIFI_DEVICES" | Out-Null
 
 $runnerArgs = if ($Class -ne "") { "-e class '$Class'" } elseif ($TurnUrl -eq "") { "-e notClass com.nokcam.app.WebRtcLoopbackTest" } else { "-e turnUrl '$TurnUrl'" }
@@ -49,8 +49,8 @@ for ($i = 0; $i -lt $lines.Count; $i++) {
 }
 if ($raw -notmatch "INSTRUMENTATION_CODE: -1") { $failures++ }
 if ($failures -gt 0) {
-    Write-Host "Есть сбои инструментальных тестов (код $failures)"
+    Write-Host "Instrumentation test failures (code $failures)"
     exit 1
 }
-Write-Host "Инструментальные тесты прошли"
+Write-Host "Instrumentation tests passed"
 exit 0

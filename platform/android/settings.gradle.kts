@@ -1,7 +1,7 @@
 pluginManagement {
     repositories {
         google()
-        // Зеркало Maven Central от Google снижает риск HTTP 429 на общих IP CI-раннеров.
+        // Google's Maven Central mirror reduces the risk of HTTP 429 on shared CI runner IPs.
         maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         gradlePluginPortal()

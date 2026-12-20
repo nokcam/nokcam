@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Автоматическое сопряжение dev-устройств nokcam без сканирования QR-кода камерой.
+"""Automatically pair nokcam dev devices without scanning a QR code with the camera.
 
-Использует debug-only эндпоинты /lab/pair_payload (на хабе) и /lab/pair (на камере)
-через временный `adb forward`. В релизной сборке эти эндпоинты отсутствуют (404).
+Uses the debug-only /lab/pair_payload (on the hub) and /lab/pair (on the camera) endpoints
+over a temporary `adb forward`. These endpoints are absent in release builds (404).
 
-Пример:
+Examples:
   python scripts/lab-auto-pair.py --adb D:/AI/tools/platform-tools/adb.exe \
       --hub 7f62be53 --cam 192.168.31.102:38799
 
-  # Если хаб на релизной сборке (нет /lab/pair_payload) — снимок шторки QR через ZXing:
+  # If the hub is on a release build (no /lab/pair_payload) — decode a QR screenshot with ZXing:
   python scripts/lab-auto-pair.py --adb D:/AI/tools/platform-tools/adb.exe \
       --qr-png tools-scratch/f5-qr.png --cam 192.168.31.102:38799
 """
@@ -42,14 +42,14 @@ def adb(adb_path: str, serial: str, *args: str) -> str:
         check=False,
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"adb {' '.join(args)} на {serial}: {proc.stderr.strip() or proc.stdout.strip()}")
+        raise RuntimeError(f"adb {' '.join(args)} on {serial}: {proc.stderr.strip() or proc.stdout.strip()}")
     return proc.stdout.strip()
 
 
 def redact_secrets(value):
     if isinstance(value, dict):
         return {
-            k: ("<скрыто>" if k in {"shared_secret", "secret", "token"} else redact_secrets(v))
+            k: ("<redacted>" if k in {"shared_secret", "secret", "token"} else redact_secrets(v))
             for k, v in value.items()
         }
     if isinstance(value, list):
@@ -58,11 +58,11 @@ def redact_secrets(value):
 
 
 def decode_qr_png(png_path: str) -> dict:
-    """Декодирует QR со скриншота шторки хаба через ZXing из локального кэша Gradle."""
+    """Decode a QR code from a hub screenshot using ZXing from the local Gradle cache."""
     cache = Path.home() / ".gradle" / "caches" / "modules-2" / "files-2.1" / "com.google.zxing" / "core"
     jars = sorted(cache.glob("3.5.3/*/core-3.5.3.jar"))
     if not jars:
-        raise RuntimeError("Не найден com.google.zxing:core:3.5.3 в кэше Gradle — соберите проект хотя бы раз")
+        raise RuntimeError("com.google.zxing:core:3.5.3 not found in the Gradle cache — build the project at least once")
     src = Path(__file__).with_name("DecodeQr.java")
     with tempfile.TemporaryDirectory(prefix="nokcam_qr_") as out_dir:
         cp = str(jars[0])
@@ -80,15 +80,15 @@ def decode_qr_png(png_path: str) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Сопряжение dev-устройств nokcam по ADB без сканирования QR")
-    parser.add_argument("--adb", default="adb", help="Путь к adb.exe")
-    parser.add_argument("--hub", help="ADB-серийник головного устройства (debug-сборка)")
-    parser.add_argument("--qr-png", help="Путь к PNG-скриншоту QR хаба (если хаб на релизной сборке)")
-    parser.add_argument("--cam", required=True, help="ADB-серийник подключаемой камеры (debug-сборка)")
-    parser.add_argument("--role", default="Camera", choices=["Camera", "Console"], help="Роль подключаемого узла")
+    parser = argparse.ArgumentParser(description="Pair nokcam dev devices over ADB without scanning a QR code")
+    parser.add_argument("--adb", default="adb", help="Path to adb.exe")
+    parser.add_argument("--hub", help="ADB serial of the hub device (debug build)")
+    parser.add_argument("--qr-png", help="Path to a PNG screenshot of the hub QR code (if the hub runs a release build)")
+    parser.add_argument("--cam", required=True, help="ADB serial of the camera being connected (debug build)")
+    parser.add_argument("--role", default="Camera", choices=["Camera", "Console"], help="Role of the node being connected")
     args = parser.parse_args()
     if not args.hub and not args.qr_png:
-        parser.error("Укажите --hub (debug-хаб) или --qr-png (скриншот QR релизного хаба)")
+        parser.error("Specify either --hub (debug hub) or --qr-png (release hub QR screenshot)")
 
     hub_port = free_port()
     cam_port = free_port()
@@ -123,7 +123,7 @@ def main() -> int:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        # Через P2P пробитие NAT и рукопожатие могут занять до 20 секунд.
+        # P2P NAT hole-punching and handshake can take up to 20 seconds.
         with urllib.request.urlopen(request, timeout=35) as resp:
             result = json.loads(resp.read().decode("utf-8"))
         print(json.dumps(redact_secrets(result), ensure_ascii=False, indent=2))
@@ -132,14 +132,14 @@ def main() -> int:
         print(f"HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}", file=sys.stderr)
         return 1
     except Exception as exc:
-        print(f"Ошибка автосопряжения: {exc}", file=sys.stderr)
+        print(f"Auto-pairing error: {exc}", file=sys.stderr)
         return 1
     finally:
         for serial, port in created_forwards:
             try:
                 adb(args.adb, serial, "forward", "--remove", f"tcp:{port}")
             except Exception as cleanup_exc:
-                print(f"Предупреждение: не удалось снять adb forward tcp:{port} на {serial}: {cleanup_exc}", file=sys.stderr)
+                print(f"Warning: failed to remove adb forward tcp:{port} on {serial}: {cleanup_exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 [package]
 name = "nokcam_core"
-description = "Переносимое ядро nokcam: детектор движения, события, хранение и протоколы"
+description = "Portable nokcam core: motion detection, events, storage, and protocols"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

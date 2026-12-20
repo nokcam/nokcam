@@ -1,98 +1,98 @@
-# Ресёрч: энергоэффективность nokcam без потери надёжности охраны
+# Research: nokcam energy efficiency without sacrificing security reliability
 
-Дата: 17.12.2026 (углублённая версия с анализом GitHub issues, исходников `iroh 1.7.0` и открытых камер).
-Главный принцип: **экономия батареи никогда не должна пропускать движение, задерживать тревогу или рвать P2P-связь, пока система на охране.**
+Date: 17.12.2026 (expanded version with analysis of GitHub issues, `iroh 1.7.0` source code, and open-source cameras).
+Core principle: **battery savings must never miss motion, delay an alarm, or drop the P2P connection while the system is armed.**
 
-## 1. Что уже сделано (шаги 1–4 Б13)
+## 1. What is already done (B13 steps 1–4)
 
-- Превью отключается на второстепенных вкладках, в фоне и при погашенном экране (`974d916`, `f7d4031`, `34d5fde`).
-- Видоискатель `Preview` отвязывается от камеры при выключенном экране без перезапуска детектора и записи (`d4e3aa4`).
-- JS-мост не опрашивается в фоне (`document.hidden`), JSON главного состояния кэшируется (`5f2a55b`).
-- **Результат на POCO F3:** HAL `camera.provider` снизился с **89 % до 8 % CPU**, `cameraserver` — с **17 % до 0,5 %**, RSS приложения — с **213 до 157 МБ**.
+- Preview is disabled on secondary tabs, in the background, and when the screen is off (`974d916`, `f7d4031`, `34d5fde`).
+- The `Preview` viewfinder is unbound from the camera when the screen turns off, without restarting the detector or recording (`d4e3aa4`).
+- The JS bridge is not polled in the background (`document.hidden`), and the main-state JSON is cached (`5f2a55b`).
+- **Result on POCO F3:** the `camera.provider` HAL dropped from **89% to 8% CPU**, `cameraserver` from **17% to 0.5%**, and app RSS from **213 MB to 157 MB**.
 
-## 2. Реальный профиль потребления на нашем стенде
+## 2. Real power profile on our test bench
 
-### POCO F5 (Android 15, HyperOS 2, 4G life:), `dumpsys batterystats` за ~37 минут
+### POCO F5 (Android 15, HyperOS 2, 4G life:), `dumpsys batterystats` over ~37 minutes
 
-| Статья расхода | Доля энергии (усл. ед.) | Активность | Вывод |
+| Consumer | Energy share (arbitrary units) | Activity | Conclusion |
 |---|---|---|---|
-| **Мобильный модем** (`mobile_radio`) | **35,1** | 36 мин 52 с, **32 178 пакетов** (~14,5 пакета/с) | Главный потребитель. Модем почти не засыпает. |
-| **Модуль камеры** (`camera`) | **30,3** | 3 мин 28 с | Сенсор и ISP работают на 30 FPS даже без движения. |
-| **CPU приложения** (`cpu`) | **4,67** | 2 мин 48 с | После шагов 1–4 уже не главная статья расхода. |
-| **Видеокодировщик** (`video`) | **1,86** | 3 мин 11 с | Аппаратный H.264 кольцевого буфера работает 24/7. |
+| **Cellular modem** (`mobile_radio`) | **35.1** | 36 min 52 s, **32,178 packets** (~14.5 packets/s) | Main consumer. The modem barely sleeps. |
+| **Camera module** (`camera`) | **30.3** | 3 min 28 s | Sensor and ISP run at 30 FPS even with no motion. |
+| **App CPU** (`cpu`) | **4.67** | 2 min 48 s | After steps 1–4, no longer the main power drain. |
+| **Video encoder** (`video`) | **1.86** | 3 min 11 s | Hardware H.264 ring buffer runs 24/7. |
 
-## 3. Что нашли на GitHub и в исходниках (реальные кейсы)
+## 3. Findings from GitHub and source code (real-world cases)
 
-### 3.1. P2P `iroh` — почему модем горит даже в простое (наши версии `iroh 1.7.0`)
+### 3.1. P2P `iroh` — why the modem burns power even at idle (our version: `iroh 1.7.0`)
 
-Мы проверили issues `n0-computer/iroh` и исходники `iroh-1.7.0` в локальном кеше Cargo. Наши замеры (~14,5 пакетов/с) полностью совпадают с открытыми проблемами библиотеки:
+We reviewed issues in `n0-computer/iroh` and the `iroh-1.7.0` sources in the local Cargo cache. Our measurements (~14.5 packets/s) match open library issues exactly:
 
-1. **Heartbeat 5 секунд на каждый P2P-путь — [issue #4651](https://github.com/n0-computer/iroh/issues/4651).**
-   - *Кейс:* разработчик Android-приложения для P2P-синхронизации замерил два простаивающих соединения за час: **~5 200 исходящих + ~5 000 входящих пакетов, 1,4 МБ трафика, Wi-Fi-приёмник активен ~10 минут в час**. Почти вся батарея уходит на радиомодуль.
-   - *В нашем коде:* `iroh-1.7.0/src/socket.rs:109` задаёт `HEARTBEAT_INTERVAL = 5 с`, а `endpoint/quic.rs:518-526` жёстко обрезает `default_path_keep_alive_interval` сверху значением 5 с. Увеличить его через публичный API в 1.7.0 нельзя.
+1. **5-second heartbeat per P2P path — [issue #4651](https://github.com/n0-computer/iroh/issues/4651).**
+   - *Case:* an Android P2P sync app developer measured two idle connections over an hour: **~5,200 outgoing + ~5,000 incoming packets, 1.4 MB of traffic, Wi-Fi radio active ~10 minutes per hour**. Almost all of the battery drain went to the radio.
+   - *In our code:* `iroh-1.7.0/src/socket.rs:109` sets `HEARTBEAT_INTERVAL = 5 s`, and `endpoint/quic.rs:518-526` hard-clamps `default_path_keep_alive_interval` to a maximum of 5 s. In 1.7.0, it cannot be increased through the public API.
 
-2. **Пинг релея каждые 15 секунд — [issue #4590](https://github.com/n0-computer/iroh/issues/4590).**
-   - *Кейс:* TCP-соединение с релеем n0 пингуется клиентом каждые 15 с (`socket/transports/relay/actor.rs:75: PING_INTERVAL = 15 s`). Это ~60 МБ в месяц только на холостом ходу. Мейнтейнер `flub` согласен, что 15 с слишком часто, но настраивать интервал вручную опасно: слишком редкий пинг убьёт NAT-маппинг на строгих роутерах.
+2. **Relay ping every 15 seconds — [issue #4590](https://github.com/n0-computer/iroh/issues/4590).**
+   - *Case:* the TCP connection to an n0 relay is pinged by the client every 15 s (`socket/transports/relay/actor.rs:75: PING_INTERVAL = 15 s`). That is ~60 MB per month just at idle. Maintainer `flub` agrees that 15 s is too frequent, but warns that manually setting the interval is risky: too rare a ping will kill the NAT mapping on strict routers.
 
-3. **Периодический QAD-замер сети каждые 20–26 с + лишний QUIC-хендшейк — [issue #4589](https://github.com/n0-computer/iroh/issues/4589) и [PR #4524](https://github.com/n0-computer/iroh/pull/4524).**
-   - *Кейс:* даже когда нет ни одного открытого P2P-соединения, `iroh` раз в 20–26 с проводит QAD-замер (UDP до релея + portmapper). В `iroh-1.7.0/src/net_report.rs:858` стоит `Watchable::new(None)`, из-за чего каждый замер открывает **новое QUIC-соединение с полным хендшейком** к каждому релею. По замерам из #4589 это ~75 КБ/мин исходящего и ~105 КБ/мин входящего трафика (~4–5 МБ/час); фикс в 2 строки снижает расход до ~7 КБ/мин. Последний релиз `v1.7.0` (10.12.2026) этот фикс ещё не содержит.
+3. **Periodic QAD net report every 20–26 s + redundant QUIC handshake — [issue #4589](https://github.com/n0-computer/iroh/issues/4589) and [PR #4524](https://github.com/n0-computer/iroh/pull/4524).**
+   - *Case:* even with zero open P2P connections, `iroh` runs a QAD measurement (UDP to the relay + portmapper) every 20–26 s. In `iroh-1.7.0/src/net_report.rs:858`, `Watchable::new(None)` causes every measurement to open a **new QUIC connection with a full handshake** to each relay. Measurements in #4589 show ~75 KB/min outgoing and ~105 KB/min incoming (~4–5 MB/hour); a 2-line fix cuts this to ~7 KB/min. The latest release, `v1.7.0` (10.12.2026), does not yet include this fix.
 
-4. **CGNAT мобильных операторов убивает прямой путь каждые 50–75 с — [issue #4424](https://github.com/n0-computer/iroh/issues/4424).**
-   - *Кейс:* на мобильном интернете с CGNAT (как у life:) оператор может сбрасывать UDP-маппинг каждые 50–75 с. Если сделать keep-alive слишком редким, прямой P2P-канал F5 ↔ F3 будет молча умирать и падать на медленный релей. **Поэтому трогать таймауты `iroh` вслепую нельзя — это прямой риск для связи.**
+4. **Mobile CGNAT drops the direct path every 50–75 s — [issue #4424](https://github.com/n0-computer/iroh/issues/4424).**
+   - *Case:* on cellular connections with CGNAT (like life:), the carrier may reset the UDP mapping every 50–75 s. If keep-alive is made too rare, the direct F5 ↔ F3 P2P channel will silently die and fall back to the slow relay. **That is why `iroh` timeouts must not be tuned blindly — doing so directly risks connectivity.**
 
-### 3.2. Детектор движения и запись: архитектура Frigate и опыт Haven
+### 3.2. Motion detection and recording: Frigate's architecture and Haven's experience
 
-- **[Frigate](https://github.com/blakeblackshear/frigate) (открытая NVR-система):** классическое разделение потоков — низкочастотный `detect` (5 FPS по умолчанию) для анализа движения/объектов и полночастотная `record` для записи. В покое детектор не гоняет 30 FPS через CPU. Для нас это подтверждает безопасность frame skipping в `ImageAnalysis`: кольцевой видеобуфер пишется аппаратно и не зависит от того, сколько кадров просмотрел детектор.
+- **[Frigate](https://github.com/blakeblackshear/frigate) (open-source NVR):** classic stream separation — a low-rate `detect` stream (5 FPS by default) for motion/object analysis and a full-rate `record` stream for recording. At idle, the detector does not push 30 FPS through the CPU. For us, this confirms that frame skipping in `ImageAnalysis` is safe: the ring video buffer is written by hardware and does not depend on how many frames the detector inspects.
 - **[Haven (Guardian Project)](https://github.com/guardianproject/haven):**
-  - [Issue #346](https://github.com/guardianproject/haven/issues/346): приложение не давало экрану погаснуть во время охраны — пользователи вынуждены были нажимать кнопку питания, сдвигая камеру и вызывая ложную тревогу. У нас экран гаснет сам и камеру не дёргает — это уже решено правильно.
-  - [Issue #383](https://github.com/guardianproject/haven/issues/383): на слабом Samsung Galaxy J1 mini детектор движения на полном видеопотоке переставал справляться. Урок для нас: на старых устройствах (2 ГБ ОЗУ) нельзя гонять тяжёлую обработку каждого кадра.
+  - [Issue #346](https://github.com/guardianproject/haven/issues/346): the app kept the screen on during guard — users had to press the power button, shifting the camera and causing a false alarm. In nokcam, the screen turns off on its own without disturbing the camera — this is already solved properly.
+  - [Issue #383](https://github.com/guardianproject/haven/issues/383): on a low-end Samsung Galaxy J1 mini, the motion detector on the full video stream could not keep up. Lesson for us: on old devices (2 GB RAM), we must not run heavy processing on every frame.
 
-### 3.3. Коммерческий опыт AlfredCamera
+### 3.3. Commercial experience from AlfredCamera
 
-По [официальной справке AlfredCamera](https://support.alfred.camera/hc/en-us/articles/360039653532-Tips-for-optimizing-AlfredCamera-s-performance) перегрев и быстрый разряд старых телефонов — массовая жалоба. Они советуют убирать чехол, снижать разрешение/частоту ложных срабатываний и отключать оптимизацию батареи Android. Но отключение оптимизации батареи лишь не даёт ОС убить процесс — само приложение от этого меньше энергии не потребляет. Мы идём дальше: снижаем реальную работу железа.
+According to [AlfredCamera's official support guide](https://support.alfred.camera/hc/en-us/articles/360039653532-Tips-for-optimizing-AlfredCamera-s-performance), overheating and rapid battery drain on old phones are widespread complaints. They recommend removing the case, lowering resolution / reducing false alarms, and disabling Android battery optimization. However, disabling battery optimization only stops the OS from killing the process — it does not reduce the app's own power consumption. We go further: we reduce actual hardware work.
 
-### 3.4. Telegram: long polling вместо короткого опроса
+### 3.4. Telegram: long polling instead of short polling
 
-- Сейчас в `core/src/telegram/mod.rs:368` стоит `getUpdates` с `"timeout": 0` каждые 2 с — 30 запросов в минуту.
-- По [документации Telegram Bot API](https://core.telegram.org/bots/api#getupdates) и [гайдам по long polling](https://botservice.biz/en/telegram-bot-api/long-polling) `timeout=20` не добавляет задержки: сервер отвечает мгновенно при появлении события, а в простое держит соединение открытым до 20 с. Таймаут HTTP-клиента должен быть больше `timeout` (например, 30 с).
+- At the time of research, `core/src/telegram/mod.rs:368` used `getUpdates` with `"timeout": 0` every 2 s — 30 requests per minute.
+- Per the [Telegram Bot API docs](https://core.telegram.org/bots/api#getupdates) and [long polling guides](https://botservice.biz/en/telegram-bot-api/long-polling), `timeout=20` adds no latency: the server responds immediately when an event arrives, and at idle holds the connection open for up to 20 s. The HTTP client timeout must exceed `timeout` (e.g., 30 s).
 
-## 4. Матрица целей по классам устройств
+## 4. Target matrix by device class
 
-| Класс устройств | Примеры | Главные ограничения | Стратегия | Цель в дежурной охране |
+| Device class | Examples | Main constraints | Strategy | Standby guard target |
 |---|---|---|---|---|
-| **Слабые / старые** | ASUS Z301MFL (Android 7, 2 ГБ), телефоны 2016–2019 | Мало ОЗУ → GC; слабый ISP/кодировщик; медленная eMMC | Минимум аллокаций и копий кадров; детектор 5 FPS; SD-буфер 10–15 FPS; отпускание блокировок вне охраны | CPU ≤ 10 % ядра; без OOM; ≤ 5 %/час |
-| **Средние** | POCO F3 (SD 870, 8 ГБ) | Прожорливый CamX HAL при активном `Preview`; 4G-модем | Отвязка `Preview` (готово: HAL 89 %→8 %); long polling; frame skipping 5 FPS | CPU ≤ 8–10 % ядра; нагрев ≤ +3 °C; ≤ 3–4 %/час |
-| **Новые флагманы** | POCO F5+ (Android 14–16, Wi-Fi 6E/7) | Агрессивный Doze/FGS; нагрев при 1080p30; модем при слабом сигнале | Аппаратные конвейеры; адаптивный FPS по `Camera2Interop`; точные будильники через `allow-listed` | CPU ≤ 5–6 % ядра; ≤ 2 %/час |
+| **Low-end / old** | ASUS Z301MFL (Android 7, 2 GB), 2016–2019 phones | Low RAM → GC; weak ISP/encoder; slow eMMC | Minimal allocations and frame copies; 5 FPS detector; 10–15 FPS SD buffer; release locks when unarmed | CPU ≤ 10% of a core; no OOM; ≤ 5%/hour |
+| **Mid-range** | POCO F3 (SD 870, 8 GB) | Power-hungry CamX HAL with active `Preview`; 4G modem | Unbind `Preview` (done: HAL 89%→8%); long polling; 5 FPS frame skipping | CPU ≤ 8–10% of a core; heating ≤ +3 °C; ≤ 3–4%/hour |
+| **New flagships** | POCO F5+ (Android 14–16, Wi-Fi 6E/7) | Aggressive Doze/FGS; heating at 1080p30; modem drain on weak signal | Hardware pipelines; adaptive FPS via `Camera2Interop`; precise alarms via `allow-listed` | CPU ≤ 5–6% of a core; ≤ 2%/hour |
 
-## 5. План внедрения и гарантии безопасности/связи
+## 5. Rollout plan and security/connectivity guarantees
 
-| Шаг | Изменение | Эффект | Как не страдают безопасность и связь |
+| Step | Change | Effect | Why security and connectivity do not suffer |
 |---|---|---|---|
-| **Б13-Э1** ✅ | Long polling Telegram (`timeout: 15`, отдельный поток `tgExecutor`) — `cc19e49` | В 7,5 раза меньше запросов к боту; команды приходят мгновенно | Тревоги отправляются параллельно на `ioExecutor` и не ждут опрос |
-| **Б13-Э2** | Не трогаем на сопряжённых узлах: `PARTIAL_WAKE_LOCK` и таймауты `iroh` сохраняются ради надёжной удалённой постановки из Telegram через P2P | Безопасность связи важнее экономии на блокировке | Проверено владельцем как обязательное требование |
-| **Б13-Э3** ✅ | Frame skipping до 10 FPS в `ImageAnalysis` в покое — `3a63fbd` (на F3 CPU приложения упал до **3,3 %**) | −75 % CPU детектора в покое | При движении или превью частота сразу возвращается к полной; кольцевой буфер пишется аппаратно |
-| **Б13-Э4** ✅ | Чтение батареи раз в 15 с вместо каждых 2 с — `8326f48` | Меньше Binder IPC в `system_server` | Плашка заряда и защита от разряда 22 % работают как раньше |
-| **Б13-Э5** | Обновить `iroh` до версии с фиксом [PR #4524](https://github.com/n0-computer/iroh/pull/4524) (кэш QAD-отчёта) | Убирает лишний QUIC-хендшейк каждые 20–26 с | Таймауты heartbeat/keep-alive **не меняем** |
-| **Б13-Э6** | Эксперимент с `AE_TARGET_FPS_RANGE [10, 15]` / однопроходным поворотом NV21 | Дополнительное снижение нагрева сенсора и GC | Только при необходимости после часового теста от батареи |
+| **B13-E1** ✅ | Telegram long polling (`timeout: 15`, dedicated `tgExecutor` thread) — `cc19e49` | 7.5× fewer bot requests; commands arrive instantly | Alerts are sent in parallel on `ioExecutor` and do not wait for polling |
+| **B13-E2** | Leave untouched on paired nodes: `PARTIAL_WAKE_LOCK` and `iroh` timeouts are kept for reliable remote arming from Telegram over P2P | Connection reliability matters more than lock savings | Confirmed by the owner as a hard requirement |
+| **B13-E3** ✅ | Frame skipping down to 10 FPS in `ImageAnalysis` at idle — `3a63fbd` (app CPU on F3 dropped to **3.3%**) | −75% detector CPU at idle | Rate immediately returns to full on motion or preview; ring buffer is written by hardware |
+| **B13-E4** ✅ | Read battery every 15 s instead of every 2 s — `8326f48` | Less Binder IPC in `system_server` | Battery indicator and 22% low-battery protection work as before |
+| **B13-E5** | Upgrade `iroh` to a version with [PR #4524](https://github.com/n0-computer/iroh/pull/4524) (QAD report cache) | Removes the redundant QUIC handshake every 20–26 s | Heartbeat/keep-alive timeouts are **not changed** |
+| **B13-E6** | Experiment with `AE_TARGET_FPS_RANGE [10, 15]` / single-pass NV21 rotation | Further reduction in sensor heat and GC | Only if needed after the battery-only hour test |
 
-## 6. Критерий успеха
+## 6. Success criteria
 
-- **Слабые устройства (Android 7, 2 ГБ):** без OOM, CPU детектора ≤ 10 % ядра.
-- **POCO F3:** в чистой дежурной охране CPU приложения ≤ 8–10 % ядра, нагрев ≤ +3 °C за час от батареи.
-- **POCO F5+:** CPU ≤ 5–6 % ядра, без видимого нагрева.
-- **Связь:** ни одна команда Telegram не теряется, задержка команды < 1 с; прямой P2P-канал через 4G CGNAT стабилен не хуже текущего.
+- **Low-end devices (Android 7, 2 GB):** no OOM, detector CPU ≤ 10% of a core.
+- **POCO F3:** in clean standby guard, app CPU ≤ 8–10% of a core, heating ≤ +3 °C over an hour on battery.
+- **POCO F5+:** CPU ≤ 5–6% of a core, no noticeable heating.
+- **Connectivity:** zero lost Telegram commands, command latency < 1 s; direct P2P over 4G CGNAT at least as stable as before.
 
-**Итог часового прогона на POCO F3 (19.12.2026, 16:53–17:53, подробности в `PERMISSIONS.md`):** заряд 98 → 93 %, реальный расход по кулонометру **119 мА·ч (~0,50 Вт·ч, средняя мощность ~0,48 Вт)**, температура 31,7 → 26,0 °C (нагрева нет — устройство остыло на 5,7 °C), средний CPU приложения 10,5 % ядра по мгновенным замерам / 12,6 % по дельте CPU-времени (~1,6 % от 8 ядер), VmRSS 145 → 89 МБ, процесс жив все 60 минут, крашей нет. По `batterystats` 12,7 из 13,8 мА·ч на UID nokcam приходится на удержание `PARTIAL_WAKE_LOCK`. При 22 % без питания включается глубокий сон с пробуждением по `ACTION_POWER_CONNECTED` — аккумулятор не разряжается до 0 %. Б13-Э6 (`AE_TARGET_FPS_RANGE`) не требуется: перегрева нет.
+**One-hour POCO F3 run summary (19.12.2026, 16:53–17:53, details in `PERMISSIONS.md`):** battery 98 → 93%, actual coulomb-counter drain **119 mAh (~0.50 Wh, average power ~0.48 W)**, temperature 31.7 → 26.0 °C (no heating — the device cooled by 5.7 °C), average app CPU 10.5% of one core by instantaneous samples / 12.6% by CPU-time delta (~1.6% of 8 cores), VmRSS 145 → 89 MB, process alive all 60 minutes, zero crashes. Per `batterystats`, 12.7 of the 13.8 mAh on the nokcam UID came from holding a `PARTIAL_WAKE_LOCK`. At 22% while unplugged, deep sleep kicks in with wake-up on `ACTION_POWER_CONNECTED` — the battery never drains to 0%. B13-E6 (`AE_TARGET_FPS_RANGE`) is not needed: there is no overheating.
 
-## Источники
+## Sources
 
-- [iroh #4651 — per-path keep-alive 5 s и расход батареи на Android](https://github.com/n0-computer/iroh/issues/4651)
-- [iroh #4589 — периодический QAD net_report в простое](https://github.com/n0-computer/iroh/issues/4589)
-- [iroh PR #4524 — кэширование начального QAD-отчёта](https://github.com/n0-computer/iroh/pull/4524)
-- [iroh #4590 — настройка интервала пинга релея](https://github.com/n0-computer/iroh/issues/4590)
-- [iroh #4424 — разрыв прямого пути за CGNAT каждые 50–75 с](https://github.com/n0-computer/iroh/issues/4424)
-- [Frigate #7000 — нагрузка CPU при активном движении](https://github.com/blakeblackshear/frigate/issues/7000)
-- [Haven #346 — блокировка выключения экрана](https://github.com/guardianproject/haven/issues/346) и [Haven #383 — детектор на слабом Galaxy J1 mini](https://github.com/guardianproject/haven/issues/383)
-- [AlfredCamera — советы по производительности и перегреву](https://support.alfred.camera/hc/en-us/articles/360039653532-Tips-for-optimizing-AlfredCamera-s-performance)
-- [Telegram Bot API — getUpdates](https://core.telegram.org/bots/api#getupdates) и [Long polling guide](https://botservice.biz/en/telegram-bot-api/long-polling)
+- [iroh #4651 — 5 s per-path keep-alive and Android battery drain](https://github.com/n0-computer/iroh/issues/4651)
+- [iroh #4589 — periodic QAD net_report at idle](https://github.com/n0-computer/iroh/issues/4589)
+- [iroh PR #4524 — caching the initial QAD report](https://github.com/n0-computer/iroh/pull/4524)
+- [iroh #4590 — configuring the relay ping interval](https://github.com/n0-computer/iroh/issues/4590)
+- [iroh #4424 — direct path drops behind CGNAT every 50–75 s](https://github.com/n0-computer/iroh/issues/4424)
+- [Frigate #7000 — CPU load during active motion](https://github.com/blakeblackshear/frigate/issues/7000)
+- [Haven #346 — blocking screen off](https://github.com/guardianproject/haven/issues/346) and [Haven #383 — detector on a low-end Galaxy J1 mini](https://github.com/guardianproject/haven/issues/383)
+- [AlfredCamera — performance and overheating tips](https://support.alfred.camera/hc/en-us/articles/360039653532-Tips-for-optimizing-AlfredCamera-s-performance)
+- [Telegram Bot API — getUpdates](https://core.telegram.org/bots/api#getupdates) and [Long polling guide](https://botservice.biz/en/telegram-bot-api/long-polling)
 - [Energy Characterization and Optimization of Image Sensing (MobiSys 2013)](https://www.yecl.org/publications/likamwa2013mobisys1.pdf)

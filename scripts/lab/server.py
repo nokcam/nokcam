@@ -1,8 +1,8 @@
-"""Локальный диагностический стенд nokcam: проверка связи и MJPEG-потока с телефонов на ПК.
+"""Local nokcam diagnostic bench: checks connectivity and the MJPEG stream from phones to the PC.
 
-Запуск: python scripts/lab/server.py
-Открыть: http://127.0.0.1:8899/
-Доступ к камере/микрофону ПК не запрашивается — только чтение HTTP-потоков с телефонов.
+Run: python scripts/lab/server.py
+Open: http://127.0.0.1:8899/
+Does not request PC camera/microphone access — only reads HTTP streams from phones.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ LAB_DIR = Path(__file__).resolve().parent
 
 
 def jpeg_size(data: bytes) -> tuple[int, int] | None:
-    """Достаёт ширину и высоту из JPEG-маркеров SOF0..SOF15 (кроме DHT/DAC/RST)."""
+    """Extract width and height from JPEG SOF0..SOF15 markers (excluding DHT/DAC/RST)."""
     if len(data) < 4 or data[:2] != b"\xff\xd8":
         return None
     pos = 2
@@ -43,7 +43,7 @@ def jpeg_size(data: bytes) -> tuple[int, int] | None:
 
 
 def probe_camera(host: str, port: int, seconds: float) -> dict:
-    """Проверяет TCP, /ping и реальную частоту кадров /preview/stream напрямую по LAN."""
+    """Check TCP, /ping, and the real /preview/stream frame rate directly over LAN."""
     result: dict = {"host": host, "port": port, "ok": False, "steps": []}
 
     t0 = time.perf_counter()
@@ -84,7 +84,7 @@ def probe_camera(host: str, port: int, seconds: float) -> dict:
             while time.perf_counter() - t_start < seconds:
                 chunk = resp.read(16 * 1024)
                 if not chunk:
-                    stream_error = "Поток закрыт телефоном раньше времени"
+                    stream_error = "Stream closed early by the phone"
                     break
                 buffer += chunk
                 while True:
@@ -147,7 +147,7 @@ class LabHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: object) -> None:
         print(f"[lab] {self.address_string()} {fmt % args}", flush=True)
 
-    def do_GET(self) -> None:  # noqa: N802 (стандартный интерфейс BaseHTTPRequestHandler)
+    def do_GET(self) -> None:  # noqa: N802 (standard BaseHTTPRequestHandler interface)
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/":
             self._send_file(LAB_DIR / "index.html", "text/html; charset=utf-8")
@@ -158,7 +158,7 @@ class LabHandler(BaseHTTPRequestHandler):
             seconds = float(params.get("seconds", ["3"])[0])
             try:
                 data = probe_camera(host, port, seconds)
-            except Exception as exc:  # защита HTTP-обработчика от неожиданного сбоя парсера
+            except Exception as exc:  # protect the HTTP handler against an unexpected parser failure
                 data = {"ok": False, "host": host, "port": port, "error": f"{type(exc).__name__}: {exc}"}
             payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
@@ -178,7 +178,7 @@ class LabHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Not found")
 
     def _proxy_h264(self, host: str, port: int) -> None:
-        """Проксирует бинарный H.264-поток (NOKH) с телефона или локального порта iroh-моста."""
+        """Proxy the binary H.264 stream (NOKH) from the phone or local iroh bridge port."""
         try:
             req = urllib.request.Request(f"http://{host}:{port}/preview/h264", headers={"Connection": "close"})
             resp = urllib.request.urlopen(req, timeout=15.0)
@@ -226,8 +226,8 @@ class LabHandler(BaseHTTPRequestHandler):
             if parsed.path == "/api/webrtc":
                 try:
                     payload_in = json.loads(body.decode("utf-8"))
-                    # Chrome скрывает локальный IP за mDNS .local, который Android WebRTC без Bonjour не резолвит.
-                    # В диагностическом SDP подставляем реальный LAN-IP компьютера, с которого идёт соединение.
+                    # Chrome hides the local IP behind an mDNS .local name that Android WebRTC cannot resolve without Bonjour.
+                    # Substitute the PC's real LAN IP for the diagnostic SDP, since that is where the connection comes from.
                     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
                         probe.connect((host, port))
                         pc_ip = probe.getsockname()[0]
@@ -260,7 +260,7 @@ class LabHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Not found")
 
     def _proxy_peer(self, method: str, subpath: str, body: bytes) -> None:
-        """Прокси к локальному узлу lab_peer (127.0.0.1:47990) на ПК."""
+        """Proxy to the local lab_peer node (127.0.0.1:47990) on the PC."""
         target_path = f"lab/{subpath}" if subpath.startswith("push_") else subpath
         try:
             req = urllib.request.Request(
@@ -278,7 +278,7 @@ class LabHandler(BaseHTTPRequestHandler):
             ctype = "application/json; charset=utf-8"
             code = exc.code
         except OSError as exc:
-            payload = json.dumps({"ok": False, "error": f"lab_peer не запущен: {exc}"}).encode("utf-8")
+            payload = json.dumps({"ok": False, "error": f"lab_peer is not running: {exc}"}).encode("utf-8")
             ctype = "application/json; charset=utf-8"
             code = 502
         self.send_response(code)
@@ -302,17 +302,17 @@ class LabHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Диагностический стенд nokcam")
-    parser.add_argument("--host", default="127.0.0.1", help="Адрес прослушивания (0.0.0.0 для доступа с телефонов)")
-    parser.add_argument("--port", type=int, default=8899, help="Порт веб-страницы")
+    parser = argparse.ArgumentParser(description="nokcam diagnostic bench")
+    parser.add_argument("--host", default="127.0.0.1", help="Listen address (0.0.0.0 for access from phones)")
+    parser.add_argument("--port", type=int, default=8899, help="Web page port")
     args = parser.parse_args()
 
     httpd = ThreadingHTTPServer((args.host, args.port), LabHandler)
-    print(f"Стенд nokcam запущен: http://{args.host}:{args.port}/ (Ctrl+C для остановки)", flush=True)
+    print(f"nokcam bench running: http://{args.host}:{args.port}/ (Ctrl+C to stop)", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("Остановка стенда", flush=True)
+        print("Stopping bench", flush=True)
     finally:
         httpd.server_close()
 

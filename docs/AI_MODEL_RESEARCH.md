@@ -1,54 +1,54 @@
-# Б8 (#55). Ресёрч лёгких моделей для детекции «человек / питомец» на старых устройствах
+# B8 (#55). Research on lightweight person / pet detection models for legacy devices
 
-> Дата: 18.12.2026. Задача: определить, какие готовые модели nokcam может использовать без переобучения, выдержит ли их планшет ASUS Z301MFL (Android 7.0, 1,5 ГБ ОЗУ) и как не перегружать устройство.
+> Date: 18.12.2026. Goal: identify which off-the-shelf models nokcam can use without fine-tuning, whether the ASUS Z301MFL tablet (Android 7.0, 1.5 GB RAM) can run them, and how to avoid overloading the device.
 
-## 1. Целевое железо (замер через ADB)
+## 1. Target hardware (measured over ADB)
 
-- **ASUS P00L (ZenPad Z301MFL):** MediaTek **MT8735A**, 4 ядра Cortex-A53 @ 1,3 ГГц (ARMv8-A, NEON `asimd`, без `dotprod`), **MemTotal 1 557 896 кБ (~1,5 ГБ)**, MemAvailable ~490 МБ, Android **7.0 (API 24)**, `arm64-v8a`.
-- **POCO F3:** Snapdragon 870, 8 ГБ ОЗУ, Android 11 (API 30).
-- **Ключевое ограничение платформы:** NNAPI появился только в Android 8.1 (API 27), поэтому на ASUS ускорение возможно только через **CPU + NEON (делегат XNNPACK)**. Кроме того, в новых релизах TensorFlow делегаты NNAPI/Hexagon помечены как deprecated — XNNPACK INT8 на CPU является базовым путём для всех версий Android.
+- **ASUS P00L (ZenPad Z301MFL):** MediaTek **MT8735A**, 4× Cortex-A53 @ 1.3 GHz (ARMv8-A, NEON `asimd`, no `dotprod`), **MemTotal 1,557,896 kB (~1.5 GB)**, MemAvailable ~490 MB, Android **7.0 (API 24)**, `arm64-v8a`.
+- **POCO F3:** Snapdragon 870, 8 GB RAM, Android 11 (API 30).
+- **Key platform constraint:** NNAPI was introduced only in Android 8.1 (API 27), so acceleration on the ASUS is possible only via **CPU + NEON (XNNPACK delegate)**. In addition, in newer TensorFlow releases the NNAPI/Hexagon delegates are marked as deprecated — XNNPACK INT8 on CPU is the baseline path across all Android versions.
 
-## 2. Подобранные готовые модели
+## 2. Selected off-the-shelf models
 
-### Основной детектор классов (COCO): EfficientDet-Lite0 (INT8)
-- **Задача:** отличать на кадре события `person`, `cat`, `dog` от прочего движения (тени, шторы, машины, дождь). Классов «питомец» нет — используются `cat` и `dog`.
-- **Характеристики:** вход **320×320**, ~3,2M параметров, **~1,9 GFLOPs**, квантованный INT8-файл **~4,4–4,6 МБ** (FP32 ~12,9 МБ), COCO mAP 25,69 %. Лицензия **Apache-2.0**.
-- **Скорость на классе Cortex-A53:** на Raspberry Pi 3 (4×A53, близкий к MT8735A класс) замеры TFLite EfficientDet-Lite0 — **165–194 мс** (XNNPACK) и **~629 мс** (старый рантайм без современных оптимизаций). На ASUS разумно закладывать **0,2–0,8 с на один кадр события** — уточним замером на самом планшете.
-- **Память:** модель + рабочий буфер TFLite ≈ **15–30 МБ** — для планшета с 1,5 ГБ ОЗУ это безопасный пиковый расход.
-- **Запасная модель:** SSD MobileNetV2 (COCO, квантованная ~3,5–7 МБ) — если EfficientDet-Lite0 на реальном ASUS окажется медленнее 1 с на кадр или потеряет точность.
+### Primary COCO class detector: EfficientDet-Lite0 (INT8)
+- **Task:** distinguish `person`, `cat`, and `dog` on an event frame from other motion (shadows, curtains, cars, rain). There is no "pet" class — `cat` and `dog` are used instead.
+- **Specs:** input **320×320**, ~3.2M parameters, **~1.9 GFLOPs**, quantized INT8 file **~4.4–4.6 MB** (FP32 ~12.9 MB), COCO mAP 25.69%. License: **Apache-2.0**.
+- **Speed on Cortex-A53:** on a Raspberry Pi 3 (4× A53, a class close to the MT8735A), TFLite EfficientDet-Lite0 benchmarks at **165–194 ms** (XNNPACK) and **~629 ms** (older runtime without modern optimizations). On the ASUS, budgeting **0.2–0.8 s per event frame** is reasonable — to be refined with an on-device measurement.
+- **Memory:** model + TFLite working buffer ≈ **15–30 MB** — a safe peak footprint for a tablet with 1.5 GB RAM.
+- **Fallback model:** SSD MobileNetV2 (COCO, quantized ~3.5–7 MB) — if EfficientDet-Lite0 turns out to be slower than 1 s per frame or loses accuracy on a real ASUS.
 
-### Распознавание знакомых людей по фотографиям: embedding-подход (MobileFaceNet)
-- **Как работает:** ничего не обучается на устройстве. Пользователь загружает 3–10 фото человека; детектор находит лицо (например, BlazeFace TFLite ~230 КБ), модель-эмбеддер выдаёт вектор **112×112 → 128 float** (~4 МБ в FP32). Сходство считается косинусной близостью между векторами — «свой / чужой».
-- **Ограничение 0.1 (лицензии):** многие публичные веса MobileFaceNet / InsightFace (VGGFace2, MS1MV3, `buffalo_*`) распространяются под **non-commercial research only**, что конфликтует с коммерческой моделью nokcam (freemium). Для 0.1 базовый фильтр «человек/питомец» берём на EfficientDet-Lite0; распознавание конкретных лиц включаем только после нахождения модели с чистой коммерческой лицензией (иначе — 0.2).
+### Recognizing familiar people from photos: embedding approach (MobileFaceNet)
+- **How it works:** nothing is trained on the device. The user uploads 3–10 photos of a person; the detector finds a face (e.g., BlazeFace TFLite ~230 KB), and an embedder model outputs a **112×112 → 128 float** vector (~4 MB in FP32). Similarity is computed as cosine similarity between vectors — "known / stranger".
+- **0.1 constraint (licensing):** many public MobileFaceNet / InsightFace weights (VGGFace2, MS1MV3, `buffalo_*`) are distributed under a **non-commercial research only** license, which conflicts with nokcam's commercial (freemium) model. For 0.1, the basic person/pet filter uses EfficientDet-Lite0; recognizing specific faces is added only after finding a model with a clean commercial license (otherwise — 0.2).
 
-### Распознавание конкретного питомца по фотографиям
-- Готовой лёгкой модели «этот конкретный кот/собака» под CPU старого планшета нет: нужна дообученная модель или embedding-классификация, чувствительная к ракурсу и освещению. **Решение: в 0.2+**, не растягиваем рубеж 0.1.
+### Recognizing a specific pet from photos
+- There is no lightweight off-the-shelf "this specific cat/dog" model suitable for an old tablet's CPU: it requires a fine-tuned model or embedding classification sensitive to angle and lighting. **Decision: defer to 0.2+** — do not stretch the 0.1 scope.
 
-## 3. Архитектура, исключающая нагрев и прожорливость
+## 3. Architecture that avoids overheating and heavy power draw
 
-1. **Никакого фонового цикла ИИ:** модель загружается лениво (при первом событии движения, если ИИ-фильтр включён) и выгружается из памяти после ~30–60 с простоя.
-2. **Запуск строго по событию:** 1 кадр из 3–5 детекторных событий, даунскейл до 320×320, INT8 через XNNPACK (1–2 потока, чтобы не будить все ядра).
-3. **Жёсткий тайм-бюджет:** не более 3–5 с на обработку события; при таймауте или низкой уверенности (<90 %) срабатывает **fail-safe — обычная громкая тревога**, а не пропуск угрозы.
-4. **Термика:** 1 вызов на 0,2–0,8 с против постоянного 24/7-захвата сенсора (который уже работает) — приращение тепловыделения практически незаметно. Подтвердим замером температуры на ASUS.
+1. **No background AI loop:** the model is loaded lazily (on the first motion event if the AI filter is enabled) and unloaded from memory after ~30–60 s of inactivity.
+2. **Strictly event-triggered:** 1 frame out of 3–5 detector events, downscaled to 320×320, INT8 via XNNPACK (1–2 threads so as not to wake all cores).
+3. **Hard time budget:** no more than 3–5 s per event; on timeout or low confidence (<90%), **fail-safe triggers a regular loud alarm** rather than missing a threat.
+4. **Thermals:** one 0.2–0.8 s call versus continuous 24/7 sensor capture (which is already running) — the added heat is practically negligible. To be confirmed by a temperature measurement on the ASUS.
 
-## 4. Отклонённые варианты
+## 4. Rejected options
 
-- **MediaPipe Tasks (`com.google.mediapipe:tasks-vision`):** свежие AAR подняли `minSdkVersion` до **28** — ломает совместимость с Android 7.0 (API 24). Используем **TFLite Task Vision (`org.tensorflow:tensorflow-lite-task-vision`, minSdk 21)** или прямой `Interpreter`.
-- **YOLOv5/v8/v11 (Ultralytics):** лицензия AGPL-3.0 (риски для закрытых платных функций nokcam) + NCNN. Не берём.
-- **NNAPI-делегат:** API 27+ и deprecated у Google. Не требуется ни для старых, ни для новых устройств.
+- **MediaPipe Tasks (`com.google.mediapipe:tasks-vision`):** recent AARs raised `minSdkVersion` to **28**, breaking compatibility with Android 7.0 (API 24). We use **TFLite Task Vision (`org.tensorflow:tensorflow-lite-task-vision`, minSdk 21)** or the raw `Interpreter`.
+- **YOLOv5/v8/v11 (Ultralytics):** AGPL-3.0 license (risks for closed paid nokcam features) + NCNN. Not adopted.
+- **NNAPI delegate:** API 27+ and deprecated by Google. Not needed for either old or new devices.
 
-## 5. Реальный замер на железе (18.12.2026, EfficientDet-Lite0 INT8, 4 потока XNNPACK)
+## 5. Real hardware measurement (18.12.2026, EfficientDet-Lite0 INT8, 4 XNNPACK threads)
 
-Прогон нативным бинарником TFLite 2.16.1 по ADB (без изменений приложения), 20 инференсов после 3 прогревочных:
+Run via the native TFLite 2.16.1 binary over ADB (no app changes), 20 inferences after 3 warm-up runs:
 
-| Узел | Чип | Время на кадр 320×320 (среднее / min / max) | Пиковый RSS | Температура батареи до/после |
+| Node | Chip | Time per 320×320 frame (mean / min / max) | Peak RSS | Battery temp before/after |
 |---|---|---|---|---|
-| **ASUS P00L** (Android 7.0, API 24) | MT8735A (4×A53 @ 1,3 ГГц) | **364,5 мс** / 362,5 / 370,0 | **~49,8 МБ** | **24,0 °C → 24,0 °C** |
-| **POCO F3** (Android 11, API 30) | Snapdragon 870 | **36,8 мс** / 36,7 / 37,0 | — | — |
+| **ASUS P00L** (Android 7.0, API 24) | MT8735A (4× A53 @ 1.3 GHz) | **364.5 ms** / 362.5 / 370.0 | **~49.8 MB** | **24.0 °C → 24.0 °C** |
+| **POCO F3** (Android 11, API 30) | Snapdragon 870 | **36.8 ms** / 36.7 / 37.0 | — | — |
 
-В модели 253 из 267 узлов ушли в XNNPACK-делегат. Вывод: **ASUS спокойно тянет фильтр по событиям** — 0,36 с на срабатывание при нулевом росте нагрева и ~50 МБ пиковой памяти (3 % от ОЗУ планшета).
+In the model, 253 of 267 nodes were delegated to XNNPACK. Conclusion: **the ASUS handles the event-driven filter comfortably** — 0.36 s per trigger with zero temperature rise and ~50 MB peak memory (3% of the tablet's RAM).
 
-## 6. План проверки качества и внедрения
+## 6. Quality validation and rollout plan
 
-1. Проверить качество классификации (`person` / `cat` / `dog` / фон) на реальных кадрах с камер (человек, кошка, собака, пустая комната, быстрое движение).
-2. Если качество подтверждается — интегрировать в `GuardEngine` за выключателем «Умный фильтр тревог» (ленивая загрузка модели, выгрузка после 60 с простоя, 1 кадр из 3–5 событий, fail-safe в сторону громкой тревоги).
+1. Validate classification quality (`person` / `cat` / `dog` / background) on real camera frames (person, cat, dog, empty room, fast motion).
+2. If quality holds up, integrate into `GuardEngine` behind a "Smart alert filter" toggle (lazy model loading, unload after 60 s of inactivity, 1 frame out of 3–5 events, fail-safe toward a loud alarm).

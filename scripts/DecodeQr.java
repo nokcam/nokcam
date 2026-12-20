@@ -7,9 +7,9 @@ import java.io.File;
 import java.util.Map;
 
 /**
- * Декодирует QR сопряжения из PNG-скриншота шторки nokcam (1080x2400).
- * Вызывается из scripts/lab-auto-pair.py с classpath на com.google.zxing:core:3.5.3.
- * Двукратное увеличение нужно, чтобы ZXing стабильно читал плотные QR (85x85 модулей).
+ * Decodes the pairing QR code from a PNG screenshot of the nokcam notification shade (1080x2400).
+ * Invoked from scripts/lab-auto-pair.py with com.google.zxing:core:3.5.3 on the classpath.
+ * Upscaling 2x helps ZXing reliably read dense QR codes (85x85 modules).
  */
 public class DecodeQr {
     static class ImageSource extends LuminanceSource {
