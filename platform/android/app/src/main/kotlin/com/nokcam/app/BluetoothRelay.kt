@@ -47,7 +47,13 @@ object BluetoothRelay {
         appContext = app
         val mgr = app.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val adapter = mgr?.adapter
-        if (adapter == null || !adapter.isEnabled) {
+        val enabled = try {
+            adapter?.isEnabled == true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Нет разрешения на проверку состояния Bluetooth", e)
+            false
+        }
+        if (adapter == null || !enabled) {
             lastError = "Bluetooth выключен"
             return
         }

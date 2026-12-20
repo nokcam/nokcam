@@ -608,7 +608,7 @@ object LanCameraClient {
     private fun pingUrl(url: String, timeoutMs: Int): JSONObject? {
         return try {
             val start = android.os.SystemClock.elapsedRealtime()
-            val conn = URL(url).openConnection() as HttpURLConnection
+            val conn = openLocalConnection(url)
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             val ok = conn.responseCode == 200
@@ -625,13 +625,23 @@ object LanCameraClient {
         }
     }
 
+    private fun openLocalConnection(url: String): HttpURLConnection {
+        val u = URL(url)
+        val apNet = HotspotManager.currentNetwork
+        return if (apNet != null && u.protocol == "http" && u.host != "127.0.0.1" && u.host != "localhost") {
+            apNet.openConnection(u) as HttpURLConnection
+        } else {
+            u.openConnection() as HttpURLConnection
+        }
+    }
+
     private fun postJson(
         url: String,
         body: JSONObject,
         token: String?,
         timeoutMs: Int = 5_000,
     ): JSONObject {
-        val conn = URL(url).openConnection() as HttpURLConnection
+        val conn = openLocalConnection(url)
         return try {
             conn.requestMethod = "POST"
             conn.connectTimeout = timeoutMs

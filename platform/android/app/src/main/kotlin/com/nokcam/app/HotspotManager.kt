@@ -25,12 +25,14 @@ object HotspotManager {
     @Volatile private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var boundNetwork: Network? = null
+    val currentNetwork: Network? get() = boundNetwork
     @Volatile var activeSsid: String = ""
         private set
     @Volatile var activeBssid: String = ""
         private set
+    @Volatile private var legacyApHosting = false
 
-    fun isHosting(): Boolean = reservation != null || (Build.VERSION.SDK_INT < 26 && activeSsid.isNotEmpty())
+    fun isHosting(): Boolean = reservation != null || legacyApHosting
 
     /** Starts a local-only hotspot without dialogs. On Android 7 the password is generated from a system key. */
     @SuppressLint("MissingPermission")
@@ -51,13 +53,11 @@ object HotspotManager {
                         override fun onStarted(res: WifiManager.LocalOnlyHotspotReservation) {
                             synchronized(lock) {
                                 reservation = res
-                                val cfg = res.softApConfiguration
-                                val ssid = if (Build.VERSION.SDK_INT >= 33) {
-                                    cfg.wifiSsid?.toString()?.trim('"') ?: ""
+                                val (ssid, pass) = if (Build.VERSION.SDK_INT >= 30) {
+                                    readModernHotspotCredentials(res)
                                 } else {
-                                    @Suppress("DEPRECATION") cfg.ssid?.trim('"') ?: ""
+                                    readLegacyHotspotCredentials(res)
                                 }
-                                val pass = cfg.passphrase ?: ""
                                 activeSsid = ssid
                                 saveCredentials(app, ssid, pass)
                                 val info = JSONObject().put("ssid", ssid).put("password", pass).put("port", LanHubServer.PORT)
@@ -107,6 +107,7 @@ object HotspotManager {
             method.isAccessible = true
             val ok = method.invoke(wifi, config, true) as Boolean
             if (ok) {
+                legacyApHosting = true
                 activeSsid = ssid
                 saveCredentials(ctx, ssid, pass)
                 onCredentials(JSONObject().put("ssid", ssid).put("password", pass).put("port", LanHubServer.PORT))
@@ -121,6 +122,24 @@ object HotspotManager {
     private fun saveCredentials(ctx: Context, ssid: String, pass: String) {
         ctx.getSharedPreferences("nokcam_hotspot", Context.MODE_PRIVATE).edit().putString("active_ssid", ssid).apply()
         SecretStore(ctx).putSecret("hotspot_pass", pass)
+    }
+
+    @androidx.annotation.RequiresApi(30)
+    private fun readModernHotspotCredentials(res: WifiManager.LocalOnlyHotspotReservation): Pair<String, String> {
+        val cfg = res.softApConfiguration
+        val ssid = if (Build.VERSION.SDK_INT >= 33) {
+            cfg.wifiSsid?.toString()?.trim('"') ?: ""
+        } else {
+            @Suppress("DEPRECATION") cfg.ssid?.trim('"') ?: ""
+        }
+        return ssid to (cfg.passphrase ?: "")
+    }
+
+    @androidx.annotation.RequiresApi(26)
+    @Suppress("DEPRECATION")
+    private fun readLegacyHotspotCredentials(res: WifiManager.LocalOnlyHotspotReservation): Pair<String, String> {
+        val cfg = res.wifiConfiguration
+        return (cfg?.SSID?.trim('"') ?: "") to (cfg?.preSharedKey?.trim('"') ?: "")
     }
 
     /** Connects to a neighbor node's hotspot using credentials from a BLE packet. */
@@ -227,6 +246,7 @@ object HotspotManager {
             }
             networkCallback = null
             boundNetwork = null
+            legacyApHosting = false
             activeSsid = ""
             activeBssid = ""
         }

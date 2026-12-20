@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -25,6 +26,7 @@ object PerimeterManager {
             if (internetAvailable) return
             val armed = ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE).getBoolean("guard_armed", false)
             if (!armed) return
+            if (routerLostAtMs == 0L) routerLostAtMs = System.currentTimeMillis()
             val lostFor = System.currentTimeMillis() - routerLostAtMs
             if (lostFor < ROUTER_GRACE_MS) {
                 handler.postDelayed(this, ROUTER_GRACE_MS - lostFor)
@@ -66,12 +68,25 @@ object PerimeterManager {
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                internetAvailable = true
-                if (routerLostAtMs > 0L) {
-                    Log.i(TAG, "Роутер вернулся в сеть после ${(System.currentTimeMillis() - routerLostAtMs) / 1000} с")
+                if (Build.VERSION.SDK_INT < 23 || cm.getNetworkCapabilities(network)
+                        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != false
+                ) {
+                    internetAvailable = true
+                    if (routerLostAtMs > 0L) {
+                        Log.i(TAG, "Роутер вернулся в сеть после ${(System.currentTimeMillis() - routerLostAtMs) / 1000} с")
+                    }
+                    routerLostAtMs = 0L
+                    handler.removeCallbacks(failoverCheck)
                 }
-                routerLostAtMs = 0L
-                handler.removeCallbacks(failoverCheck)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                internetAvailable = validated
+                if (!validated && routerLostAtMs == 0L) {
+                    routerLostAtMs = System.currentTimeMillis()
+                    handler.postDelayed(failoverCheck, ROUTER_GRACE_MS)
+                }
             }
 
             override fun onLost(network: Network) {
@@ -104,10 +119,23 @@ object PerimeterManager {
 
     private fun amFirstSuccessor(ctx: Context): Boolean {
         val sync = runCatching { JSONObject(NativeBridge.getHubSyncJson()) }.getOrNull() ?: return false
-        val order = sync.optJSONArray("successor_order") ?: return false
-        if (order.length() == 0) return true // We are the only / leader node
         val myId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("device_id", null)
-        return myId != null && order.optString(0) == myId
+        val order = sync.optJSONArray("successor_order")
+        if (order == null || order.length() == 0) {
+            // An empty order must never make every camera start an AP: only an active hub may host.
+            return sync.optString("local_role") == "Hub"
+        }
+        // Pick the first surviving (online) node in the succession order, skipping departed/sleeping nodes.
+        val devices = runCatching { JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices") }.getOrNull()
+        for (i in 0 until order.length()) {
+            val cand = order.optString(i)
+            if (cand == myId) return true
+            val online = devices?.let { arr ->
+                (0 until arr.length()).any { arr.optJSONObject(it)?.optString("id") == cand && arr.optJSONObject(it)?.optBoolean("online") == true }
+            } == true
+            if (online) return false
+        }
+        return false
     }
 
     @Volatile private var appContext: Context? = null
