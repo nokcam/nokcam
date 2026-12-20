@@ -507,6 +507,7 @@ object LanCameraClient {
         json.optJSONArray("successor_order")?.let { arr ->
             val list = (0 until arr.length()).map { arr.getString(it) }
             editor.putString("successor_order", org.json.JSONArray(list).toString())
+            NativeBridge.setSuccessorOrder(org.json.JSONArray(list).toString())
         }
         // Receive VPS coordinates and bot credentials from the hub so a successor can take over at any time.
         json.optString("vps_host").takeIf { it.isNotBlank() }?.let { vpsHost ->

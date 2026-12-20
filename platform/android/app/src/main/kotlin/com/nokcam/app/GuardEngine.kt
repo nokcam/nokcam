@@ -1241,6 +1241,8 @@ object GuardEngine {
             .putString("hub_p2p", cam.optString("p2p_addr", ""))
             .putLong("epoch", newEpoch)
             .putString("successor_order", newOrder.toString())
+            // Manual owner handover pins the chosen head node while it is online (block Г11).
+            .putString("manual_hub_pin", targetDeviceId)
             .apply()
         onSteppedDownToCamera(ctx)
         Log.i("nokcam", "Управление передано узлу $targetDeviceId (эпоха $newEpoch)")
@@ -1550,6 +1552,17 @@ object GuardEngine {
             val pwr = readPowerStatusCached()
             val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
             val localId = prefs.getString("device_id", "").orEmpty().ifBlank { "hub" }
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            val validated = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            val rssi = if (caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true) {
+                runCatching {
+                    val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+                    @Suppress("DEPRECATION") wm.connectionInfo.rssi
+                }.getOrDefault(0)
+            } else 0
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            val ramMb = (android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.totalMem / (1024L * 1024L)).toInt()
             org.json.JSONObject()
                 .put("device_id", localId)
                 .put("updated_at_ms", System.currentTimeMillis())
@@ -1559,7 +1572,36 @@ object GuardEngine {
                 .put("network", currentNetworkType(ctx))
                 .put("guard_armed", org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off") != "off")
                 .put("camera_ok", !lowBatterySleep && cameraRunning && hasCameraPermission())
+                .put("internet_validated", validated)
+                .put("wifi_rssi_dbm", rssi)
+                .put("ram_mb", ramMb)
+                .put("hosting_ap", HotspotManager.isHosting())
         } catch (_: Exception) { null }
+    }
+
+    @Volatile private var lastAutoRankAtMs = 0L
+
+    /** Hub-side automatic seniority re-ranking (block Г11), throttled to once a minute. */
+    fun maybeAutoRankSuccessors(ctx: Context) {
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString("local_role", "Hub") != "Hub") return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoRankAtMs < 60_000L) return
+        lastAutoRankAtMs = now
+        ioExecutor.execute {
+            try {
+                val manualPin = prefs.getString("manual_hub_pin", "").orEmpty()
+                val ranked = NativeBridge.autoRankSuccessors(manualPin)
+                val old = prefs.getString("successor_order", "[]")
+                if (ranked != old && ranked != "[]") {
+                    prefs.edit().putString("successor_order", ranked).apply()
+                    DiagLog.event("seniority_ranked", org.json.JSONObject().put("order", ranked))
+                    Log.i("nokcam", "Автоматический порядок старшинства обновлён по связности и здоровью узлов")
+                }
+            } catch (e: Exception) {
+                Log.w("nokcam", "Ошибка автоматического ранжирования преемников: ${e.message}")
+            }
+        }
     }
 
     @Volatile private var thermalStoppedCamera = false

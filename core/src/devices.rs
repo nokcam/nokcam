@@ -159,8 +159,116 @@ pub struct NodeHealth {
     pub guard_armed: bool,
     #[serde(default)]
     pub camera_ok: bool,
+    /// Validated internet backhaul (home WAN or cellular 4G).
+    #[serde(default)]
+    pub internet_validated: bool,
+    /// Wi-Fi RSSI in dBm (0 when unknown or not on Wi-Fi).
+    #[serde(default)]
+    pub wifi_rssi_dbm: i32,
+    /// Total physical RAM in MB (0 when unknown).
+    #[serde(default)]
+    pub ram_mb: u32,
+    /// Currently hosting the emergency Wi-Fi access point.
+    #[serde(default)]
+    pub hosting_ap: bool,
     #[serde(default)]
     pub recent_events: Vec<HealthEvent>,
+}
+
+/// Automatic seniority inputs (block Г11): internet/perimeter connectivity first,
+/// then Wi-Fi radio quality, then power and hardware capacity. Manual pin always wins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuccessorCandidate {
+    pub device_id: String,
+    pub online: bool,
+    pub internet_validated: bool,
+    pub hosting_ap: bool,
+    pub on_perimeter: bool,
+    pub wifi_rssi_dbm: i32,
+    pub ram_mb: u32,
+    pub battery_pct: i32,
+    pub plugged: bool,
+    pub insufficient: bool,
+    pub manual_pin: bool,
+}
+
+/// Minimum score lead required to displace a reachable incumbent hub (prevents RSSI/battery flapping).
+pub const SENIORITY_HYSTERESIS_MARGIN: i64 = 1_500;
+
+pub fn score_successor(c: &SuccessorCandidate) -> i64 {
+    if !c.online {
+        return i64::MIN / 2;
+    }
+    if c.manual_pin {
+        return 1_000_000;
+    }
+    let mut score = 0i64;
+    // 1. Internet backhaul and local perimeter reachability.
+    if c.internet_validated {
+        score += 10_000;
+    }
+    if c.hosting_ap {
+        score += 8_000;
+    }
+    if c.on_perimeter {
+        score += 2_000;
+    } else {
+        score -= 20_000;
+    }
+    // 2. Wi-Fi radio quality (-90..-30 dBm -> 0..600).
+    if c.wifi_rssi_dbm < 0 {
+        score += (c.wifi_rssi_dbm.clamp(-90, -30) as i64 + 90) * 10;
+    }
+    // 3. Power and hardware capacity.
+    if c.plugged && !c.insufficient {
+        score += 400;
+    }
+    if c.battery_pct > 0 {
+        score += (c.battery_pct as i64).min(100) * 3;
+    }
+    score += match c.ram_mb {
+        6_000.. => 200,
+        3_000..=5_999 => 120,
+        1_500..=2_999 => 30,
+        _ => 0,
+    };
+    score
+}
+
+/// Ranks online candidates by score; keeps `incumbent` unless a challenger clearly beats it
+/// (or the incumbent lost internet/perimeter reachability while a challenger has them).
+pub fn rank_successor_candidates(
+    candidates: &[SuccessorCandidate],
+    incumbent: Option<&str>,
+) -> Vec<String> {
+    let mut scored: Vec<(&SuccessorCandidate, i64)> = candidates
+        .iter()
+        .filter(|c| c.online)
+        .map(|c| (c, score_successor(c)))
+        .collect();
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.device_id.cmp(&b.0.device_id)));
+    let Some((best, best_score)) = scored.first().copied() else {
+        return Vec::new();
+    };
+    let mut ordered: Vec<String> = Vec::new();
+    if let Some(inc) = incumbent {
+        if let Some((cur, cur_score)) = scored.iter().find(|(c, _)| c.device_id == inc).copied() {
+            let clear_upgrade = best.internet_validated && !cur.internet_validated
+                || best.on_perimeter && !cur.on_perimeter;
+            if best.device_id != cur.device_id
+                && best_score < cur_score + SENIORITY_HYSTERESIS_MARGIN
+                && !clear_upgrade
+            {
+                ordered.push(cur.device_id.clone());
+            }
+        }
+    }
+    for (c, _) in scored {
+        if !ordered.contains(&c.device_id) {
+            ordered.push(c.device_id.clone());
+        }
+    }
+    ordered
 }
 
 impl DeviceRegistry {
@@ -222,6 +330,10 @@ impl DeviceRegistry {
                 network: "unknown".to_string(),
                 guard_armed: self.guard_intent_armed,
                 camera_ok: true,
+                internet_validated: false,
+                wifi_rssi_dbm: 0,
+                ram_mb: 0,
+                hosting_ap: false,
                 recent_events: Vec::new(),
             });
         health.updated_at_ms = now_ms;
@@ -810,6 +922,86 @@ impl DeviceRegistry {
     /// Update the successor order from the coordinator.
     pub fn set_successor_order(&mut self, order: Vec<String>) {
         self.successor_order = order;
+    }
+
+    /// Recompute `successor_order` from collective `peer_health` (block Г11).
+    /// `manual_hub_id` pins an owner-selected head node at rank 0 while it is online.
+    pub fn auto_rank_successors(&mut self, now_ms: i64, manual_hub_id: Option<&str>) -> bool {
+        let incumbent = if self.local_role == DeviceRole::Hub {
+            Some(self.local_device_id.as_str())
+        } else {
+            None
+        };
+        let mut candidates: Vec<SuccessorCandidate> = Vec::new();
+        // Local node candidate.
+        let local_h = self.peer_health.iter().find(|h| h.device_id == self.local_device_id);
+        if !self.local_device_id.is_empty() {
+            let (net, inet, ap, rssi, ram, batt, plug, insuff) = match local_h {
+                Some(h) => (
+                    h.network.as_str(),
+                    h.internet_validated,
+                    h.hosting_ap,
+                    h.wifi_rssi_dbm,
+                    h.ram_mb,
+                    h.level_pct,
+                    h.plugged,
+                    h.insufficient,
+                ),
+                None => ("unknown", false, false, 0, 0, -1, false, false),
+            };
+            candidates.push(SuccessorCandidate {
+                device_id: self.local_device_id.clone(),
+                online: true,
+                internet_validated: inet || net == "cellular",
+                hosting_ap: ap,
+                on_perimeter: matches!(net, "wifi" | "ethernet") || ap,
+                wifi_rssi_dbm: rssi,
+                ram_mb: ram,
+                battery_pct: batt,
+                plugged: plug,
+                insufficient: insuff,
+                manual_pin: manual_hub_id == Some(self.local_device_id.as_str()),
+            });
+        }
+        for peer in self.devices.iter().filter(|d| d.role != DeviceRole::Console) {
+            let fresh = self
+                .peer_health
+                .iter()
+                .find(|h| h.device_id == peer.id && now_ms - h.updated_at_ms < 120_000);
+            let online = peer.online || fresh.is_some();
+            let (net, inet, ap, rssi, ram, batt, plug, insuff) = match fresh {
+                Some(h) => (
+                    h.network.as_str(),
+                    h.internet_validated,
+                    h.hosting_ap,
+                    h.wifi_rssi_dbm,
+                    h.ram_mb,
+                    h.level_pct,
+                    h.plugged,
+                    h.insufficient,
+                ),
+                None => ("unknown", false, false, 0, 0, -1, false, false),
+            };
+            candidates.push(SuccessorCandidate {
+                device_id: peer.id.clone(),
+                online,
+                internet_validated: inet || net == "cellular",
+                hosting_ap: ap,
+                on_perimeter: matches!(net, "wifi" | "ethernet") || ap,
+                wifi_rssi_dbm: rssi,
+                ram_mb: ram,
+                battery_pct: batt,
+                plugged: plug,
+                insufficient: insuff,
+                manual_pin: manual_hub_id == Some(peer.id.as_str()),
+            });
+        }
+        let ranked = rank_successor_candidates(&candidates, incumbent);
+        if ranked != self.successor_order {
+            self.successor_order = ranked;
+            return true;
+        }
+        false
     }
 
     /// Sync configuration from another node with split-brain protection.
@@ -1614,6 +1806,10 @@ mod tests {
             network: "wifi".into(),
             guard_armed: true,
             camera_ok: true,
+            internet_validated: false,
+            wifi_rssi_dbm: 0,
+            ram_mb: 0,
+            hosting_ap: false,
             recent_events: vec![],
         };
         restored.update_node_health(stale);
@@ -1640,5 +1836,64 @@ mod tests {
         assert_eq!(hub.local_role, DeviceRole::Hub);
         assert!(cam.note_hub_alive(hub.current_epoch, 2_000));
         assert_eq!(cam.local_role, DeviceRole::Camera);
+    }
+
+    fn cand(id: &str, inet: bool, ap: bool, rssi: i32, ram: u32) -> SuccessorCandidate {
+        SuccessorCandidate {
+            device_id: id.into(),
+            online: true,
+            internet_validated: inet,
+            hosting_ap: ap,
+            on_perimeter: true,
+            wifi_rssi_dbm: rssi,
+            ram_mb: ram,
+            battery_pct: 80,
+            plugged: true,
+            insufficient: false,
+            manual_pin: false,
+        }
+    }
+
+    #[test]
+    fn internet_backhaul_and_ram_beat_old_tablet() {
+        // Paired first, but 2 GB RAM, no internet and weak Wi-Fi: must not outrank F5 with 4G.
+        let tablet = cand("asus", false, false, -82, 2_048);
+        let f5 = cand("f5", true, false, -65, 8_192);
+        let f3 = cand("f3", false, true, -55, 8_192);
+        let ranked = rank_successor_candidates(&[tablet.clone(), f5.clone(), f3.clone()], Some("asus"));
+        assert_eq!(ranked, vec!["f5", "f3", "asus"]);
+
+        // Router dies: F5 loses home Wi-Fi (off perimeter) -> F3 hosting the emergency AP leads.
+        let mut f5_away = f5.clone();
+        f5_away.on_perimeter = false;
+        f5_away.internet_validated = false;
+        let ranked_outage = rank_successor_candidates(&[tablet.clone(), f5_away, f3], Some("f5"));
+        assert_eq!(ranked_outage.first().map(String::as_str), Some("f3"));
+    }
+
+    #[test]
+    fn hysteresis_keeps_incumbent_until_clear_upgrade() {
+        let hub = cand("f3", true, false, -60, 8_192);
+        let mut challenger = cand("f5", true, false, -50, 8_192);
+        challenger.plugged = false;
+        challenger.battery_pct = 95;
+        // Small Wi-Fi/power advantage (<1500 points): keep the current hub to avoid flapping.
+        let ranked = rank_successor_candidates(&[challenger.clone(), hub.clone()], Some("f3"));
+        assert_eq!(ranked.first().map(String::as_str), Some("f3"));
+
+        // Incumbent loses validated internet while challenger has 4G: switch immediately.
+        let mut hub_no_inet = hub.clone();
+        hub_no_inet.internet_validated = false;
+        let ranked_loss = rank_successor_candidates(&[challenger, hub_no_inet], Some("f3"));
+        assert_eq!(ranked_loss.first().map(String::as_str), Some("f5"));
+    }
+
+    #[test]
+    fn manual_owner_pin_overrides_automatic_ranking() {
+        let mut pinned = cand("asus", false, false, -85, 2_048);
+        pinned.manual_pin = true;
+        let f5 = cand("f5", true, false, -55, 8_192);
+        let ranked = rank_successor_candidates(&[f5, pinned], Some("f5"));
+        assert_eq!(ranked.first().map(String::as_str), Some("asus"));
     }
 }

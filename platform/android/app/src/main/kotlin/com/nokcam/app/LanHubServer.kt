@@ -309,6 +309,7 @@ object LanHubServer {
                                 }
                                 req.optJSONObject("health")?.let { h ->
                                     NativeBridge.updateNodeHealth(h.toString())
+                                    GuardEngine.maybeAutoRankSuccessors(ctx)
                                 }
                                 if (req.has("guard_armed")) {
                                     val camArmed = req.optBoolean("guard_armed")

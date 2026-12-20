@@ -982,6 +982,10 @@ fn chaos_emergency_cascade_and_health_replication() {
                             network: "wifi".into(),
                             guard_armed: true,
                             camera_ok: true,
+                            internet_validated: false,
+                            wifi_rssi_dbm: -60,
+                            ram_mb: 4_096,
+                            hosting_ap: false,
                             recent_events: vec![HealthEvent {
                                 kind: "power_lost".into(),
                                 timestamp_ms: now,
@@ -1011,6 +1015,10 @@ fn chaos_emergency_cascade_and_health_replication() {
                             network: "wifi".into(),
                             guard_armed: true,
                             camera_ok: true,
+                            internet_validated: false,
+                            wifi_rssi_dbm: -60,
+                            ram_mb: 4_096,
+                            hosting_ap: false,
                             recent_events: vec![HealthEvent {
                                 kind: reason.into(),
                                 timestamp_ms: now,

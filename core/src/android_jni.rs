@@ -4028,6 +4028,10 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_updateLocalHealth(
             network: net.clone(),
             guard_armed: guard_armed != 0,
             camera_ok: camera_ok != 0,
+            internet_validated: false,
+            wifi_rssi_dbm: 0,
+            ram_mb: 0,
+            hosting_ap: false,
             recent_events: Vec::new(),
         });
     health.updated_at_ms = now;
@@ -4108,6 +4112,57 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_listPeerHealthJson(
     };
     let json = serde_json::to_string(&rt.devices.peer_health).unwrap_or_else(|_| "[]".into());
     to_jstring(env, json)
+}
+
+/// Recompute automatic successor order from replicated node health (block Г11).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_autoRankSuccessors(
+    mut env: JNIEnv,
+    _class: JClass,
+    manual_hub_id: JString,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return to_jstring(env, "[]".to_string());
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return to_jstring(env, "[]".to_string());
+    };
+    let manual = env
+        .get_string(&manual_hub_id)
+        .map(String::from)
+        .unwrap_or_default();
+    let manual_ref = if manual.trim().is_empty() { None } else { Some(manual.as_str()) };
+    if rt.devices.auto_rank_successors(now_ms(), manual_ref) {
+        let _ = rt.persist();
+    }
+    let json = serde_json::to_string(&rt.devices.successor_order).unwrap_or_else(|_| "[]".into());
+    to_jstring(env, json)
+}
+
+/// Apply an updated successor order received from the hub's `/ping` or `/hub_sync`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setSuccessorOrder(
+    mut env: JNIEnv,
+    _class: JClass,
+    order_json: JString,
+) -> jboolean {
+    let Some(cell) = runtime().get() else {
+        return 0;
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return 0;
+    };
+    let Ok(raw) = env.get_string(&order_json).map(String::from) else {
+        return 0;
+    };
+    match serde_json::from_str::<Vec<String>>(&raw) {
+        Ok(order) if !order.is_empty() => {
+            rt.devices.set_successor_order(order);
+            let _ = rt.persist();
+            1
+        }
+        _ => 0,
+    }
 }
 
 #[unsafe(no_mangle)]

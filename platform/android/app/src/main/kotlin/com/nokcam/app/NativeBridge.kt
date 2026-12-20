@@ -66,6 +66,12 @@ object NativeBridge {
     external fun listPeerHealthJson(): String
 
     @JvmStatic
+    external fun autoRankSuccessors(manualHubId: String): String
+
+    @JvmStatic
+    external fun setSuccessorOrder(orderJson: String): Boolean
+
+    @JvmStatic
     external fun pingTelegram(token: String): String
 
     @JvmStatic
