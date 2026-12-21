@@ -1,4 +1,11 @@
 /* nokcam UI — токены Material Design 3 (светлая и тёмная схемы из одного акцентного цвета). */
+@font-face {
+  font-family: "Golos Text";
+  src: url("fonts/GolosText-Variable.ttf") format("truetype");
+  font-weight: 400 900;
+  font-style: normal;
+  font-display: swap;
+}
 :root {
   color-scheme: light;
   /* Цветовые токены M3 */
@@ -24,7 +31,7 @@
   --error-container: #ffdad6;
   --on-error-container: #410002;
   /* Типографика M3 */
-  --font: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font: "Golos Text", "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
   --fs-headline: 24px;
   --fs-title-lg: 18px;
   --fs-title-md: 16px;
