@@ -897,6 +897,7 @@ object LanHubServer {
                                     respond(s.getOutputStream(), 409, fenced)
                                     return@handle
                                 }
+                                GuardEngine.noteRemoteCameraUse()
                                 GuardEngine.setTorch(req.optBoolean("on", true), 30_000L)
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true))
                             }

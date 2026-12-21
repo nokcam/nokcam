@@ -69,6 +69,12 @@ object GuardEngine {
     @Volatile private var lowPowerTier = false
     @Volatile private var lastNetworkChangeAtMs = 0L
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    /// Standby: a disarmed device keeps its listener alive but closes the camera until explicitly needed.
+    @Volatile private var lastRemoteCameraUseMs = 0L
+
+    fun noteRemoteCameraUse() { lastRemoteCameraUseMs = System.currentTimeMillis() }
+    private fun recentRemoteCameraUse(): Boolean =
+        System.currentTimeMillis() - lastRemoteCameraUseMs < 45_000L
 
     fun latestLiveFrame(): Pair<ByteArray, Long>? {
         val bytes = latestLiveJpeg ?: return null
@@ -366,6 +372,7 @@ object GuardEngine {
 
     fun startCamera() {
         initRequired()
+        noteRemoteCameraUse()
         mainHandler.post {
             if (lowBatterySleep) return@post
             if (cameraController?.selectedCameraId == null) {
@@ -1627,6 +1634,7 @@ object GuardEngine {
     }
 
     fun startEmergencyRecording(alertId: String) {
+        noteRemoteCameraUse()
         cameraController?.startEmergencyForAlert(alertId)
     }
 
@@ -2140,14 +2148,17 @@ object GuardEngine {
             if (!hasEmergencyAlert && cameraController?.isEmergencyRecording() == true) {
                 cameraController?.setEmergencyRecording(false)
             }
-            if (guardMode != "off" && !cameraRunning && !lowBatterySleep && !thermalStoppedCamera && hasCameraPermission()) {
+            // Camera lifecycle: a device only holds the camera while guarding, streaming, showing
+            // live preview, recording an emergency clip, or serving a fresh hub request.
+            // A disarmed device stays reachable (GuardService + P2P + HTTP) with the camera asleep.
+            val sessionsActive = liveSessionActive || WebRtcSession.isOutgoingActive() || H264StreamSession.active
+            val cameraNeeded = guardMode != "off" || hasEmergencyAlert || sessionsActive ||
+                isHomePreviewNeeded() || recentRemoteCameraUse() ||
+                cameraController?.isEmergencyRecording() == true
+            if (cameraNeeded && !cameraRunning && !lowBatterySleep && !thermalStoppedCamera && hasCameraPermission()) {
                 mainHandler.post { startCamera() }
-            } else if (guardMode == "off" && cameraRunning && webView == null) {
-                // Disarmed guard with no open window must not keep the camera and service running in the background.
-                mainHandler.post {
-                    stopCamera()
-                    appContext?.let { GuardService.stop(it) }
-                }
+            } else if (!cameraNeeded && cameraRunning) {
+                mainHandler.post { stopCamera() }
             }
             val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
                 ctx, android.Manifest.permission.RECORD_AUDIO,
