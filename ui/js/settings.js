@@ -445,6 +445,16 @@
     if (s.batteryExempt && !state.batteryExempt) { state.batteryExempt = true; changed = true; }
     if (changed) { NK.persist(); if (state.step === "permissions") NK.render(); }
   };
+  // Periodic permission re-check (owner decision 21.12): revoked permissions downgrade guard reliability.
+  window.onGuardReadiness = function (j) {
+    state.guardReadiness = j;
+    if (state.tab === "home" || state.step === "permissions") NK.render();
+  };
+  NokcamUI.pullGuardReadiness = function () {
+    if (bridge && bridge.guardReadinessJson) {
+      try { window.onGuardReadiness(JSON.parse(bridge.guardReadinessJson())); } catch (e) { /* keep previous */ }
+    }
+  };
   window.onPreviewFrame = function (base64, motion) {
     NK.setLastCamFrame(base64);
     var img = document.getElementById("camFrame");
@@ -814,6 +824,7 @@
       state.tab = tab; state.subScreen = null;
       NK.persist(); NK.render();
     },
+    openSettings: function () { this.tab("settings"); },
     setLang: function (l) { state.lang = l; NK.persist(); NK.render(); },
     setTheme: function (th) { state.theme = th; NK.persist(); NK.applyTheme(); NK.render(); },
     setPalette: function (pl) { state.palette = pl; NK.persist(); NK.applyTheme(); NK.render(); },
@@ -1958,6 +1969,7 @@
   });
   NK.applyTheme();
   NK.render();
+  NokcamUI.pullGuardReadiness();
   // One-time "What's new" sheet after an update (spec 5.13): no repeated onboarding.
   if (bridge && bridge.getAppUpdateInfo) {
     try {

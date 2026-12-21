@@ -444,6 +444,17 @@ body.standby-active main { padding: 0; max-width: none; }
 }
 
 .home-quick { display: flex; margin-bottom: 8px; flex: none; }
+.home-readiness {
+  display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; padding: 10px 12px;
+  border-radius: var(--shape-md); font-size: var(--fs-body);
+  background: color-mix(in srgb, var(--tertiary) 14%, var(--surface)); color: var(--on-surface);
+  border: 1px solid color-mix(in srgb, var(--tertiary) 35%, transparent);
+}
+.home-readiness.blocking {
+  background: color-mix(in srgb, var(--error) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--error) 40%, transparent);
+}
+.home-readiness svg { flex: none; margin-top: 1px; }
 .home-quick .hq-btn + .hq-btn { margin-left: 5px; }
 .hq-btn {
   flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;

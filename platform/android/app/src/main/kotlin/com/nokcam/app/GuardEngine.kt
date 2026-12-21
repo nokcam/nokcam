@@ -1763,6 +1763,74 @@ object GuardEngine {
         } catch (_: Exception) { null }
     }
 
+    @Volatile private var lastReadinessCheckMs = 0L
+    @Volatile private var lastReadinessJson = ""
+    @Volatile private var lastGuardModeForReadiness = ""
+    @Volatile var guardReadinessJson: String = ""
+
+    /**
+     * Periodic re-verification of the permissions a guarding device needs (owner decision 21.12):
+     * revoked permissions are reported in-app and to the owner, because an armed device that lost
+     * them either cannot guard at all or may stop at any moment. Guard-relevant warnings are only
+     * raised while the device is actually armed; a disarmed remote shows blocking issues only.
+     */
+    fun evaluateGuardReadiness(ctx: Context, force: Boolean, armed: Boolean = true) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastReadinessCheckMs < 30 * 60_000L) return
+        lastReadinessCheckMs = now
+        ioExecutor.execute {
+            try {
+                val adv = DeviceAdvisor.adviceJson(ctx)
+                val blocking = mutableListOf<String>()
+                val warnings = mutableListOf<String>()
+                if (!adv.optBoolean("cameraGranted")) blocking.add("camera")
+                if (armed) {
+                    if (adv.optBoolean("deviceSecure")) warnings.add("screen_lock")
+                    if (!adv.optBoolean("batteryExempt")) warnings.add("battery")
+                    if (!adv.optBoolean("notificationsEnabled")) warnings.add("notifications")
+                    if (!adv.optBoolean("canFullScreenIntent")) warnings.add("fullscreen_intent")
+                    if (!adv.optBoolean("canOverlay")) warnings.add("overlay")
+                    if (!adv.optBoolean("canExactAlarm")) warnings.add("exact_alarm")
+                }
+                val ok = blocking.isEmpty() && warnings.isEmpty()
+                val label = DeviceCapabilities.friendlyModelName()
+                val text = when {
+                    blocking.isNotEmpty() ->
+                        "⚠️ «$label» не выполняет охранную функцию: отозваны необходимые разрешения (${blocking.joinToString(", ")}). Верните их в настройках."
+                    warnings.isNotEmpty() ->
+                        "⚠️ «$label» охраняет нестабильно и может прерваться в любой момент: ${warnings.joinToString(", ")}."
+                    else -> ""
+                }
+                val json = org.json.JSONObject()
+                    .put("ok", ok)
+                    .put("armed", armed)
+                    .put("blocking", org.json.JSONArray(blocking))
+                    .put("warnings", org.json.JSONArray(warnings))
+                    .put("text", text)
+                    .toString()
+                guardReadinessJson = json
+                if (json != lastReadinessJson) {
+                    val degraded = !ok
+                    val wasOk = lastReadinessJson.isEmpty() || org.json.JSONObject(lastReadinessJson).optBoolean("ok", true)
+                    lastReadinessJson = json
+                    DiagLog.event("guard_readiness", org.json.JSONObject(json))
+                    if (degraded && wasOk) {
+                        val token = SecretStore(ctx).getToken()
+                        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
+                        if (token != null && ownerId != 0L) sendTg(ctx, token, ownerId, text, tech = true)
+                    }
+                    webView?.post {
+                        webView?.evaluateJavascript(
+                            "window.onGuardReadiness && window.onGuardReadiness($json)", null,
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("nokcam", "Ошибка проверки готовности охраны: ${e.message}")
+            }
+        }
+    }
+
     @Volatile private var lastAutoRankAtMs = 0L
 
     /** Hub-side automatic seniority re-ranking (block Г11), throttled to once a minute. */
@@ -2074,6 +2142,13 @@ object GuardEngine {
             ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
                 .edit().putBoolean("guard_armed", guardMode != "off").apply()
             GuardFlags.setArmed(ctx, guardMode != "off")
+            // Permission readiness: force a check on every arming, then re-verify every 30 minutes.
+            val armedNow = guardMode != "off"
+            if (guardMode != lastGuardModeForReadiness) {
+                if (armedNow) evaluateGuardReadiness(ctx, force = true, armed = true)
+                lastGuardModeForReadiness = guardMode
+            }
+            evaluateGuardReadiness(ctx, force = false, armed = armedNow)
             if (settings != null) {
                 cameraController?.recordAudioEnabled = settings.optBoolean("record_audio", false)
                 recordAudioWanted = settings.optBoolean("record_audio", false)

@@ -2353,6 +2353,14 @@ class MainActivity : FragmentActivity() {
         fun exportHubRecoveryCode(): String = GuardEngine.exportHubRecoveryCode(applicationContext).toString()
 
         @JavascriptInterface
+        fun guardReadinessJson(): String =
+            GuardEngine.guardReadinessJson.ifEmpty {
+                val armed = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off") != "off"
+                GuardEngine.evaluateGuardReadiness(applicationContext, force = true, armed = armed)
+                GuardEngine.guardReadinessJson
+            }
+
+        @JavascriptInterface
         fun restoreHubFromCode(rawCode: String): String = GuardEngine.restoreHubFromCode(applicationContext, rawCode).toString()
 
         @JavascriptInterface

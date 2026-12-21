@@ -416,11 +416,19 @@
         '</div></div>'
       : "";
 
+    var readiness = state.guardReadiness;
+    var readinessBar = "";
+    if (readiness && readiness.ok === false && readiness.text) {
+      var isBlocking = readiness.blocking && readiness.blocking.length > 0;
+      readinessBar = '<div class="home-readiness' + (isBlocking ? " blocking" : "") + '" onclick="NokcamUI.openSettings()" style="cursor:pointer">' +
+        ic("alert", true) + '<span>' + esc(readiness.text) + '</span></div>';
+    }
+
     return '<div class="home-screen">' +
       '<div class="home-top"><button type="button" onclick="NokcamUI.openSitesSheet()" style="background:none;border:0;padding:0;color:inherit;font:inherit;font-weight:inherit;display:inline-flex;align-items:center;gap:4px;min-width:0;text-align:left"><b>' + esc(place) + '</b>' + ic("chevron", true) + '</button>' +
       '<span class="standby-conn ' + (core.connection_online !== false ? "ok" : "warn") + '"><i></i>' +
       (core.connection_online !== false ? (lang === "ru" ? "На связи" : "Online") : (lang === "ru" ? "Нет связи" : "Offline")) + "</span></div>" +
-      noTgWarn + bulkClear + controlBar + quickBar + camArea +
+      noTgWarn + bulkClear + readinessBar + controlBar + quickBar + camArea +
       (!hasAlert ? lastLine : "") +
       '</div>';
   };

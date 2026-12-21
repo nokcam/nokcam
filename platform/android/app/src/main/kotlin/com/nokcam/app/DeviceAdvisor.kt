@@ -59,6 +59,9 @@ object DeviceAdvisor {
         val canExactAlarm = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
         val keyguard = ctx.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
         val deviceSecure = keyguard.isDeviceSecure
+        val cameraGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+            ctx, android.Manifest.permission.CAMERA,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
         return JSONObject()
             .put("brand", Build.BRAND)
@@ -78,6 +81,7 @@ object DeviceAdvisor {
             .put("canOverlay", canOverlay)
             .put("canExactAlarm", canExactAlarm)
             .put("deviceSecure", deviceSecure)
+            .put("cameraGranted", cameraGranted)
             .put("backgroundProtected", batteryExempt && notificationsOn && canFullScreen && (!autostartRequired || Build.VERSION.SDK_INT < 26))
             .put("rooted", detectRoot())
     }
