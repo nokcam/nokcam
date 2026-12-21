@@ -1371,14 +1371,24 @@ pub fn process_queue(
                         }
                     }
                 }
+                let mut drop_dead_task = false;
                 if let Some(q) = state.queue.iter_mut().find(|q| q.id == task.id) {
                     q.attempts += 1;
-                    q.next_retry_ms = if err.retryable {
-                        now_ms + backoff_ms(q.attempts)
+                    if !err.retryable && q.attempts >= 3 {
+                        drop_dead_task = true;
                     } else {
-                        // Do not retry in a loop on wrong credentials: wait for target reconfiguration.
-                        now_ms + 24 * 60 * 60_000
-                    };
+                        q.next_retry_ms = if err.retryable {
+                            now_ms + backoff_ms(q.attempts)
+                        } else {
+                            // Do not retry in a loop on wrong credentials: wait for target reconfiguration.
+                            now_ms + 24 * 60 * 60_000
+                        };
+                    }
+                }
+                // A permanently failing target (bad path, HTTP 413, revoked access) must not
+                // pin gigabytes of clips on the camera disk forever.
+                if drop_dead_task {
+                    state.queue.retain(|item| item.id != task.id);
                 }
             }
         }

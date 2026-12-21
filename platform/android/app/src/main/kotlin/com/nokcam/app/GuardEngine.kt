@@ -1719,6 +1719,7 @@ object GuardEngine {
     @Volatile private var lastThermalAlertMs = 0L
     @Volatile private var lastStorageProbeMs = 0L
     @Volatile private var lastStorageAlertMs = 0L
+    @Volatile private var lastQuotaCleanupMs = 0L
 
     /** Reads system thermal status (API 29+, battery temperature fallback on API 24-28) and throttles load. */
     private fun updateThermalProtection(ctx: Context, pwr: PowerStatus) {
@@ -1778,12 +1779,36 @@ object GuardEngine {
         if (token != null && ownerId != 0L) ioExecutor.execute { sendTg(ctx, token, ownerId, message, tech = true) }
     }
 
+    private fun enforceStorageQuota(ctx: Context) {
+        try {
+            val res = org.json.JSONObject(NativeBridge.enforceStorageQuota())
+            val removed = res.optInt("removed", 0)
+            if (removed > 0) {
+                Log.i("nokcam", "Кольцевая очистка памяти: удалено $removed старых файлов, освобождено ${res.optLong("freed_bytes") / 1048576} МБ")
+                DiagLog.event(
+                    "storage_quota_cleanup",
+                    org.json.JSONObject()
+                        .put("removed", removed)
+                        .put("freed_bytes", res.optLong("freed_bytes"))
+                        .put("remaining_bytes", res.optLong("remaining_bytes")),
+                )
+            }
+        } catch (e: Exception) {
+            Log.w("nokcam", "Ошибка кольцевой очистки памяти: ${e.message}")
+        }
+    }
+
     /** Writes, fsyncs, and reads back a tiny probe file to detect dying SD cards or read-only storage. */
     private fun checkStorageHealth(ctx: Context) {
         try {
             val stat = android.os.StatFs(ctx.filesDir.path)
             var avail = stat.availableBytes
-            if (avail in 1 until 300L * 1024 * 1024) {
+            // Prune old local clips before free space drops near the 500 MB hub/VPS alert threshold.
+            if (avail < 1_000L * 1024 * 1024) {
+                enforceStorageQuota(ctx)
+                avail = android.os.StatFs(ctx.filesDir.path).availableBytes
+            }
+            if (avail in 1 until 600L * 1024 * 1024) {
                 // Quota alone is not enough: other apps or the OS may fill /data. Evict oldest clips (not active ones).
                 val videosDir = java.io.File(ctx.filesDir, "events/videos")
                 val nowMs = System.currentTimeMillis()
@@ -1992,8 +2017,16 @@ object GuardEngine {
                 )
             }
             updateThermalProtection(ctx, pwr)
-            if (System.currentTimeMillis() - lastStorageProbeMs > 6 * 60 * 60_000L) {
-                lastStorageProbeMs = System.currentTimeMillis()
+            val nowWallMs = System.currentTimeMillis()
+            if (nowWallMs - lastQuotaCleanupMs > 2 * 60_000L) {
+                lastQuotaCleanupMs = nowWallMs
+                ioExecutor.execute {
+                    enforceStorageQuota(ctx)
+                    val free = android.os.StatFs(ctx.filesDir.path).availableBytes
+                    if (free < 1_000L * 1024 * 1024) checkStorageHealth(ctx)
+                }
+            } else if (nowWallMs - lastStorageProbeMs > 6 * 60 * 60_000L) {
+                lastStorageProbeMs = nowWallMs
                 ioExecutor.execute { checkStorageHealth(ctx) }
             }
             val pwrText = when {

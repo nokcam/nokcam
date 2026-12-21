@@ -372,6 +372,9 @@ object NativeBridge {
     external fun storageInfoJson(): String
 
     @JvmStatic
+    external fun enforceStorageQuota(): String
+
+    @JvmStatic
     external fun processSoundLevel(levelDb: Float, localHour: Int): Boolean
 
     @JvmStatic

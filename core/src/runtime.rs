@@ -45,6 +45,8 @@ pub struct ActiveAlert {
     pub snapshot: Option<String>,
     pub videos: Vec<String>,
     pub emergency_recording: bool,
+    #[serde(default)]
+    pub emergency_since_ms: Option<i64>,
     #[serde(with = "serde_alert_cells")]
     pub changed_cells: [u64; 3],
     pub hour: u8,
@@ -280,21 +282,52 @@ impl CoreRuntime {
             }
         }
         let auto_ms = i64::from(self.settings.auto_emergency_secs) * 1_000;
-        if auto_ms > 0 {
-            for alert in self.alerts.iter_mut() {
-                if alert.status == AlertStatus::Active
-                    && !alert.emergency_recording
-                    && now_ms - alert.started_at_ms >= auto_ms
-                {
-                    alert.emergency_recording = true;
+        for alert in self.alerts.iter_mut() {
+            if auto_ms > 0
+                && alert.status == AlertStatus::Active
+                && !alert.emergency_recording
+                && now_ms - alert.started_at_ms >= auto_ms
+            {
+                alert.emergency_recording = true;
+                alert.emergency_since_ms = Some(now_ms);
+                let _ = self.journal.append(&JournalEntry {
+                    event_id: format!("sys-autoemerg-{}", alert.id),
+                    timestamp_ms: now_ms,
+                    place: self.settings.place_name.clone(),
+                    kind: "system".to_string(),
+                    snapshot: alert.snapshot.clone(),
+                    video: None,
+                    reason: None,
+                });
+                events.push(RuntimeEvent::AlertUpdated(alert.id.clone()));
+            }
+            // Emergency recording is bounded: 15 minutes for unconfirmed alerts, 30 minutes after the
+            // last motion for confirmed ones. The alert stays in history; the camera returns to the ring buffer.
+            if alert.emergency_recording {
+                let limit_ms = if alert.status == AlertStatus::Confirmed {
+                    30 * 60_000
+                } else {
+                    15 * 60_000
+                };
+                let since = *alert
+                    .emergency_since_ms
+                    .get_or_insert_with(|| now_ms.min(alert.started_at_ms + auto_ms));
+                let active_until = if alert.status == AlertStatus::Confirmed {
+                    alert.last_seen_ms
+                } else {
+                    since.max(alert.last_seen_ms)
+                };
+                if now_ms - active_until >= limit_ms {
+                    alert.emergency_recording = false;
+                    alert.emergency_since_ms = None;
                     let _ = self.journal.append(&JournalEntry {
-                        event_id: format!("sys-autoemerg-{}", alert.id),
+                        event_id: format!("sys-autoemerg-stop-{}", alert.id),
                         timestamp_ms: now_ms,
                         place: self.settings.place_name.clone(),
                         kind: "system".to_string(),
                         snapshot: alert.snapshot.clone(),
                         video: None,
-                        reason: None,
+                        reason: Some("auto_emergency_expired".to_string()),
                     });
                     events.push(RuntimeEvent::AlertUpdated(alert.id.clone()));
                 }
@@ -433,6 +466,7 @@ impl CoreRuntime {
             snapshot: None,
             videos: Vec::new(),
             emergency_recording: false,
+            emergency_since_ms: None,
             changed_cells: result.changed_cells,
             hour: hour % 24,
             base_ratio,
@@ -547,6 +581,7 @@ impl CoreRuntime {
             snapshot: None,
             videos: Vec::new(),
             emergency_recording: false,
+            emergency_since_ms: None,
             changed_cells,
             hour: hour % 24,
             base_ratio,
@@ -664,6 +699,7 @@ impl CoreRuntime {
         }
         alert.status = AlertStatus::Confirmed;
         alert.emergency_recording = true;
+        alert.emergency_since_ms = None;
         let _ = self.persist();
         Ok(())
     }
@@ -895,9 +931,34 @@ impl CoreRuntime {
         false
     }
 
-    pub fn enforce_quota(&self) -> io::Result<CleanupReport> {
-        self.storage.enforce_quota()
+    /// Enforces the configured ring quota without touching segments younger than 2 minutes
+    /// or media files still queued for cloud upload.
+    pub fn enforce_quota(&self, now_ms: i64) -> io::Result<CleanupReport> {
+        enforce_quota_for_root(&self.root, self.settings.quota_mb, now_ms)
     }
+}
+
+/// Lock-free ring cleanup entry point so callers can release the runtime mutex before disk I/O.
+pub fn enforce_quota_for_root(
+    root: &Path,
+    quota_mb: u64,
+    now_ms: i64,
+) -> io::Result<CleanupReport> {
+    let backup = crate::backup::BackupStore::new(root).load();
+    let protected: std::collections::HashSet<PathBuf> = backup
+        .queue
+        .iter()
+        .filter(|task| task.attempts < 3 && now_ms - task.created_at_ms < 6 * 3_600_000)
+        .map(|task| PathBuf::from(&task.local_path))
+        .collect();
+    let storage = EventStorage::new(
+        root,
+        StorageQuota {
+            quota_bytes: quota_mb * 1024 * 1024,
+            high_watermark_percent: 95,
+        },
+    )?;
+    storage.enforce_quota_with_protection(quota_mb * 1024 * 1024, now_ms, 120_000, &protected)
 }
 
 #[cfg(test)]
@@ -1002,6 +1063,52 @@ mod tests {
         assert_eq!(rt.tick(190_000), vec![]);
         rt.mark_false_alarm(&alert.id, 195_000).unwrap();
         assert!(!rt.alerts[0].emergency_recording);
+    }
+
+    #[test]
+    fn unconfirmed_emergency_recording_auto_stops_after_fifteen_minutes() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(0).unwrap();
+        rt.process_frame(&gray_frame(100, None), 160, 90, 14, 1_000);
+        rt.process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, 1_500);
+        let alert = rt
+            .process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, 2_000)
+            .unwrap();
+        assert!(
+            rt.tick(182_000)
+                .contains(&RuntimeEvent::AlertUpdated(alert.id.clone()))
+        );
+        assert!(rt.alerts[0].emergency_recording);
+        assert_eq!(rt.tick(182_000 + 15 * 60_000 - 1), vec![]);
+        assert!(rt.alerts[0].emergency_recording);
+        assert_eq!(
+            rt.tick(182_000 + 15 * 60_000),
+            vec![RuntimeEvent::AlertUpdated(alert.id.clone())]
+        );
+        assert!(!rt.alerts[0].emergency_recording);
+        assert!(rt.alerts.iter().all(|a| !a.emergency_recording));
+    }
+
+    #[test]
+    fn confirmed_emergency_recording_stops_thirty_minutes_after_last_motion() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(0).unwrap();
+        rt.process_frame(&gray_frame(100, None), 160, 90, 14, 1_000);
+        rt.process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, 1_500);
+        let alert = rt
+            .process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, 2_000)
+            .unwrap();
+        rt.confirm_alert(&alert.id).unwrap();
+        assert_eq!(rt.tick(2_000 + 30 * 60_000 - 1), vec![]);
+        assert!(rt.alerts[0].emergency_recording);
+        assert_eq!(
+            rt.tick(2_000 + 30 * 60_000),
+            vec![RuntimeEvent::AlertUpdated(alert.id.clone())]
+        );
+        assert!(!rt.alerts[0].emergency_recording);
+        assert_eq!(rt.alerts[0].status, AlertStatus::Confirmed);
     }
 
     #[test]

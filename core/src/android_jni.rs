@@ -4246,6 +4246,35 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_storageInfoJson(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_enforceStorageQuota(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Some(cell) = runtime().get() else {
+        return std::ptr::null_mut();
+    };
+    let (root, quota_mb) = {
+        let Ok(rt) = cell.lock() else {
+            return std::ptr::null_mut();
+        };
+        (rt.root().to_path_buf(), rt.settings.quota_mb)
+    };
+    // Scanning and deleting clips can take hundreds of milliseconds on flash storage;
+    // run outside the runtime mutex so UI polls and frame analysis never stall.
+    let json = match crate::runtime::enforce_quota_for_root(&root, quota_mb, now_ms()) {
+        Ok(rep) => serde_json::json!({
+            "ok": true,
+            "removed": rep.removed.len(),
+            "freed_bytes": rep.freed_bytes,
+            "remaining_bytes": rep.remaining_bytes,
+        })
+        .to_string(),
+        Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
+    };
+    to_jstring(env, json)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_markSnapshot(
     mut env: JNIEnv,
     _class: JClass,

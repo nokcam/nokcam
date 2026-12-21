@@ -1,6 +1,7 @@
 //! Local recording storage with ring-buffer cleanup (spec, section 5.6).
 //! Oldest video clips are deleted first, then old standalone snapshots; event snapshots are deleted last.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::io::Read;
@@ -81,8 +82,20 @@ impl EventStorage {
     /// Iterate over files and delete the oldest in ring order until usage drops
     /// to the target level (default: 85% of quota after exceeding 95%).
     pub fn enforce_quota(&self) -> io::Result<CleanupReport> {
-        let target = self.quota.quota_bytes * 85 / 100;
-        let high = self.quota.quota_bytes * u64::from(self.quota.high_watermark_percent) / 100;
+        self.enforce_quota_with_protection(self.quota.quota_bytes, i64::MAX, 0, &HashSet::new())
+    }
+
+    /// Ring cleanup that never deletes files currently being written (`now_ms - modified_ms < min_age_ms`)
+    /// or files waiting in the cloud backup queue (`protected_paths`).
+    pub fn enforce_quota_with_protection(
+        &self,
+        quota_bytes: u64,
+        now_ms: i64,
+        min_age_ms: i64,
+        protected_paths: &HashSet<PathBuf>,
+    ) -> io::Result<CleanupReport> {
+        let target = quota_bytes * 85 / 100;
+        let high = quota_bytes * u64::from(self.quota.high_watermark_percent) / 100;
         let mut files = self.list_files()?;
         let mut total: u64 = files.iter().map(|f| f.size_bytes).sum();
         let mut report = CleanupReport {
@@ -101,6 +114,12 @@ impl EventStorage {
                 break;
             }
             if file.class == FileClass::Journal {
+                continue;
+            }
+            if min_age_ms > 0 && now_ms.saturating_sub(file.modified_ms) < min_age_ms {
+                continue;
+            }
+            if protected_paths.contains(&file.path) {
                 continue;
             }
             if fs::remove_file(&file.path).is_ok() {
@@ -242,6 +261,50 @@ mod tests {
         assert!(snap.exists(), "снимки важнее роликов");
         assert!(ev.exists(), "снимки событий важнее одиночных снимков");
         assert!(tmp.path().join("journal.jsonl").exists());
+    }
+
+    #[test]
+    fn quota_cleanup_skips_active_and_backup_queued_files() {
+        let tmp = TempDir::new().unwrap();
+        let storage = EventStorage::new(
+            tmp.path(),
+            StorageQuota {
+                quota_bytes: 1_000,
+                high_watermark_percent: 90,
+            },
+        )
+        .unwrap();
+        let now_ms = 10_000_000_i64;
+        let queued = write_file(&storage.videos_dir(), "queued.mp4", 500);
+        let active = write_file(&storage.videos_dir(), "active.mp4", 500);
+        let tail = write_file(&storage.videos_dir(), "tail.mp4", 300);
+        let aged = std::time::SystemTime::UNIX_EPOCH + Duration::from_millis(1_000);
+        for p in [&queued, &tail] {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(aged))
+                .unwrap();
+        }
+
+        // `queued` is awaiting cloud upload and `active` was written <2 min ago: only `tail` can go.
+        let queued_set = HashSet::from([queued.clone()]);
+        let report = storage
+            .enforce_quota_with_protection(1_000, now_ms, 120_000, &queued_set)
+            .unwrap();
+        assert!(report.freed_bytes >= 300);
+        assert!(!tail.exists());
+        assert!(queued.exists(), "файл в очереди облачной выгрузки защищён");
+        assert!(active.exists(), "свежий активный сегмент не удаляется");
+
+        // After the cloud upload completes, the aged queued file is evicted while the active one stays.
+        let report2 = storage
+            .enforce_quota_with_protection(1_000, now_ms, 120_000, &HashSet::new())
+            .unwrap();
+        assert!(report2.freed_bytes >= 500);
+        assert!(!queued.exists());
+        assert!(active.exists());
     }
 
     #[test]

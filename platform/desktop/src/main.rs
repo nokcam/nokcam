@@ -10,7 +10,7 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -2185,7 +2185,10 @@ async fn main() {
             "/api/buffer/config",
             get(get_buffer_config).post(set_buffer_config),
         )
-        .route("/api/buffer/ingest", post(ingest_buffer_media))
+        .route(
+            "/api/buffer/ingest",
+            post(ingest_buffer_media).layer(DefaultBodyLimit::max(40 * 1024 * 1024)),
+        )
         .route("/api/email/status", get(get_email_status))
         .route("/api/email/config", post(set_email_config))
         .route("/api/email/test", post(test_email))
