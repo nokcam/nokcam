@@ -171,6 +171,12 @@ pub struct NodeHealth {
     /// Currently hosting the emergency Wi-Fi access point.
     #[serde(default)]
     pub hosting_ap: bool,
+    /// Has a direct LAN/P2P link to the central hub (VPS / head Android node).
+    #[serde(default)]
+    pub direct_to_hub: bool,
+    /// ID of the intermediate node relaying this node's traffic, if any.
+    #[serde(default)]
+    pub via_device_id: String,
     #[serde(default)]
     pub recent_events: Vec<HealthEvent>,
 }
@@ -192,6 +198,9 @@ pub struct SuccessorCandidate {
     pub plugged: bool,
     pub insufficient: bool,
     pub manual_pin: bool,
+    /// Direct link to the central hub outranks routing through an intermediate node.
+    pub direct_to_hub: bool,
+    pub via_device_id: String,
 }
 
 /// Minimum score lead required to displace a reachable incumbent hub (prevents RSSI/battery flapping).
@@ -219,6 +228,13 @@ pub fn score_successor(c: &SuccessorCandidate) -> i64 {
     } else if !c.cellular_backhaul && !c.internet_validated {
         // Truly isolated node with neither LAN/AP reachability nor an internet backhaul for P2P.
         score -= 20_000;
+    }
+    // Prefer nodes directly linked to the central hub over nodes relayed through a peer.
+    if c.direct_to_hub {
+        score += 3_000;
+    }
+    if !c.via_device_id.is_empty() {
+        score -= 2_000;
     }
     // 2. Wi-Fi radio quality (-90..-30 dBm -> 0..600).
     if c.wifi_rssi_dbm < 0 {
@@ -266,6 +282,10 @@ pub fn rank_successor_json(candidates_json: &str, incumbent: &str) -> Vec<String
         insufficient: bool,
         #[serde(default)]
         manual_pin: bool,
+        #[serde(default)]
+        direct_to_hub: bool,
+        #[serde(default)]
+        via_device_id: String,
     }
     let Ok(wire) = serde_json::from_str::<Vec<WireCandidate>>(candidates_json) else {
         return Vec::new();
@@ -285,6 +305,8 @@ pub fn rank_successor_json(candidates_json: &str, incumbent: &str) -> Vec<String
             plugged: w.plugged,
             insufficient: w.insufficient,
             manual_pin: w.manual_pin,
+            direct_to_hub: w.direct_to_hub,
+            via_device_id: w.via_device_id,
         })
         .collect();
     rank_successor_candidates(
@@ -399,6 +421,8 @@ impl DeviceRegistry {
                 wifi_rssi_dbm: 0,
                 ram_mb: 0,
                 hosting_ap: false,
+                direct_to_hub: false,
+                via_device_id: String::new(),
                 recent_events: Vec::new(),
             });
         health.updated_at_ms = now_ms;
@@ -1030,6 +1054,9 @@ impl DeviceRegistry {
                 plugged: plug,
                 insufficient: insuff,
                 manual_pin: manual_hub_id == Some(self.local_device_id.as_str()),
+                direct_to_hub: self.local_role == DeviceRole::Hub
+                    || local_h.map(|h| h.direct_to_hub).unwrap_or(false),
+                via_device_id: local_h.map(|h| h.via_device_id.clone()).unwrap_or_default(),
             });
         }
         for peer in self
@@ -1068,6 +1095,9 @@ impl DeviceRegistry {
                 plugged: plug,
                 insufficient: insuff,
                 manual_pin: manual_hub_id == Some(peer.id.as_str()),
+                direct_to_hub: peer.role == DeviceRole::Hub
+                    || fresh.map(|h| h.direct_to_hub).unwrap_or(false),
+                via_device_id: fresh.map(|h| h.via_device_id.clone()).unwrap_or_default(),
             });
         }
         let mut ranked = rank_successor_candidates(&candidates, incumbent);
@@ -1907,6 +1937,8 @@ mod tests {
             wifi_rssi_dbm: 0,
             ram_mb: 0,
             hosting_ap: false,
+            direct_to_hub: false,
+            via_device_id: String::new(),
             recent_events: vec![],
         };
         restored.update_node_health(stale);
@@ -1949,7 +1981,20 @@ mod tests {
             plugged: true,
             insufficient: false,
             manual_pin: false,
+            direct_to_hub: false,
+            via_device_id: String::new(),
         }
+    }
+
+    #[test]
+    fn direct_hub_link_beats_relayed_peer() {
+        let mut direct = cand("direct", true, false, -70, 4_096);
+        direct.direct_to_hub = true;
+        direct.plugged = false;
+        let mut relayed = cand("relayed", true, false, -55, 8_192);
+        relayed.via_device_id = "cam-middle".into();
+        let ranked = rank_successor_candidates(&[relayed, direct], None);
+        assert_eq!(ranked.first().map(String::as_str), Some("direct"));
     }
 
     #[test]

@@ -1750,6 +1750,8 @@ object GuardEngine {
                 .put("wifi_rssi_dbm", rssi)
                 .put("ram_mb", ramMb)
                 .put("hosting_ap", HotspotManager.isHosting())
+                .put("direct_to_hub", prefs.getString("local_role", "Hub") == "Hub")
+                .put("via_device_id", prefs.getString("via_device_id", "").orEmpty())
         } catch (_: Exception) { null }
     }
 

@@ -986,6 +986,8 @@ fn chaos_emergency_cascade_and_health_replication() {
                             wifi_rssi_dbm: -60,
                             ram_mb: 4_096,
                             hosting_ap: false,
+                            direct_to_hub: false,
+                            via_device_id: String::new(),
                             recent_events: vec![HealthEvent {
                                 kind: "power_lost".into(),
                                 timestamp_ms: now,
@@ -1019,6 +1021,8 @@ fn chaos_emergency_cascade_and_health_replication() {
                             wifi_rssi_dbm: -60,
                             ram_mb: 4_096,
                             hosting_ap: false,
+                            direct_to_hub: false,
+                            via_device_id: String::new(),
                             recent_events: vec![HealthEvent {
                                 kind: reason.into(),
                                 timestamp_ms: now,
