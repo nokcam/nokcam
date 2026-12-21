@@ -486,6 +486,20 @@ object LanCameraClient {
                 return
             }
         }
+        // A camera joining or reconnecting to an already armed perimeter adopts the hub's guard state
+        // instead of reporting itself disarmed and triggering false unauthorized-disarm alerts.
+        if (json.optString("guard") == "armed") {
+            val localGuard = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off")
+            if (localGuard == "off") {
+                Log.i(TAG, "Хаб в охране — принимаем общий статус охраны на камере")
+                NativeBridge.armNowWithReason("hub_sync_armed")
+                ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
+                    .edit().putBoolean("guard_armed", true).apply()
+                GuardFlags.setArmed(ctx, true)
+                GuardService.start(ctx)
+                DiagLog.event("guard_adopted_from_hub")
+            }
+        }
         val editor = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
         if (json.has("epoch")) editor.putLong("epoch", json.optLong("epoch"))
         json.optString("hub_endpoint_id").takeIf { it.isNotBlank() }?.let {
