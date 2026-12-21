@@ -237,6 +237,7 @@ fn alert_status_str(status: AlertStatus) -> &'static str {
         AlertStatus::Confirmed => "confirmed",
         AlertStatus::FalseAlarm => "false_alarm",
         AlertStatus::Disarmed => "disarmed",
+        AlertStatus::Expired => "expired",
     }
 }
 

@@ -354,7 +354,7 @@
     // Single-screen home: compact status, guard panel, camera grid, and a slim last-event row.
     var lastLine = "";
     if (last && !(hasAlert && last.id === alerts[0].id)) {
-      var stKey = last.status === "false_alarm" ? (lang === "ru" ? "Ложная" : "False") : last.status === "confirmed" ? (lang === "ru" ? "Подтверждена" : "Confirmed") : last.status === "active" ? (lang === "ru" ? "Ждёт реакции" : "Active") : (lang === "ru" ? "Закрыта" : "Closed");
+      var stKey = last.status === "false_alarm" ? (lang === "ru" ? "Ложная" : "False") : last.status === "confirmed" ? (lang === "ru" ? "Подтверждена" : "Confirmed") : last.status === "expired" ? (lang === "ru" ? "Завершена сама" : "Ended by itself") : last.status === "active" ? (lang === "ru" ? "Ждёт реакции" : "Active") : (lang === "ru" ? "Закрыта" : "Closed");
       lastLine = '<button class="home-last-event" onclick="NokcamUI.tab(\'events\')">' +
         '<span class="he-dot"></span><span class="he-label">' + (lang === "ru" ? "Последнее" : "Last") + '</span>' +
         '<b>' + fmtTime(last.started_at_ms) + '</b><span class="muted">' + stKey + '</span>' + ic("chevron", true) + '</button>';
@@ -467,6 +467,7 @@
       : pageItems.map(function (e) {
           var st = e.status === "false_alarm" ? '<span class="status-pill sp-muted">' + (lang === "ru" ? "Ложная" : "False") + "</span>"
             : e.status === "confirmed" ? '<span class="status-pill sp-ok">' + (lang === "ru" ? "Подтверждена" : "Confirmed") + "</span>"
+            : e.status === "expired" ? '<span class="status-pill sp-muted">' + (lang === "ru" ? "Завершена сама" : "Ended by itself") + "</span>"
             : e.status === "active" ? '<span class="status-pill sp-warn">' + (lang === "ru" ? "Ждёт реакции" : "Active") + "</span>"
             : '<span class="status-pill sp-muted">' + (lang === "ru" ? "Закрыта" : "Closed") + "</span>";
           var kindLabels = lang === "ru"

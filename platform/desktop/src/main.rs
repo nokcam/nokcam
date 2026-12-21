@@ -1198,11 +1198,16 @@ async fn hub_sync(
             // believes it is the hub (stale role prefs) may push a 1-device snapshot and must
             // not wipe devices that were alive recently. Truly stale duplicates (days old) die.
             let grace_ms = 6 * 3_600_000;
+            // Corpses are never re-adopted and never kept: an entry offline for days is a stale
+            // duplicate (reinstalled device, old pairing) that some peer keeps resurrecting.
+            let corpse_ms = 72 * 3_600_000;
             let before = rt.devices.devices.len();
             rt.devices.devices.retain(|d| {
-                incoming.contains(d.id.as_str())
-                    || d.online
-                    || now.saturating_sub(d.last_seen_ms) < grace_ms
+                let corpse = !d.online && now.saturating_sub(d.last_seen_ms) >= corpse_ms;
+                !corpse
+                    && (incoming.contains(d.id.as_str())
+                        || d.online
+                        || now.saturating_sub(d.last_seen_ms) < grace_ms)
             });
             let pruned = before - rt.devices.devices.len();
             if pruned > 0 {
@@ -1212,6 +1217,10 @@ async fn hub_sync(
             }
         }
         for peer in req.peers {
+            // Do not re-import registry corpses from a peer that still lists them.
+            if !peer.online && now.saturating_sub(peer.last_seen_ms) >= 72 * 3_600_000 {
+                continue;
+            }
             if rt.devices.import_peer_directory(vec![peer.clone()]) > 0 {
                 if peer.guard_known {
                     rt.devices

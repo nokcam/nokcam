@@ -16,6 +16,12 @@ use crate::settings::{DeviceSettings, SettingsStore};
 use crate::storage::{CleanupReport, EventStorage, StorageQuota};
 
 pub const MERGE_WINDOW_MS: i64 = 60_000;
+/// Motion-family alerts with no activity for this long end on their own (AlertStatus::Expired).
+pub const ALERT_EXPIRE_MS: i64 = 2 * 3_600_000;
+/// Registry entries offline longer than this are pruned automatically.
+pub const DEVICE_MAX_OFFLINE_MS: i64 = 72 * 3_600_000;
+/// How often the automatic registry prune runs.
+pub const REGISTRY_PRUNE_INTERVAL_MS: i64 = 3_600_000;
 pub const WARN_MASKED_RATIO: f32 = 0.85;
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -33,6 +39,9 @@ pub enum AlertStatus {
     Confirmed,
     FalseAlarm,
     Disarmed,
+    /// The event ended on its own (no activity for a long while). The owner is not obliged to
+    /// press "All fine" on every alert; stale motion alerts must not pile up as "active".
+    Expired,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +159,8 @@ pub struct CoreRuntime {
     pub pending_telegram_count: usize,
     /// Last time a motion candidate was auto-filtered as illumination-only (in-memory throttle).
     last_filtered_at_ms: i64,
+    /// Last automatic registry prune (in-memory throttle).
+    last_registry_prune_ms: i64,
     settings_store: SettingsStore,
     state_path: PathBuf,
     journal: EventJournal,
@@ -200,6 +211,7 @@ impl CoreRuntime {
             connection_online: true,
             pending_telegram_count: 0,
             last_filtered_at_ms: 0,
+            last_registry_prune_ms: 0,
             settings_store,
             state_path,
             journal,
@@ -289,6 +301,30 @@ impl CoreRuntime {
         }
         let auto_ms = i64::from(self.settings.auto_emergency_secs) * 1_000;
         for alert in self.alerts.iter_mut() {
+            // Motion-family alerts that saw no activity for two hours are over — the owner is not
+            // obliged to acknowledge every event. Without this, "active alerts" grows without bound
+            // and drowns the status headline and notification panels. Tamper alerts stay manual.
+            let motion_family = alert.kind == "motion"
+                || alert.kind.starts_with("peer:")
+                || alert.kind.starts_with("dark_light");
+            if alert.status == AlertStatus::Active
+                && motion_family
+                && now_ms.saturating_sub(alert.last_seen_ms) >= ALERT_EXPIRE_MS
+            {
+                alert.status = AlertStatus::Expired;
+                alert.emergency_recording = false;
+                alert.emergency_since_ms = None;
+                let _ = self.journal.append(&JournalEntry {
+                    event_id: format!("sys-autoexpire-{}", alert.id),
+                    timestamp_ms: now_ms,
+                    place: self.settings.place_name.clone(),
+                    kind: "system".to_string(),
+                    snapshot: alert.snapshot.clone(),
+                    video: None,
+                    reason: Some("auto_expired".to_string()),
+                });
+                events.push(RuntimeEvent::AlertUpdated(alert.id.clone()));
+            }
             if auto_ms > 0
                 && alert.status == AlertStatus::Active
                 && !alert.emergency_recording
@@ -342,6 +378,27 @@ impl CoreRuntime {
                     });
                     events.push(RuntimeEvent::AlertUpdated(alert.id.clone()));
                 }
+            }
+        }
+        // Automatic registry maintenance: entries offline for days are stale duplicates
+        // (reinstalled devices, old pairings). No matter which peer re-introduces them, they die
+        // here within DEVICE_MAX_OFFLINE_MS and stop flowing into the VPS registry.
+        if now_ms.saturating_sub(self.last_registry_prune_ms) >= REGISTRY_PRUNE_INTERVAL_MS {
+            self.last_registry_prune_ms = now_ms;
+            let removed = self
+                .devices
+                .prune_stale_devices(now_ms, DEVICE_MAX_OFFLINE_MS);
+            if !removed.is_empty() {
+                let _ = self.journal.append(&JournalEntry {
+                    event_id: format!("sys-prune-{now_ms}"),
+                    timestamp_ms: now_ms,
+                    place: self.settings.place_name.clone(),
+                    kind: "system".to_string(),
+                    snapshot: None,
+                    video: None,
+                    reason: Some(format!("registry_prune:{}", removed.join(","))),
+                });
+                let _ = self.persist();
             }
         }
         if !events.is_empty() {
@@ -982,6 +1039,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::devices::PeerDevice;
 
     fn gray_frame(base: u8, rect: Option<(usize, usize, usize, usize)>) -> Vec<u8> {
         let (w, h) = (160usize, 90usize);
@@ -994,6 +1052,75 @@ mod tests {
             }
         }
         px
+    }
+
+    #[test]
+    fn stale_motion_alerts_expire_without_owner_action() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(1_000).unwrap();
+        // Two frames with a moving object create a motion alert (first frame is candidate only).
+        rt.process_frame(&gray_frame(100, None), 160, 90, 14, 1_000);
+        rt.process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, 1_500);
+        let alert = rt
+            .process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, 2_000)
+            .expect("confirmed alert");
+        assert_eq!(alert.status, AlertStatus::Active);
+        // No activity for two hours: the alert ends on its own instead of piling up as "active".
+        rt.tick(2_000 + ALERT_EXPIRE_MS + 1);
+        let expired = rt.alerts.iter().find(|a| a.id == alert.id).unwrap();
+        assert_eq!(expired.status, AlertStatus::Expired);
+        assert!(!expired.emergency_recording);
+        // Tamper alerts are not motion-family: they stay until the owner reacts.
+        rt.record_event("tamper_impact", 14, 2_000 + ALERT_EXPIRE_MS, [0; 3], 0.07);
+        rt.tick(2_000 + 2 * ALERT_EXPIRE_MS);
+        let tamper = rt
+            .alerts
+            .iter()
+            .find(|a| a.kind == "tamper_impact")
+            .unwrap();
+        assert_eq!(tamper.status, AlertStatus::Active);
+    }
+
+    #[test]
+    fn registry_corpses_are_pruned_automatically() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.devices.local_device_id = "cam-self".to_string();
+        rt.devices.successor_order = vec!["cam-self".to_string(), "cam-pinned".to_string()];
+        let mut corpse = PeerDevice {
+            id: "cam-corpse".to_string(),
+            name: "Old duplicate".to_string(),
+            role: crate::devices::DeviceRole::Camera,
+            zone: String::new(),
+            address: None,
+            public_key: "k".to_string(),
+            p2p_addr: None,
+            last_seen_ms: 1_000,
+            online: false,
+            watchdog_alerted: false,
+            guard_armed: false,
+            guard_known: false,
+            manual_disarmed: false,
+            epoch: 1,
+            telemetry: None,
+        };
+        let mut fresh = corpse.clone();
+        fresh.id = "cam-fresh".to_string();
+        fresh.last_seen_ms = 299_950_000;
+        fresh.online = true;
+        corpse.id = "cam-corpse".to_string();
+        rt.devices.devices = vec![corpse, fresh];
+        // First tick starts the throttle clock; the second tick (>= 1 h later) prunes.
+        // Timestamps are large so the corpse is well beyond the 72 h offline limit.
+        assert!(rt.tick(300_000_000).is_empty());
+        rt.tick(300_000_000 + REGISTRY_PRUNE_INTERVAL_MS + 1);
+        let ids: Vec<&str> = rt.devices.devices.iter().map(|d| d.id.as_str()).collect();
+        assert!(ids.contains(&"cam-fresh"), "fresh peer must stay");
+        assert!(
+            !ids.contains(&"cam-corpse"),
+            "corpse offline for days must be pruned"
+        );
     }
 
     #[test]

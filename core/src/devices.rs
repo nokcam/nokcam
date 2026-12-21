@@ -951,6 +951,37 @@ impl DeviceRegistry {
 
     /// Import the camera registry from the previous hub when promoting a new primary:
     /// the new "brain" immediately sees all system cameras without waiting for re-pairing.
+    /// Registry entries that stayed offline beyond `max_offline_ms` are removed automatically.
+    /// Without this, stale duplicates (reinstalled devices, old pairings) linger for days,
+    /// reappear in every status view, and keep flowing into the VPS registry with every sync.
+    /// This node and successor-order members (incl. the manual hub pin target) are never pruned.
+    /// Returns the removed device ids.
+    pub fn prune_stale_devices(&mut self, now_ms: i64, max_offline_ms: i64) -> Vec<String> {
+        let keep: std::collections::HashSet<&str> = self
+            .successor_order
+            .iter()
+            .map(|s| s.as_str())
+            .chain(std::iter::once(self.local_device_id.as_str()))
+            .collect();
+        let mut removed: Vec<String> = Vec::new();
+        self.devices.retain(|d| {
+            let keep_it = keep.contains(d.id.as_str())
+                || d.last_seen_ms <= 0
+                || now_ms.saturating_sub(d.last_seen_ms) < max_offline_ms;
+            if !keep_it {
+                removed.push(d.id.clone());
+            }
+            keep_it
+        });
+        if !removed.is_empty() {
+            let gone: std::collections::HashSet<&str> =
+                removed.iter().map(|s| s.as_str()).collect();
+            self.peer_health
+                .retain(|h| !gone.contains(h.device_id.as_str()));
+        }
+        removed
+    }
+
     pub fn import_peer_directory(&mut self, peers: Vec<PeerDevice>) -> usize {
         let mut imported = 0;
         for peer in peers {
