@@ -285,6 +285,7 @@ class CameraController(
             try {
                 cameraProvider?.unbindAll()
                 activeCamera = null
+                previewUseCase = null
                 previewStreamBound = false
                 cameraProvider?.let { provider ->
                     activeCamera = bindPipeline(provider)
@@ -318,35 +319,42 @@ class CameraController(
         return cam
     }
 
+    private var previewBindRetries = 0
+
     private fun applyPreviewBinding(provider: ProcessCameraProvider, selector: CameraSelector) {
         if (previewStreamEnabled && !previewStreamBound) {
-            try {
-                val existing = previewUseCase
-                if (existing != null) {
-                    existing.setSurfaceProvider(previewView.surfaceProvider)
-                    previewStreamBound = true
-                } else {
-                    val p = Preview.Builder()
-                        .setResolutionSelector(
-                            androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
-                                .setResolutionStrategy(
-                                    androidx.camera.core.resolutionselector.ResolutionStrategy(
-                                        Size(1280, 720),
-                                        androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                                    )
-                                )
-                                .build()
-                        )
-                        .build()
-                    p.setSurfaceProvider(previewView.surfaceProvider)
-                    provider.bindToLifecycle(lifecycleOwner, selector, p)
-                    previewUseCase = p
-                    previewStreamBound = true
+            // Reusing a Preview instance after unbindAll() leaves its previous SurfaceRequest pending;
+            // when GC collects that completer CameraX 1.6.2 crashes on CameraX-GL Thread.
+            if (!previewView.isAttachedToWindow) {
+                if (previewBindRetries < 5) {
+                    previewBindRetries++
+                    postTracked(300L) { applyPreviewBinding(provider, selector) }
                 }
+                return
+            }
+            previewBindRetries = 0
+            try {
+                val p = Preview.Builder()
+                    .setResolutionSelector(
+                        androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                androidx.camera.core.resolutionselector.ResolutionStrategy(
+                                    Size(1280, 720),
+                                    androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                )
+                            )
+                            .build()
+                    )
+                    .build()
+                p.setSurfaceProvider(previewView.surfaceProvider)
+                provider.bindToLifecycle(lifecycleOwner, selector, p)
+                previewUseCase = p
+                previewStreamBound = true
             } catch (e: Exception) {
                 Log.w("nokcam", "Не удалось привязать видоискатель камеры", e)
             }
         } else if (!previewStreamEnabled && previewStreamBound) {
+            previewBindRetries = 0
             try {
                 // Deactivating Preview via setSurfaceProvider(null) closes its SurfaceRequest cleanly
                 // without unbinding the use case. Unbinding Preview here raced with TextureView teardown
