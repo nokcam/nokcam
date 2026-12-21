@@ -677,6 +677,8 @@ struct SyncedAlertState {
     kind: String,
     started_at_ms: i64,
     status: String,
+    #[serde(default)]
+    message_ids: Vec<(i64, i64)>,
 }
 
 /// Only an explicit bot takeover with a strictly newer epoch pauses the VPS poller.
@@ -1221,6 +1223,9 @@ async fn hub_sync(
                     existing.status = status;
                 }
                 existing.last_seen_ms = existing.last_seen_ms.max(sa.started_at_ms);
+                if !sa.message_ids.is_empty() {
+                    existing.telegram_messages = sa.message_ids;
+                }
             } else {
                 rt.alerts.push(nokcam_core::runtime::ActiveAlert {
                     id: sa.id,
@@ -1237,6 +1242,7 @@ async fn hub_sync(
                     hour: 0,
                     base_ratio: 0.0,
                     previous_false_id: None,
+                    telegram_messages: sa.message_ids,
                 });
             }
         }

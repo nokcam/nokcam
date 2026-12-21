@@ -891,6 +891,8 @@ object GuardEngine {
         val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
         val snapshot = buildHubSnapshot(ctx) ?: return
         val homeState = org.json.JSONObject(NativeBridge.homeStateJson())
+        val alertMessages = runCatching { org.json.JSONObject(NativeBridge.telegramAlertMessagesJson()) }
+            .getOrDefault(org.json.JSONObject())
         val activeAlerts = org.json.JSONArray()
         homeState.optJSONArray("active_alerts")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -900,7 +902,8 @@ object GuardEngine {
                         .put("id", a.optString("id"))
                         .put("kind", a.optString("kind"))
                         .put("started_at_ms", a.optLong("started_at_ms"))
-                        .put("status", a.optString("status", "active")),
+                        .put("status", a.optString("status", "active"))
+                        .put("message_ids", alertMessages.optJSONArray(a.optString("id")) ?: org.json.JSONArray()),
                 )
             }
         }

@@ -55,6 +55,9 @@ pub struct ActiveAlert {
     pub hour: u8,
     pub base_ratio: f32,
     pub previous_false_id: Option<String>,
+    /// Telegram `(chat_id, message_id)` pairs carrying this alert's inline buttons (no media).
+    #[serde(default)]
+    pub telegram_messages: Vec<(i64, i64)>,
 }
 
 mod serde_alert_cells {
@@ -477,6 +480,7 @@ impl CoreRuntime {
             hour: hour % 24,
             base_ratio,
             previous_false_id: previous_false,
+            telegram_messages: Vec::new(),
         };
         self.alerts.push(alert.clone());
         if self.alerts.len() > 100 {
@@ -593,6 +597,7 @@ impl CoreRuntime {
             hour: hour % 24,
             base_ratio,
             previous_false_id: None,
+            telegram_messages: Vec::new(),
         };
         self.alerts.push(alert.clone());
         if self.alerts.len() > 100 {

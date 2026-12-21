@@ -4263,6 +4263,37 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_storageInfoJson(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_telegramAlertMessagesJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let map = bot_cell()
+        .lock()
+        .ok()
+        .and_then(|slot| {
+            slot.as_ref().map(|bot| {
+                let mut m = serde_json::Map::new();
+                for a in bot.alerts() {
+                    if !a.message_ids.is_empty() {
+                        m.insert(
+                            a.id.clone(),
+                            serde_json::json!(
+                                a.message_ids
+                                    .iter()
+                                    .map(|(c, mid)| serde_json::json!([c, mid]))
+                                    .collect::<Vec<_>>()
+                            ),
+                        );
+                    }
+                }
+                serde_json::Value::Object(m)
+            })
+        })
+        .unwrap_or_else(|| serde_json::json!({}));
+    to_jstring(env, map.to_string())
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_enforceStorageQuota(
     env: JNIEnv,
     _class: JClass,

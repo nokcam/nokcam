@@ -766,7 +766,21 @@ impl<T: Transport> BotEngine<T> {
 
     /// Register an active alert from restored core state without resending the photo.
     pub fn track_alert(&mut self, alert_id: &str, place: &str, started_at_ms: i64) {
-        if self.alerts.iter().any(|a| a.id == alert_id) {
+        self.track_alert_with_messages(alert_id, place, started_at_ms, Vec::new());
+    }
+
+    /// Registers an alert together with the Telegram messages that carry its action buttons.
+    pub fn track_alert_with_messages(
+        &mut self,
+        alert_id: &str,
+        place: &str,
+        started_at_ms: i64,
+        message_ids: Vec<(i64, i64)>,
+    ) {
+        if let Some(existing) = self.alerts.iter_mut().find(|a| a.id == alert_id) {
+            if existing.message_ids.is_empty() && !message_ids.is_empty() {
+                existing.message_ids = message_ids;
+            }
             return;
         }
         self.alerts.push(AlertEvent {
@@ -774,7 +788,7 @@ impl<T: Transport> BotEngine<T> {
             place: place.to_string(),
             started_at_ms,
             status: EventStatus::Active,
-            message_ids: Vec::new(),
+            message_ids,
         });
     }
 

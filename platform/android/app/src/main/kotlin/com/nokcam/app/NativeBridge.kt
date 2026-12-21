@@ -375,6 +375,9 @@ object NativeBridge {
     external fun enforceStorageQuota(): String
 
     @JvmStatic
+    external fun telegramAlertMessagesJson(): String
+
+    @JvmStatic
     external fun processSoundLevel(levelDb: Float, localHour: Int): Boolean
 
     @JvmStatic

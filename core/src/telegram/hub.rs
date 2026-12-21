@@ -203,7 +203,12 @@ impl<T: Transport> HubBot<T> {
                 .iter()
                 .filter(|a| matches!(a.status, AlertStatus::Active | AlertStatus::Confirmed))
             {
-                self.bot.track_alert(&a.id, &place, a.started_at_ms);
+                self.bot.track_alert_with_messages(
+                    &a.id,
+                    &place,
+                    a.started_at_ms,
+                    a.telegram_messages.clone(),
+                );
             }
         }
         let actions = self.bot.handle_updates(updates, now_ms);
