@@ -38,14 +38,29 @@ We test on a live multi-device stand, not only in emulators. Everything below wa
 
 A short list of failures that only appear after hours of real use, each fixed with a regression test:
 
-- CameraX 1.6.2 `SurfaceTexture.release` SIGSEGV on MIUI preview teardown.
-- Hour-long emergency recordings on ignored alerts (now 15/30 min self-capping clips).
-- A storage quota module that was implemented and unit-tested but never wired into the runtime.
-- Telegram bot ownership races between Android hub and VPS (409 conflicts, dead callback buttons).
-- Cameras answering hub discovery pings and accidentally acting as hubs (explicit `is_hub` fencing + leader hints).
-- Decoy "disarmed" state re-arming cameras against the owner's manual disarm.
-- Equal-epoch command fencing blocking a legitimate hub (rank fencing now applies only between competing hub claimants).
-- axum's default 2 MiB body limit silently rejecting event videos over HTTP 413.
+- CameraX 1.6.2 `SurfaceTexture.release` SIGSEGV on MIUI preview teardown (`bea89ea`, `1bedee8`, `cccb7fd`).
+- Hour-long emergency recordings on ignored alerts (now 15/30 min self-capping clips) (`719f739`, `78df669`).
+- A storage quota module that was implemented and unit-tested but never wired into the runtime (`719f739`).
+- Telegram bot ownership races between Android hub and VPS (409 conflicts, dead callback buttons) (`27ec8de`, `015b2b1`, `07c901c`, `7056a49`, `c0646d5`).
+- Cameras answering hub discovery pings and accidentally acting as hubs (explicit `is_hub` fencing + leader hints) (`c52bf4b`, `f00ec70`).
+- Decoy "disarmed" state re-arming cameras against the owner's manual disarm (`c65fe23`, `6bda930`, `ba02d8e`).
+- Equal-epoch command fencing blocking a legitimate hub; rank fencing now applies only between competing hub claimants (`8d3e4d0`).
+- axum's default 2 MiB body limit silently rejecting event videos over HTTP 413 (`719f739`).
+- A live registry accumulating zombie device IDs from previous installs; the VPS now prunes whatever the Android hub no longer lists (`8d3e4d0`).
+
+## Approaches we tried and rejected
+
+Deliberate dead ends, recorded so nobody has to rediscover them:
+
+- **Reusing a CameraX `Preview` across `unbindAll()`, or binding preview to a hidden `TextureView` in the background.** The orphaned `SurfaceRequest` completer throws `FutureGarbageCollectedException` on GC; the hidden preview double-releases the `SurfaceTexture` and SIGSEGVs on MIUI. Rule: a fresh `Preview` per bind, preview only while a viewer is actually attached (`bea89ea`, `1bedee8`).
+- **FFmpegKit for clip merging.** +30 MB of binary for work `MediaMuxer` already does without re-encoding.
+- **YOLO weights for the AI filter.** AGPL-3.0 is a licensing risk for a distributed app; Apache-2.0 EfficientDet-Lite / SSD MobileNet instead.
+- **CRDTs (Automerge/Yjs) for guard sync, and full Raft consensus.** Guard state is a single-writer finite state machine; monotonic epochs + fencing give the same split-brain safety with a fraction of the complexity and survive flapping 4G.
+- **Short-polling Telegram every 2 s** (`getUpdates(timeout=0)`). ~15 modem wakeups per second in idle; long polling with 15–20 s timeout on a dedicated thread instead (`cc19e49`).
+- **Trusting system mDNS alone.** MediaTek tablets ship a broken `MDnsDS` resolver; every hub-discovery path falls back to a parallel `/24` subnet scan (`6c21a46`, `61c0c4c`).
+- **Tuning `iroh` NAT timeouts to out-stubborn CGNAT.** Carrier mapping expiry (~50–75 s) is left alone on purpose — the answer is our own anchor relay plus session resumption, not riskier keep-alives.
+- **Screen-white "flashlight" and heavy on-device re-compression (ZIP/7z).** Rejected by design: the flash must only illuminate the scene the active lens sees, and JPEG/MP4 are already compressed (~1–3 % gain at full CPU on a 2 GB device).
+- **A fixed `successor_order` by pairing order, and leader ranking by hardware age.** Internet/perimeter reachability, direct hub connectivity, and radio quality outrank raw specs; the owner's manual pin always wins.
 
 ## Quick start
 
