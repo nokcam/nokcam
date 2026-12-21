@@ -405,7 +405,7 @@ object LanCameraClient {
                 .put("free_storage_mb", DeviceCapabilities.freeStorageMb())
                 .put("lenses", org.json.JSONArray(lenses))
         } catch (e: Exception) { null }
-        fun pingBase(base: String, timeoutMs: Int): JSONObject? {
+        fun pingBase(base: String, timeoutMs: Int, depth: Int = 0): JSONObject? {
             if (deviceId.isNotEmpty() && camP2p.isNotEmpty() && !secret.isNullOrEmpty()) {
                 val body = JSONObject()
                     .put("device_id", deviceId)
@@ -427,11 +427,27 @@ object LanCameraClient {
             pingBase("http://$hubIp:${LanHubServer.PORT}", 1_800)?.let { resp ->
                 val responderId = resp.optString("hub_endpoint_id", "")
                 val isHub = if (resp.has("is_hub")) resp.optBoolean("is_hub")
-                    else !isKnownCameraNode(app, responderId, hubIp)
+                    else !LanHubServer.isKnownCameraNode(app, responderId, hubIp)
                 if (!isHub) {
-                    Log.w(TAG, "По адресу $hubIp отвечает камера, а не хаб — сбрасываем устаревший hub_ip")
-                    prefs.edit().remove("hub_ip").apply()
-                    false
+                    val hintIp = resp.optString("known_hub_ip", "")
+                    val hintEp = resp.optString("known_hub_endpoint_id", "")
+                    if (hintIp.isNotEmpty() && hintEp.isNotEmpty() &&
+                        !LanHubServer.isKnownCameraNode(app, hintEp, hintIp)
+                    ) {
+                        // Raft-style leader hint: the camera points us straight to the current hub.
+                        Log.i(TAG, "Узел $hubIp подсказал текущий хаб $hintIp — переключаемся напрямую")
+                        prefs.edit()
+                            .putString("hub_endpoint_id", hintEp)
+                            .putString("hub_ip", hintIp)
+                            .putString("hub_p2p", resp.optString("known_hub_p2p", ""))
+                            .apply()
+                        syncJson = pingBase("http://$hintIp:${LanHubServer.PORT}", 1_800)
+                        syncJson != null
+                    } else {
+                        Log.w(TAG, "По адресу $hubIp отвечает камера, а не хаб — сбрасываем устаревший hub_ip")
+                        prefs.edit().remove("hub_ip").apply()
+                        false
+                    }
                 } else if (knownHubId.isNotEmpty() && responderId.isNotEmpty() && responderId != knownHubId) {
                     // The router reassigned the hub's old IP to another device — do not treat it as our hub.
                     Log.w(TAG, "По адресу $hubIp отвечает другой узел ($responderId) — сбрасываем устаревший hub_ip")
@@ -611,7 +627,7 @@ object LanCameraClient {
                     val res = pingUrl("http://$prefix.$host:${LanHubServer.PORT}/ping", 600) ?: return@submit null
                     if (!res.optBoolean("ok")) return@submit null
                     if (res.has("is_hub") && !res.optBoolean("is_hub")) return@submit null
-                    if (isKnownCameraNode(ctx, res.optString("hub_endpoint_id"), "$prefix.$host")) return@submit null
+                    if (LanHubServer.isKnownCameraNode(ctx, res.optString("hub_endpoint_id"), "$prefix.$host")) return@submit null
                     if (expectedSystem.isNotEmpty() && res.optString("system_id") != expectedSystem) return@submit null
                     val remoteEp = res.optString("hub_endpoint_id", "")
                     val selfEp = runCatching { P2pTransport.status().optString("endpoint_id") }.getOrDefault("")
@@ -641,9 +657,27 @@ object LanCameraClient {
         val res = pingUrl("$base/ping", timeoutMs) ?: return false
         if (!res.optBoolean("ok")) return false
         val remoteEndpoint = res.optString("hub_endpoint_id", "")
-        if (res.has("is_hub") && !res.optBoolean("is_hub")) return false
+        if (res.has("is_hub") && !res.optBoolean("is_hub")) {
+            // Follow a one-hop leader hint from a camera to the actual hub.
+            val hintIp = res.optString("known_hub_ip", "")
+            val hintEp = res.optString("known_hub_endpoint_id", "")
+            if (hintIp.isNotEmpty() && hintEp.isNotEmpty() &&
+                !LanHubServer.isKnownCameraNode(ctx, hintEp, hintIp)
+            ) {
+                val hinted = pingUrl("http://$hintIp:${LanHubServer.PORT}/ping", timeoutMs)
+                if (hinted?.optBoolean("ok") == true && hinted.optBoolean("is_hub", false)) {
+                    ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).edit()
+                        .putString("hub_endpoint_id", hintEp)
+                        .putString("hub_ip", hintIp)
+                        .putString("hub_p2p", res.optString("known_hub_p2p", ""))
+                        .apply()
+                    return true
+                }
+            }
+            return false
+        }
         val host = runCatching { java.net.URI(base).host.orEmpty() }.getOrDefault("")
-        if (isKnownCameraNode(ctx, remoteEndpoint, host)) return false
+        if (LanHubServer.isKnownCameraNode(ctx, remoteEndpoint, host)) return false
         // Reject our own local HTTP server answering the NSD probe.
         val selfEndpoint = runCatching { P2pTransport.status().optString("endpoint_id") }.getOrDefault("")
         return !(selfEndpoint.isNotBlank() && remoteEndpoint == selfEndpoint)
@@ -702,21 +736,6 @@ object LanCameraClient {
                 try { mgr.stopServiceDiscovery(it) } catch (e: Exception) { Log.w(TAG, "NSD: ошибка остановки поиска", e) }
             }
         }
-    }
-
-    /** True if the given IP or P2P endpoint belongs to a known camera rather than the hub. */
-    private fun isKnownCameraNode(ctx: Context, endpointId: String, ip: String): Boolean {
-        val raw = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-            .getString("peer_directory", "[]").orEmpty()
-        val arr = try { org.json.JSONArray(raw) } catch (_: Exception) { return false }
-        for (i in 0 until arr.length()) {
-            val p = arr.optJSONObject(i) ?: continue
-            val p2p = p.optString("p2p_addr", "")
-            if (endpointId.isNotEmpty() && p2p.contains(endpointId)) return true
-            val addr = p.optString("address", "")
-            if (ip.isNotEmpty() && addr.isNotEmpty() && addr == ip) return true
-        }
-        return false
     }
 
     private fun pingUrl(url: String, timeoutMs: Int): JSONObject? {

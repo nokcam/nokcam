@@ -75,6 +75,37 @@ object LanHubServer {
         return SecretStore(ctx).getSecret("hub_shared_secret")?.let { it.isNotEmpty() && token == it } == true
     }
 
+    /** True if the given IP or P2P endpoint belongs to a known camera rather than the hub. */
+    internal fun isKnownCameraNode(ctx: Context, endpointId: String, ip: String): Boolean {
+        val raw = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .getString("peer_directory", "[]").orEmpty()
+        val arr = try { org.json.JSONArray(raw) } catch (_: Exception) { return false }
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            val p2p = p.optString("p2p_addr", "")
+            if (endpointId.isNotEmpty() && p2p.contains(endpointId)) return true
+            val addr = p.optString("address", "")
+            if (ip.isNotEmpty() && addr.isNotEmpty() && addr == ip) return true
+        }
+        return false
+    }
+
+    /** Redirect hint returned by a camera so a lost peer can reach the current hub in one hop. */
+    private fun hubHintJson(ctx: Context): JSONObject {
+        val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+        val hintIp = prefs.getString("hub_ip", "").orEmpty()
+        val hintEp = prefs.getString("hub_endpoint_id", "").orEmpty()
+        val hintP2p = prefs.getString("hub_p2p", "").orEmpty()
+        val valid = hintEp.isNotEmpty() &&
+            !isKnownCameraNode(ctx, hintEp, hintIp) &&
+            hintEp != P2pTransport.status().optString("endpoint_id")
+        return JSONObject()
+            .put("is_hub", false)
+            .put("known_hub_ip", if (valid) hintIp else "")
+            .put("known_hub_endpoint_id", if (valid) hintEp else "")
+            .put("known_hub_p2p", if (valid) hintP2p else "")
+    }
+
     /** Fencing for an old hub: the camera rejects commands from a node with a lower epoch, or a lower-rank node at equal epoch. */
     private fun fencedResponse(ctx: Context, req: JSONObject): JSONObject? {
         val reqEpoch = req.optLong("hub_epoch", req.optLong("epoch", 0L))
@@ -299,12 +330,12 @@ object LanHubServer {
                             val isLocalHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                                 .getString("local_role", "Hub") == "Hub"
                             if (!isLocalHub) {
-                                // A camera answers liveness pings (RTT diagnostics), but must never act as
-                                // a hub registry or subnet discovery will mistake it for the real hub.
+                                // A camera answers liveness pings (RTT diagnostics) and points the caller
+                                // to the current hub instead of acting as a hub registry itself.
                                 respond(
                                     s.getOutputStream(),
                                     200,
-                                    JSONObject().put("ok", true).put("is_hub", false),
+                                    hubHintJson(ctx).put("ok", true),
                                 )
                                 return@handle
                             }
@@ -386,12 +417,12 @@ object LanHubServer {
                         val sync = JSONObject(NativeBridge.getHubSyncJson())
                         val isLocalHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                             .getString("local_role", "Hub") == "Hub"
+                        val baseJson = if (isLocalHub) JSONObject().put("is_hub", true) else hubHintJson(ctx)
                         respond(
                             s.getOutputStream(),
                             200,
-                            JSONObject()
+                            baseJson
                                 .put("ok", true)
-                                .put("is_hub", isLocalHub)
                                 .put("guard", state.optString("guard"))
                                 .put("epoch", sync.optLong("epoch", 1L))
                                 .put("system_id", sync.optString("system_id", ""))
