@@ -331,12 +331,9 @@ class CameraController(
             }
         } else if (!previewStreamEnabled && previewStreamBound) {
             try {
-                previewUseCase?.let {
-                    // Detach the SurfaceProvider before unbinding so CameraX's GL thread does not race
-                    // TextureView destruction and double-release the native SurfaceTexture (SIGSEGV).
-                    it.setSurfaceProvider(null)
-                    provider.unbind(it)
-                }
+                // Standard unbind closes the pending SurfaceRequest cleanly; setting a null provider here
+                // makes DefaultSurfaceProcessor release the SurfaceTexture a second time on completion.
+                previewUseCase?.let { provider.unbind(it) }
                 previewUseCase = null
                 previewStreamBound = false
             } catch (e: Exception) {
