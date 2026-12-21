@@ -716,7 +716,7 @@ object LanHubServer {
                                 }
                                 val armed = req.optBoolean("armed", false)
                                 ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-                                    .edit().putBoolean("local_user_disarmed", false).apply()
+                                    .edit().putBoolean("local_user_disarmed", !armed).apply()
                                 if (armed) {
                                     GuardEngine.cancelPendingLocalArm()
                                     NativeBridge.armNowWithReason("remote_guard")
