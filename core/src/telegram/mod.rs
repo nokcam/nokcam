@@ -1303,7 +1303,7 @@ impl<T: Transport> BotEngine<T> {
             return;
         }
 
-        // Inline guard toggles per device: "g:all:on", "g:all:off", "g:dev:<device_id>".
+        // Inline guard toggles per device: "g:all:on", "g:all:off", "g:dev:<device_id>", "g:hub:toggle".
         if let Some(rest) = cb.data.strip_prefix("g:") {
             if role != Role::Full {
                 return;
@@ -1316,6 +1316,13 @@ impl<T: Transport> BotEngine<T> {
                         device_id: device_id.to_string(),
                         message_id,
                     });
+                    if let Some(mid) = message_id {
+                        actions.push(BotAction::RefreshGuardPanel {
+                            chat_id: person_chat_id,
+                            message_id: mid,
+                            role,
+                        });
+                    }
                     actions.push(BotAction::AnswerCallback {
                         callback_id: cb.id.clone(),
                         text: "Переключаю охрану на камере…".to_string(),
@@ -1328,6 +1335,13 @@ impl<T: Transport> BotEngine<T> {
                     chat_id: person_chat_id,
                     message_id,
                 });
+                if let Some(mid) = message_id {
+                    actions.push(BotAction::RefreshGuardPanel {
+                        chat_id: person_chat_id,
+                        message_id: mid,
+                        role,
+                    });
+                }
                 actions.push(BotAction::AnswerCallback {
                     callback_id: cb.id.clone(),
                     text: "Переключаю охрану на головном устройстве…".to_string(),
@@ -1335,8 +1349,8 @@ impl<T: Transport> BotEngine<T> {
                 return;
             }
             match rest {
-                "all:on" | "all:off" => {
-                    let arm = rest == "all:on";
+                "all:on" | "all:off" | "arm" | "disarm" => {
+                    let arm = matches!(rest, "all:on" | "arm");
                     actions.push(BotAction::SetGuard {
                         chat_id: person_chat_id,
                         arm,

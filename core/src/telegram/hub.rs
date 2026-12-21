@@ -216,7 +216,7 @@ impl<T: Transport> HubBot<T> {
     pub fn handle_updates(&mut self, updates: &[crate::telegram::Update], now_ms: i64) {
         // Sync active alerts from the core so callback buttons (e.g. "All clear") work for
         // alerts reported by Android cameras, not only alerts sent by this process.
-        if let Ok(rt) = self.rt.lock() {
+        let place = if let Ok(rt) = self.rt.lock() {
             let place = rt.settings.place_name.clone();
             for a in rt
                 .alerts
@@ -229,6 +229,23 @@ impl<T: Transport> HubBot<T> {
                     a.started_at_ms,
                     a.telegram_messages.clone(),
                 );
+            }
+            place
+        } else {
+            "Система".to_string()
+        };
+        // Cameras can send Telegram alerts directly during a hub outage using their local alert IDs.
+        // Accept those buttons too: register the ID so the tap is processed and dismissed on the cameras.
+        for u in updates {
+            if let Some(cb) = &u.callback_query
+                && let Some((cmd @ ("ok" | "confirm"), alert_id)) = cb.data.split_once(':')
+                && !alert_id.is_empty()
+                && !self.bot.alerts().iter().any(|a| a.id == alert_id)
+            {
+                eprintln!(
+                    "[hub-bot] {cmd} for camera-local alert {alert_id} — registering for dismissal"
+                );
+                self.bot.track_alert(alert_id, &place, now_ms);
             }
         }
         let actions = self.bot.handle_updates(updates, now_ms);
@@ -244,18 +261,40 @@ impl<T: Transport> HubBot<T> {
                 continue;
             }
             if let BotAction::MarkFalseAlarm { alert_id } = &action {
-                let peer_owner = self.rt.lock().ok().and_then(|mut rt| {
-                    let res = rt.mark_false_alarm(alert_id, now_ms);
-                    eprintln!("[hub-bot] mark_false_alarm {alert_id}: {res:?}");
-                    rt.alerts.iter().find(|a| &a.id == alert_id).and_then(|a| {
-                        a.kind
-                            .strip_prefix("peer:")
-                            .and_then(|rest| rest.split(':').next())
-                            .map(str::to_string)
+                let (res, peer_owner) = self
+                    .rt
+                    .lock()
+                    .map(|mut rt| {
+                        let res = rt.mark_false_alarm(alert_id, now_ms);
+                        let owner = rt.alerts.iter().find(|a| &a.id == alert_id).and_then(|a| {
+                            a.kind
+                                .strip_prefix("peer:")
+                                .and_then(|rest| rest.split(':').next())
+                                .map(str::to_string)
+                        });
+                        (res, owner)
                     })
-                });
+                    .unwrap_or_else(|_| (Err("runtime lock poisoned".into()), None));
+                eprintln!("[hub-bot] mark_false_alarm {alert_id}: {res:?}");
                 if let Some(dev_id) = peer_owner {
                     self.call_camera(&dev_id, "/remote/dismiss_alert", json!({}));
+                } else if res.is_err() {
+                    // Unknown camera-local alert ID: dismiss on all reachable nodes to stop emergency recording.
+                    let targets: Vec<String> = self
+                        .rt
+                        .lock()
+                        .map(|rt| {
+                            rt.devices
+                                .devices
+                                .iter()
+                                .filter(|d| d.online && d.role != DeviceRole::Console)
+                                .map(|d| d.id.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for dev_id in targets {
+                        self.call_camera(&dev_id, "/remote/dismiss_alert", json!({}));
+                    }
                 }
             }
             self.execute(action, now_ms);
@@ -346,13 +385,41 @@ impl<T: Transport> HubBot<T> {
                     .lock()
                     .map(|rt| format_hub_status(&rt, &(self.host_metrics)()))
                     .unwrap_or_default();
-                let markup = json!({"inline_keyboard": [
-                    [{"text": "🟢 Включить охрану", "callback_data": "g:arm"}, {"text": "⚪ Снять охрану", "callback_data": "g:disarm"}]
-                ]});
+                let markup = self.guard_panel_markup(role);
                 let _ = self.bot.transport().call(
                     "sendMessage",
-                    &json!({"chat_id": chat_id, "text": text, "reply_markup": if role == Role::Full { markup } else { control_keyboard(role) }}),
+                    &json!({"chat_id": chat_id, "text": text, "reply_markup": markup}),
                 );
+            }
+            BotAction::ToggleLocalGuard { chat_id, .. } => {
+                let android_hub = self.rt.lock().ok().and_then(|rt| {
+                    rt.devices
+                        .devices
+                        .iter()
+                        .find(|d| d.role == DeviceRole::Hub)
+                        .map(|d| (d.id.clone(), !d.guard_armed))
+                });
+                if let Some((hub_id, arm)) = android_hub {
+                    let ok = self.call_camera(&hub_id, "/remote/guard", json!({"armed": arm}));
+                    if ok && let Ok(mut rt) = self.rt.lock() {
+                        let _ = rt.devices.update_peer_guard(&hub_id, arm, now_ms);
+                        let _ = rt.persist();
+                    }
+                    self.send_text(
+                        chat_id,
+                        if ok {
+                            if arm {
+                                "🟢 Охрана на Android-хабе включена"
+                            } else {
+                                "⚪ Охрана на Android-хабе снята"
+                            }
+                        } else {
+                            "Android-хаб недоступен по сети"
+                        },
+                    );
+                } else {
+                    self.execute(BotAction::ToggleGuard { chat_id }, now_ms);
+                }
             }
             BotAction::TakeSnapshot { chat_id, .. } => {
                 let results = self.call_cameras("/remote/snapshot", json!({}));
@@ -421,11 +488,23 @@ impl<T: Transport> HubBot<T> {
                         return;
                     }
                 };
-                let ok = if target == "hub" {
-                    false
+                let resolved_target = if target == "hub" {
+                    self.rt
+                        .lock()
+                        .ok()
+                        .and_then(|rt| {
+                            rt.devices
+                                .devices
+                                .iter()
+                                .find(|d| d.role == DeviceRole::Hub)
+                                .map(|d| d.id.clone())
+                        })
+                        .unwrap_or(target)
                 } else {
-                    self.call_camera(&target, path, body)
+                    target
                 };
+                let ok = self.call_camera(&resolved_target, path, body);
+                eprintln!("[hub-bot] {path} -> {resolved_target}: ok={ok}");
                 self.send_text(
                     chat_id,
                     if ok {
@@ -463,16 +542,17 @@ impl<T: Transport> HubBot<T> {
             BotAction::RefreshGuardPanel {
                 chat_id,
                 message_id,
-                ..
+                role,
             } => {
                 let text = self
                     .rt
                     .lock()
                     .map(|rt| format_hub_status(&rt, &(self.host_metrics)()))
                     .unwrap_or_default();
+                let markup = self.guard_panel_markup(role);
                 let _ = self.bot.transport().call(
                     "editMessageText",
-                    &json!({"chat_id": chat_id, "message_id": message_id, "text": text}),
+                    &json!({"chat_id": chat_id, "message_id": message_id, "text": text, "reply_markup": markup}),
                 );
             }
             BotAction::CloseTargetPanel {
@@ -494,6 +574,53 @@ impl<T: Transport> HubBot<T> {
             .bot
             .transport()
             .call("sendMessage", &json!({"chat_id": chat_id, "text": text}));
+    }
+
+    fn guard_panel_markup(&self, role: Role) -> Value {
+        if role != Role::Full {
+            return control_keyboard(role);
+        }
+        let Ok(rt) = self.rt.lock() else {
+            return control_keyboard(role);
+        };
+        let mut rows = Vec::new();
+        for d in rt
+            .devices
+            .devices
+            .iter()
+            .filter(|d| d.role != DeviceRole::Console)
+        {
+            let icon = if !d.online {
+                "⚫"
+            } else if !d.guard_known {
+                "❔"
+            } else if d.guard_armed {
+                "🟢"
+            } else {
+                "⚪"
+            };
+            let suffix = if d.role == DeviceRole::Hub {
+                " (Android-хаб)"
+            } else {
+                ""
+            };
+            let label = if d.zone.is_empty() || d.zone == "Основная" {
+                format!("{icon} {}{suffix}", d.name)
+            } else {
+                format!("{icon} {} · {}{suffix}", d.name, d.zone)
+            };
+            let callback_data = if d.role == DeviceRole::Hub {
+                "g:hub:toggle".to_string()
+            } else {
+                format!("g:dev:{}", d.id)
+            };
+            rows.push(json!([{"text": label, "callback_data": callback_data}]));
+        }
+        rows.push(json!([
+            {"text": "🛡 Включить все", "callback_data": "g:all:on"},
+            {"text": "🔓 Снять все", "callback_data": "g:all:off"},
+        ]));
+        json!({"inline_keyboard": rows})
     }
 
     fn call_camera(&self, device_id: &str, path: &str, body: Value) -> bool {
@@ -523,22 +650,33 @@ impl<T: Transport> HubBot<T> {
     }
 
     fn post_to(&self, url: &str, body: &Value) -> bool {
-        ureq::post(url)
+        match ureq::post(url)
             .header("X-Nokcam-Token", &self.shared_secret)
             .header("Content-Type", "application/json")
             .config()
             .timeout_global(Some(Duration::from_millis(2_500)))
             .build()
             .send(body.to_string().as_bytes())
-            .map(|mut resp| {
-                resp.body_mut()
+        {
+            Ok(mut resp) => {
+                let status = resp.status();
+                let parsed = resp
+                    .body_mut()
                     .read_to_string()
                     .ok()
                     .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                     .and_then(|v| v.get("ok").and_then(Value::as_bool))
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false)
+                    .unwrap_or(false);
+                if !parsed {
+                    eprintln!("[hub-bot] POST {url} -> HTTP {status} without ok=true");
+                }
+                parsed
+            }
+            Err(e) => {
+                eprintln!("[hub-bot] POST {url} failed: {e}");
+                false
+            }
+        }
     }
 
     fn call_cameras(&self, path: &str, body: Value) -> Vec<(String, bool)> {
@@ -707,6 +845,109 @@ mod tests {
             text.contains("Дача · M2012K11AG · #94e4f772 (Android-хаб) — охрана активна · 🔋 74 %")
         );
         assert!(text.contains("POCO F3 · M2012K11AG · #81e4b086 — охрана активна · 🔋 85 %"));
+    }
+
+    #[test]
+    fn guard_panel_lists_android_hub_and_each_camera() {
+        use crate::devices::{DeviceRole, PeerDevice};
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        for (id, role, name) in [
+            ("cam-94e4f772", DeviceRole::Hub, "POCO F3"),
+            ("cam-077a7365", DeviceRole::Camera, "ASUS"),
+        ] {
+            rt.devices.import_peer_directory(vec![PeerDevice {
+                id: id.into(),
+                name: name.into(),
+                role,
+                zone: "Основная".into(),
+                address: None,
+                public_key: format!("pk-{id}"),
+                p2p_addr: None,
+                last_seen_ms: 1_000,
+                online: true,
+                watchdog_alerted: false,
+                guard_armed: true,
+                guard_known: true,
+                manual_disarmed: false,
+                epoch: 1,
+                telemetry: None,
+            }]);
+        }
+        let state = Arc::new(Mutex::new(MockState::default()));
+        let mut hub = HubBot::new(
+            MockTransport {
+                state: state.clone(),
+            },
+            Arc::new(Mutex::new(rt)),
+            42,
+            "Дом",
+            Arc::new(|| HostMetrics {
+                model: "VPS".into(),
+                uptime_secs: 0,
+                ram_available_mb: 0,
+                disk_free_mb: 0,
+                load_avg: "0".into(),
+            }),
+        );
+        hub.execute(
+            BotAction::SendGuardPanel {
+                chat_id: 42,
+                role: Role::Full,
+            },
+            2_000,
+        );
+        let calls = &state.lock().unwrap().calls;
+        let markup = calls[0].1.get("reply_markup").unwrap().to_string();
+        assert!(markup.contains("g:hub:toggle"));
+        assert!(markup.contains("g:dev:cam-077a7365"));
+        assert!(markup.contains("g:all:on"));
+    }
+
+    #[test]
+    fn callback_ok_for_unknown_camera_local_alert_still_acknowledges() {
+        use crate::telegram::types::User;
+        use crate::telegram::{CallbackQuery, Update};
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(0).unwrap();
+        let state = Arc::new(Mutex::new(MockState::default()));
+        let mut hub = HubBot::new(
+            MockTransport {
+                state: state.clone(),
+            },
+            Arc::new(Mutex::new(rt)),
+            42,
+            "Дом",
+            Arc::new(|| HostMetrics {
+                model: "VPS".into(),
+                uptime_secs: 0,
+                ram_available_mb: 0,
+                disk_free_mb: 0,
+                load_avg: "0".into(),
+            }),
+        );
+        let update = Update {
+            update_id: 1,
+            message: None,
+            callback_query: Some(CallbackQuery {
+                id: "cb-local".into(),
+                from: User {
+                    id: 42,
+                    first_name: Some("Owner".into()),
+                },
+                data: "ok:a1797862576264-7".into(),
+                message: None,
+            }),
+        };
+        hub.handle_updates(&[update], 10_000);
+        let calls = &state.lock().unwrap().calls;
+        assert!(calls.iter().any(|(m, _)| m == "answerCallbackQuery"));
+        assert!(
+            calls
+                .iter()
+                .any(|(m, _)| m == "editMessageReplyMarkup" || m == "sendMessage")
+        );
     }
 
     #[test]
