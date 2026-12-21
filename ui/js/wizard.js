@@ -111,11 +111,15 @@
     } else if (state.step === "telegram") {
       h = '<div class="card"><h1>Telegram</h1><p>' + (lang === "ru" ? "Бот принадлежит только вам. Ключ хранится в защищённом хранилище на этом устройстве." : "The bot belongs only to you. The token stays in Android Keystore on this device.") + "</p>" +
         '<button class="btn secondary" onclick="NokcamUI.openUrl(\'https://t.me/BotFather?text=/newbot\')">1. @BotFather → /newbot</button>' +
+        '<p class="muted" style="font-size:12.5px;margin:8px 0 2px">' + (lang === "ru" ? "Имя для бота (любое, латиница):" : "Bot username (any, latin):") + '</p>' +
+        '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
+          '<code id="botNameSuggest" style="flex:1;min-width:0;overflow-wrap:anywhere;font-size:13px;padding:6px 8px;background:var(--surface-low);border-radius:8px">' + NK.suggestBotName() + "</code>" +
+          '<button type="button" class="btn ghost" style="min-height:30px;font-size:12px" onclick="NK.copyBotName()">' + (lang === "ru" ? "Копировать" : "Copy") + "</button></div>" +
         '<label class="field-label">2. API Token</label>' +
         '<input type="password" id="tgToken" placeholder="123456789:AA..." autocomplete="off">' +
         '<p class="muted" style="font-size:12.5px;margin-top:8px">' + (lang === "ru"
-          ? "Важно: после сохранения откройте диалог с вашим ботом в Telegram и нажмите «Запустить» (/start) — без этого бот не сможет отправлять вам тревоги."
-          : "Important: after saving, open your bot chat in Telegram and tap Start (/start) — otherwise the bot cannot send you alerts.") + '</p>' +
+          ? "Важно: после сохранения откройте диалог с вашим ботом в Telegram и нажмите «Запустить» (/start) — без этого бот не сможет отправлять вам тревоги. Вернётесь из Telegram — ключ подхватим из буфера сами."
+          : "Important: after saving, open your bot chat in Telegram and tap Start (/start) — otherwise the bot cannot send you alerts. When you come back from Telegram we pick the token from the clipboard automatically.") + '</p>' +
         '<p id="tokenError" class="danger-text" style="display:none;font-size:13px"></p>' +
         '<button class="btn" onclick="NokcamUI.saveToken()">' + t("save") + "</button></div>";
     } else if (state.step === "nowhere") {
@@ -157,22 +161,68 @@
     }
     document.getElementById("app").innerHTML = '<div class="screen">' + h + "</div>";
     if (state.step === "telegram" && bridge && bridge.readClipboardToken) {
-      try {
-        var clipToken = bridge.readClipboardToken();
-        if (clipToken) {
-          var tgInput = document.getElementById("tgToken");
-          if (tgInput) {
-            tgInput.value = clipToken;
-            var errEl = document.getElementById("tokenError");
-            if (errEl) { errEl.style.display = "block"; errEl.className = "ok-text"; errEl.style.fontSize = "13px"; errEl.textContent = lang === "ru" ? "✓ Ключ найден в буфере обмена — нажмите «Сохранить»" : "✓ Token found in clipboard — tap Save"; }
-          }
-        }
-      } catch (e) {}
+      NK.checkClipboardToken(false);
     }
     if (state.step === "place") { NK.refreshWifi(); NK.startPreview(); }
     else if (state.step === "test") NK.startPreview();
     else if (bridge && bridge.setPreviewEnabled) bridge.setPreviewEnabled(false);
   };
+
+  // H-08: a BotFather-friendly bot username suggestion (latin, object-based, unique suffix).
+  NK.suggestBotName = function () {
+    var base = (state.placeName || state.place || "home").toString().toLowerCase();
+    var translit = { "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya" };
+    var out = "";
+    for (var i = 0; i < base.length && out.length < 16; i++) {
+      var ch = base.charAt(i);
+      out += translit[ch] !== undefined ? translit[ch] : (/[a-z0-9]/.test(ch) ? ch : "");
+    }
+    if (!out) out = "home";
+    var suffix = String(Math.floor(1000 + Math.random() * 9000));
+    return "nokcam_" + out + "_" + suffix + "_bot";
+  };
+  NK.copyBotName = function () {
+    var el = document.getElementById("botNameSuggest");
+    if (!el) return;
+    var done = false;
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = el.textContent;
+      ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      done = document.execCommand && document.execCommand("copy");
+      document.body.removeChild(ta);
+    } catch (e) {}
+    NK.toast(done
+      ? (state.lang === "ru" ? "Имя скопировано — вставьте его BotFather" : "Name copied — paste it to BotFather")
+      : (state.lang === "ru" ? "Скопируйте вручную: " + el.textContent : "Copy manually: " + el.textContent));
+  };
+
+  // H-08: pick up the bot token from the clipboard when the user returns from BotFather.
+  // Runs once at render and then on every return to the foreground while the step is open.
+  NK.checkClipboardToken = function (auto) {
+    if (!bridge || !bridge.readClipboardToken) return;
+    try {
+      var clipToken = bridge.readClipboardToken();
+      if (!clipToken) return;
+      var tgInput = document.getElementById("tgToken");
+      if (!tgInput || tgInput.value === clipToken) return;
+      tgInput.value = clipToken;
+      if (auto && NokcamUI.saveToken) { NokcamUI.saveToken(); return; }
+      var errEl = document.getElementById("tokenError");
+      if (errEl) { errEl.style.display = "block"; errEl.className = "ok-text"; errEl.style.fontSize = "13px"; errEl.textContent = state.lang === "ru" ? "✓ Ключ найден в буфере обмена — нажмите «Сохранить»" : "✓ Token found in clipboard — tap Save"; }
+    } catch (e) {}
+  };
+  if (!window.__nkClipWatch) {
+    window.__nkClipWatch = true;
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden && state.step === "telegram") NK.checkClipboardToken(true);
+    });
+    window.addEventListener("focus", function () {
+      if (state.step === "telegram") NK.checkClipboardToken(true);
+    });
+  }
 
   NK.renderPreFlight = function () {
     var lang = state.lang;
