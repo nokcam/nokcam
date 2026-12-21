@@ -829,7 +829,9 @@ object GuardEngine {
             val systemId = sync.optString("system_id", "")
             val secret = SecretStore(ctx).getSecret("hub_shared_secret").orEmpty()
             if (systemId.isBlank() || secret.isBlank()) return null
-            val remoteHub = if (ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE).getString("local_role", "Hub") != "Hub") {
+            val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            val isLocalHub = prefs.getString("local_role", "Hub") == "Hub"
+            val remoteHub = if (!isLocalHub) {
                 LanCameraClient.fetchHubState(ctx).takeIf { it.optBoolean("ok") }
             } else null
             val homeState = remoteHub ?: org.json.JSONObject(NativeBridge.homeStateJson())
@@ -841,6 +843,42 @@ object GuardEngine {
                     val d = devices.optJSONObject(i) ?: continue
                     if (d.optString("role") == "Console") continue
                     peers.put(d)
+                }
+            }
+            if (isLocalHub) {
+                // Include the Android head node itself so the VPS /status shows its battery, guard and storage.
+                val selfId = prefs.getString("device_id", "").orEmpty()
+                val alreadyPresent = (0 until peers.length()).any { peers.optJSONObject(it)?.optString("id") == selfId }
+                if (selfId.isNotEmpty() && !alreadyPresent) {
+                    val pwr = runCatching { readPowerStatus() }.getOrNull()
+                    val lenses = listCameras().map { cam ->
+                        when (cam.facing) {
+                            androidx.camera.core.CameraSelector.LENS_FACING_BACK -> "back"
+                            androidx.camera.core.CameraSelector.LENS_FACING_FRONT -> "front"
+                            else -> "other"
+                        }
+                    }
+                    val telemetry = org.json.JSONObject()
+                        .put("model", DeviceCapabilities.friendlyModelName())
+                        .put("battery_pct", pwr?.levelPct?.takeIf { it >= 0 } ?: org.json.JSONObject.NULL)
+                        .put("temp_c", pwr?.tempC?.takeIf { it > 0f } ?: org.json.JSONObject.NULL)
+                        .put("plugged", pwr?.plugged == true)
+                        .put("free_storage_mb", DeviceCapabilities.freeStorageMb())
+                        .put("lenses", org.json.JSONArray(lenses))
+                    peers.put(org.json.JSONObject()
+                        .put("id", selfId)
+                        .put("name", placeName)
+                        .put("role", "Hub")
+                        .put("zone", prefs.getString("local_zone", "Основная").orEmpty())
+                        .put("address", org.json.JSONObject.NULL)
+                        .put("public_key", "")
+                        .put("p2p_addr", org.json.JSONObject.NULL)
+                        .put("last_seen_ms", System.currentTimeMillis())
+                        .put("online", true)
+                        .put("guard_armed", homeState.optString("guard", "off") != "off")
+                        .put("guard_known", true)
+                        .put("epoch", sync.optLong("epoch", 1L))
+                        .put("telemetry", telemetry))
                 }
             }
             org.json.JSONObject()

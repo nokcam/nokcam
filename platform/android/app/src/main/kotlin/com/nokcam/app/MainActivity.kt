@@ -1827,8 +1827,35 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
-        fun renameCamera(deviceId: String, name: String, zone: String): Boolean =
-            NativeBridge.renameDevice(deviceId, name.trim(), zone.trim())
+        fun renameCamera(deviceId: String, name: String, zone: String): Boolean {
+            val trimmed = name.trim()
+            if (!NativeBridge.renameDevice(deviceId, trimmed, zone.trim())) return false
+            val app = applicationContext
+            val p2pPrefs = app.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            if (p2pPrefs.getString("device_id", "") == deviceId) {
+                NativeBridge.updateSettingsJson(org.json.JSONObject().put("place_name", trimmed).toString())
+            } else {
+                // Propagate the new name to the camera itself so its next /ping does not revert the rename.
+                val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+                val target = devices?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                        .firstOrNull { it.optString("id") == deviceId }
+                }
+                if (target != null) {
+                    Thread {
+                        val r = LanCameraClient.callCamera(
+                            app, target, "/remote/settings",
+                            org.json.JSONObject().put("patch", org.json.JSONObject().put("place_name", trimmed)),
+                            LanHubServer.sharedSecret,
+                        )
+                        if (!r.optBoolean("ok")) {
+                            android.util.Log.w("nokcam", "Rename sync to $deviceId failed: ${r.optString("error")}")
+                        }
+                    }.start()
+                }
+            }
+            return true
+        }
 
         @Volatile private var liveOverlay: android.view.View? = null
         @Volatile private var audioMuted = false

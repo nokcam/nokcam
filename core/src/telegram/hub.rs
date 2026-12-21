@@ -126,6 +126,23 @@ pub fn format_hub_status(rt: &CoreRuntime, host: &HostMetrics) -> String {
         } else {
             format!(" · {}", d.zone)
         };
+        let role_label = if d.role == crate::devices::DeviceRole::Hub {
+            " (Android-хаб)"
+        } else {
+            ""
+        };
+        let model_label = match &d.telemetry {
+            Some(t) if !t.model.is_empty() && t.model != d.name => format!(" · {}", t.model),
+            _ => String::new(),
+        };
+        let short_id: String =
+            d.id.chars()
+                .rev()
+                .take(8)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
         let mut extra = String::new();
         // Only show live telemetry for online nodes: a cached battery reading from before a crash is misleading.
         if d.online
@@ -138,7 +155,10 @@ pub fn format_hub_status(rt: &CoreRuntime, host: &HostMetrics) -> String {
                 extra.push_str(&format!(" · 🌡 {temp:.1} °C"));
             }
         }
-        text.push_str(&format!("\n{icon} {}{zone} — {guard_label}{extra}", d.name));
+        text.push_str(&format!(
+            "\n{icon} {}{model_label} · #{short_id}{role_label}{zone} — {guard_label}{extra}",
+            d.name
+        ));
     }
     text
 }
@@ -624,10 +644,40 @@ mod tests {
 
     #[test]
     fn status_includes_vps_hub_and_cameras() {
+        use crate::devices::{DeviceRole, PeerDevice, PeerTelemetry};
         let tmp = TempDir::new().unwrap();
         let mut rt = CoreRuntime::open(tmp.path()).unwrap();
         rt.settings.place_name = "Дача".into();
         rt.arm_now_with_reason(1_000, "telegram").unwrap();
+        for (id, role, name, battery) in [
+            ("cam-94e4f772", DeviceRole::Hub, "Дача", 74),
+            ("cam-81e4b086", DeviceRole::Camera, "POCO F3", 85),
+        ] {
+            rt.devices.import_peer_directory(vec![PeerDevice {
+                id: id.into(),
+                name: name.into(),
+                role,
+                zone: "Основная".into(),
+                address: None,
+                public_key: format!("pk-{id}"),
+                p2p_addr: None,
+                last_seen_ms: 2_000,
+                online: true,
+                watchdog_alerted: false,
+                guard_armed: true,
+                guard_known: true,
+                manual_disarmed: false,
+                epoch: 1,
+                telemetry: Some(PeerTelemetry {
+                    model: "M2012K11AG".into(),
+                    battery_pct: Some(battery),
+                    temp_c: Some(35.2),
+                    plugged: true,
+                    free_storage_mb: Some(50_000),
+                    lenses: vec!["back".into()],
+                }),
+            }]);
+        }
         let state = Arc::new(Mutex::new(MockState::default()));
         let transport = MockTransport {
             state: state.clone(),
@@ -653,6 +703,10 @@ mod tests {
         assert!(text.contains("головной VPS"));
         assert!(text.contains("ОЗУ свободно: 512 МБ"));
         assert!(text.contains("Активна"));
+        assert!(
+            text.contains("Дача · M2012K11AG · #94e4f772 (Android-хаб) — охрана активна · 🔋 74 %")
+        );
+        assert!(text.contains("POCO F3 · M2012K11AG · #81e4b086 — охрана активна · 🔋 85 %"));
     }
 
     #[test]
