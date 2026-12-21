@@ -295,6 +295,14 @@ fn spawn_bot(state: &Arc<AppState>, token: String, owner_chat_id: i64, place: St
                 }
                 match hub.bot().transport().get_updates(offset) {
                     Ok(updates) => {
+                        for u in &updates {
+                            if let Some(cb) = &u.callback_query {
+                                eprintln!(
+                                    "[hub-bot] callback_query from={} data={}",
+                                    cb.from.id, cb.data
+                                );
+                            }
+                        }
                         if let Some(last) = updates.last() {
                             offset = last.update_id + 1;
                         }

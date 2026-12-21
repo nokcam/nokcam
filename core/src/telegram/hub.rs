@@ -212,10 +212,21 @@ impl<T: Transport> HubBot<T> {
             }
         }
         let actions = self.bot.handle_updates(updates, now_ms);
+        // Acknowledge Telegram callback buttons first so slow camera calls never leave the spinner hanging.
+        for action in actions
+            .iter()
+            .filter(|a| matches!(a, BotAction::AnswerCallback { .. }))
+        {
+            self.execute(action.clone(), now_ms);
+        }
         for action in actions {
+            if matches!(action, BotAction::AnswerCallback { .. }) {
+                continue;
+            }
             if let BotAction::MarkFalseAlarm { alert_id } = &action {
                 let peer_owner = self.rt.lock().ok().and_then(|mut rt| {
-                    let _ = rt.mark_false_alarm(alert_id, now_ms);
+                    let res = rt.mark_false_alarm(alert_id, now_ms);
+                    eprintln!("[hub-bot] mark_false_alarm {alert_id}: {res:?}");
                     rt.alerts.iter().find(|a| &a.id == alert_id).and_then(|a| {
                         a.kind
                             .strip_prefix("peer:")
@@ -406,10 +417,13 @@ impl<T: Transport> HubBot<T> {
             }
             BotAction::SendMessage { chat_id, text, .. } => self.send_text(chat_id, &text),
             BotAction::AnswerCallback { callback_id, text } => {
-                let _ = self.bot.transport().call(
+                let res = self.bot.transport().call(
                     "answerCallbackQuery",
                     &json!({"callback_query_id": callback_id, "text": text}),
                 );
+                if let Err(e) = res {
+                    eprintln!("[hub-bot] answerCallbackQuery failed: {e}");
+                }
             }
             BotAction::EditAlertButtons {
                 chat_id,
