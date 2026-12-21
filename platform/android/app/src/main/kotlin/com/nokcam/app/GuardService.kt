@@ -27,6 +27,12 @@ class GuardService : Service() {
         }
     }
 
+    private val screenReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            GuardEngine.onScreenInteractiveChanged()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         GuardEngine.init(applicationContext)
@@ -38,6 +44,10 @@ class GuardService : Service() {
         PerimeterManager.start(applicationContext)
         CameraTrapScheduler.sync(applicationContext)
         registerReceiver(powerReceiver, android.content.IntentFilter(Intent.ACTION_POWER_CONNECTED))
+        registerReceiver(screenReceiver, android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        })
     }
 
     private fun acquireLocks() {
@@ -78,6 +88,7 @@ class GuardService : Service() {
         BluetoothRelay.stop()
         PerimeterManager.stop(applicationContext)
         try { unregisterReceiver(powerReceiver) } catch (e: IllegalArgumentException) { android.util.Log.w("nokcam", "Ресивер питания уже снят", e) }
+        try { unregisterReceiver(screenReceiver) } catch (e: IllegalArgumentException) { android.util.Log.w("nokcam", "Ресивер экрана уже снят", e) }
         wakeLock?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }
         wakeLock = null

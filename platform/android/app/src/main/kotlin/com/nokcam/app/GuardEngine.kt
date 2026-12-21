@@ -1530,15 +1530,26 @@ object GuardEngine {
         updatePreviewStreamBinding()
     }
 
+    fun onScreenInteractiveChanged() {
+        applyPreviewEnabled()
+        updatePreviewStreamBinding()
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val pm = appContext?.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.KITKAT) pm?.isInteractive != false else true
+    }
+
     /** The CameraX viewfinder is needed only with the screen on or during a live stream; detection and recording do not need it. */
     private fun updatePreviewStreamBinding() {
-        val needed = uiForeground || liveSessionActive ||
+        // On some OEM builds (HyperOS) MainActivity stays resumed after the power button turns the screen off.
+        val needed = (uiForeground && isScreenInteractive()) || liveSessionActive ||
             WebRtcSession.isOutgoingActive() || H264StreamSession.active
         cameraController?.setPreviewStreamEnabled(needed)
     }
 
     private fun applyPreviewEnabled() {
-        cameraController?.previewEnabled = (localPreviewWanted && uiForeground) || liveSessionActive
+        cameraController?.previewEnabled = (localPreviewWanted && uiForeground && isScreenInteractive()) || liveSessionActive
     }
 
     fun setEmergencyRecording(active: Boolean) {
