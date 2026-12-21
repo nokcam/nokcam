@@ -339,10 +339,14 @@
     var rem = Math.max(0, Math.ceil((core.arming_remaining_ms || 0) / 1000));
 
     var hasTgBot = (bridge && bridge.hasBotToken) ? bridge.hasBotToken() : (state.dest === "telegram");
-    var noTgWarn = (guard === "armed" && !hasTgBot)
-      ? '<div class="card filled" style="background:var(--warning-container);color:var(--on-warning-container)"><p style="color:inherit;margin:0">' +
+    var tgNudgeDismissed = false;
+    try { tgNudgeDismissed = localStorage.getItem("tg_nudge_dismissed") === "1"; } catch (e) {}
+    var noTgWarn = (guard === "armed" && !hasTgBot && !tgNudgeDismissed)
+      ? '<div class="card filled" style="background:var(--warning-container);color:var(--on-warning-container);display:flex;align-items:flex-start;gap:8px">' +
+        '<p style="color:inherit;margin:0;flex:1">' +
         (lang === "ru" ? "Тревоги сохраняются только на устройстве — Telegram не подключён. " : "Alerts are stored locally only — Telegram is not connected. ") +
-        '<a href="#" onclick="NokcamUI.go(\'telegram\');return false" style="color:inherit;font-weight:600">' + (lang === "ru" ? "Подключить" : "Connect") + "</a></p></div>"
+        '<a href="#" onclick="NokcamUI.go(\'telegram\');return false" style="color:inherit;font-weight:600">' + (lang === "ru" ? "Подключить" : "Connect") + "</a></p>" +
+        '<button type="button" class="btn ghost" style="min-height:28px;padding:2px 8px;font-size:12px" onclick="NokcamUI.dismissTgNudge()" aria-label="' + (lang === "ru" ? "Не напоминать" : "Don\'t remind") + '">' + ic("x", true) + "</button></div>"
       : "";
 
     var bulkClear = (alerts.length > 1)

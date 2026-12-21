@@ -1196,6 +1196,10 @@
         NK.closeSheet();
       }
     },
+    dismissTgNudge: function () {
+      try { localStorage.setItem("tg_nudge_dismissed", "1"); } catch (e) {}
+      NK.render();
+    },
     markFalse: function (id) {
       NK.haptic(10);
       var res = bridge && bridge.markFalseAlarm ? JSON.parse(bridge.markFalseAlarm(id)) : { ok: true };
