@@ -1,0 +1,189 @@
+/* nokcam Design Tokens v0.1 — "Calm Steel" (proposal for owner approval)
+ * Target: Android 7+ WebView (Chrome 51+) with safe fallbacks, modern browsers, static site.
+ * Pure CSS custom properties on :root (supported since Chrome 49). No preprocessor required.
+ */
+
+@font-face {
+  font-family: "Onest";
+  src: url("../assets/fonts/Onest-Variable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Manrope";
+  src: url("../assets/fonts/Manrope-Variable.ttf") format("truetype");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Golos Text";
+  src: url("../assets/fonts/GolosText-Variable.ttf") format("truetype");
+  font-weight: 400 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Brand typeface: approved by owner 20.12.2026 — Golos Text (alternates: onest, manrope) */
+  --nk-font: "Golos Text", "Roboto", "Segoe UI", sans-serif;
+
+  /* Shared satin-titanium neutral scale (no blue/purple cast) */
+  --nk-steel-0: #FAFAF9;
+  --nk-steel-25: #F4F4F3;
+  --nk-steel-50: #EEEFEE;
+  --nk-steel-100: #E2E3E2;
+  --nk-steel-200: #C9CBCA;
+  --nk-steel-300: #AEB1B0;
+  --nk-steel-400: #8E9294;
+  --nk-steel-500: #6E7377;
+  --nk-steel-600: #555A5F;
+  --nk-steel-700: #3E4348;
+  --nk-steel-800: #2C3035;
+  --nk-steel-850: #222529;
+  --nk-steel-900: #191C1F;
+  --nk-steel-950: #101214;
+  --nk-ink: #08090A;
+
+  /* Light theme surfaces & text (default) */
+  --nk-bg: var(--nk-steel-0);
+  --nk-surface: #FFFFFF;
+  --nk-surface-raised: #FFFFFF;
+  --nk-surface-inset: var(--nk-steel-25);
+  --nk-border: var(--nk-steel-100);
+  --nk-border-strong: var(--nk-steel-200);
+  --nk-text: #141619;
+  --nk-text-secondary: var(--nk-steel-600);
+  --nk-text-muted: var(--nk-steel-500);
+
+  /* Inverted primary action (deep gunmetal on light) */
+  --nk-primary-bg: #1E2226;
+  --nk-primary-fg: #FAFAF9;
+  --nk-primary-pressed: #2C3238;
+
+  /* Brand accent option A (default): Cold Steel — muted steel teal */
+  --nk-accent: #3E6B70;
+  --nk-accent-soft: rgba(62, 107, 112, 0.10);
+  --nk-accent-border: rgba(62, 107, 112, 0.30);
+  --nk-accent-fg: #FFFFFF;
+
+  /* Semantic status colors — classic, restrained, high-contrast on steel */
+  --nk-ok: #1E7A46;
+  --nk-ok-dot: #248A50;
+  --nk-ok-soft: #E8F3EC;
+  --nk-ok-border: #C2E0CD;
+
+  --nk-warn: #8A5300;
+  --nk-warn-dot: #D9820B;
+  --nk-warn-soft: #FBF2E2;
+  --nk-warn-border: #ECD5AB;
+
+  --nk-danger: #B42318;
+  --nk-danger-dot: #D92D20;
+  --nk-danger-soft: #FCEBE9;
+  --nk-danger-border: #F0C7C3;
+
+  --nk-offline: var(--nk-steel-500);
+  --nk-offline-soft: var(--nk-steel-50);
+  --nk-offline-border: var(--nk-steel-200);
+
+  /* Toggle switch (Apple-style satin steel plate) */
+  --nk-toggle-track-off: #D6D8D7;
+  --nk-toggle-track-on: #3A4249;
+  --nk-toggle-knob: #FFFFFF;
+
+  /* Elevation: crisp hairline + soft satin shadow in light */
+  --nk-shadow-card: 0 1px 2px rgba(16, 18, 20, 0.04), 0 4px 14px rgba(16, 18, 20, 0.04);
+  --nk-shadow-raised: 0 2px 6px rgba(16, 18, 20, 0.06), 0 12px 32px rgba(16, 18, 20, 0.08);
+  --nk-shadow-knob: 0 1px 3px rgba(16, 18, 20, 0.20), 0 1px 1px rgba(16, 18, 20, 0.08);
+
+  /* Geometry — 3 radius steps + full pill */
+  --nk-radius-sm: 8px;
+  --nk-radius-md: 14px;
+  --nk-radius-lg: 20px;
+  --nk-radius-pill: 999px;
+
+  /* Spacing — 4px base grid */
+  --nk-space-1: 4px;
+  --nk-space-2: 8px;
+  --nk-space-3: 12px;
+  --nk-space-4: 16px;
+  --nk-space-5: 20px;
+  --nk-space-6: 24px;
+  --nk-space-8: 32px;
+  --nk-space-10: 40px;
+
+  /* Type scale — calm, soft, confident */
+  --nk-text-display: 28px;
+  --nk-text-h1: 22px;
+  --nk-text-h2: 17px;
+  --nk-text-body: 15px;
+  --nk-text-small: 13px;
+  --nk-text-micro: 12px;
+}
+
+/* Optional brand accent option B: Warm Titanium */
+[data-accent="titanium"] {
+  --nk-accent: #6B5E4F;
+  --nk-accent-soft: rgba(107, 94, 79, 0.10);
+  --nk-accent-border: rgba(107, 94, 79, 0.30);
+}
+
+[data-font="manrope"] { --nk-font: "Manrope", "Roboto", "Segoe UI", sans-serif; }
+[data-font="golos"] { --nk-font: "Golos Text", "Roboto", "Segoe UI", sans-serif; }
+
+/* Dark theme — deep matte graphite with floating satin cards */
+[data-theme="dark"] {
+  --nk-bg: var(--nk-ink);
+  --nk-surface: var(--nk-steel-900);
+  --nk-surface-raised: var(--nk-steel-850);
+  --nk-surface-inset: var(--nk-steel-950);
+  --nk-border: rgba(255, 255, 255, 0.06);
+  --nk-border-strong: rgba(255, 255, 255, 0.12);
+  --nk-text: #F3F4F4;
+  --nk-text-secondary: #B5B9BC;
+  --nk-text-muted: #9A9FA4;
+
+  --nk-primary-bg: #E8EAEA;
+  --nk-primary-fg: #141619;
+  --nk-primary-pressed: #D4D7D7;
+
+  --nk-accent: #8AB6BA;
+  --nk-accent-soft: rgba(138, 182, 186, 0.13);
+  --nk-accent-border: rgba(138, 182, 186, 0.34);
+  --nk-accent-fg: #0D1A1C;
+
+  --nk-ok: #6FD598;
+  --nk-ok-dot: #4CC381;
+  --nk-ok-soft: rgba(76, 195, 129, 0.12);
+  --nk-ok-border: rgba(76, 195, 129, 0.28);
+
+  --nk-warn: #F0B35A;
+  --nk-warn-dot: #F0B35A;
+  --nk-warn-soft: rgba(240, 179, 90, 0.12);
+  --nk-warn-border: rgba(240, 179, 90, 0.28);
+
+  --nk-danger: #F97066;
+  --nk-danger-dot: #F97066;
+  --nk-danger-soft: rgba(249, 112, 102, 0.13);
+  --nk-danger-border: rgba(249, 112, 102, 0.30);
+
+  --nk-offline: #9A9FA4;
+  --nk-offline-soft: rgba(255, 255, 255, 0.06);
+  --nk-offline-border: rgba(255, 255, 255, 0.12);
+
+  --nk-toggle-track-off: #35393E;
+  --nk-toggle-track-on: #E8EAEA;
+  --nk-toggle-knob: #FFFFFF;
+
+  --nk-shadow-card: 0 2px 8px rgba(0, 0, 0, 0.35), 0 10px 28px rgba(0, 0, 0, 0.28);
+  --nk-shadow-raised: 0 4px 14px rgba(0, 0, 0, 0.45), 0 20px 48px rgba(0, 0, 0, 0.35);
+  --nk-shadow-knob: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+[data-theme="dark"][data-accent="titanium"] {
+  --nk-accent: #CBBDA9;
+  --nk-accent-soft: rgba(203, 189, 169, 0.13);
+  --nk-accent-border: rgba(203, 189, 169, 0.34);
+  --nk-accent-fg: #1C1813;
+}
