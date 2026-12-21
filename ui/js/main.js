@@ -205,9 +205,7 @@
       '<div class="chips"><button class="chip ' + (state.pairTab !== "join" ? "active" : "") + '" onclick="NokcamUI.setPairTab(\'host\')">' + (lang === "ru" ? "Показать QR" : "Show QR") + '</button>' +
       '<button class="chip ' + (state.pairTab === "join" ? "active" : "") + '" onclick="NokcamUI.setPairTab(\'join\')">' + (lang === "ru" ? "Подключиться к системе" : "Join system") + "</button></div>" +
       (state.pairTab === "join"
-        ? '<div class="chips"><button class="chip ' + (state.pairRole !== "Console" ? "active" : "") + '" onclick="NokcamUI.setPairRole(\'Camera\')">' + (lang === "ru" ? "Камера" : "Camera") + '</button>' +
-          '<button class="chip ' + (state.pairRole === "Console" ? "active" : "") + '" onclick="NokcamUI.setPairRole(\'Console\')">' + (lang === "ru" ? "Пульт (без камеры)" : "Console (no camera)") + '</button></div>' +
-          '<button class="btn" onclick="NokcamUI.scanQr()">' + ic("camera", true) + (lang === "ru" ? "Сканировать QR-код" : "Scan QR code") + '</button>' +
+        ? '<button class="btn" onclick="NokcamUI.scanQr()">' + ic("camera", true) + (lang === "ru" ? "Сканировать QR-код" : "Scan QR code") + '</button>' +
           (state.pairBusy ? '<p class="muted" style="text-align:center;margin-top:10px"><span class="spinner"></span> ' + (lang === "ru" ? "Подключаемся… Через мобильную сеть это может занять до 15 секунд." : "Connecting… Over mobile data this can take up to 15 seconds.") + '</p>' : "") +
           '<button class="btn ghost" style="min-height:34px;font-size:13px" onclick="NokcamUI.togglePairManual()">' + (state.pairManual ? (lang === "ru" ? "Скрыть ручной ввод" : "Hide manual entry") : (lang === "ru" ? "Ввести код вручную" : "Enter code manually")) + '</button>' +
           (state.pairManual
