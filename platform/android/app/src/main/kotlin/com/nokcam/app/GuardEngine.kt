@@ -890,13 +890,28 @@ object GuardEngine {
         syncArchiveIfDue(ctx, host, secret, now)
         val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
         val snapshot = buildHubSnapshot(ctx) ?: return
+        val homeState = org.json.JSONObject(NativeBridge.homeStateJson())
+        val activeAlerts = org.json.JSONArray()
+        homeState.optJSONArray("active_alerts")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val a = arr.optJSONObject(i) ?: continue
+                activeAlerts.put(
+                    org.json.JSONObject()
+                        .put("id", a.optString("id"))
+                        .put("kind", a.optString("kind"))
+                        .put("started_at_ms", a.optLong("started_at_ms"))
+                        .put("status", a.optString("status", "active")),
+                )
+            }
+        }
         val body = org.json.JSONObject()
             .put("peers", snapshot.optJSONArray("peers") ?: org.json.JSONArray())
-            .put("guard_armed", org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off") != "off")
+            .put("guard_armed", homeState.optString("guard", "off") != "off")
             .put("leader_epoch", sync.optLong("epoch", 1L))
             .put("claim_bot", failedOver)
             .put("snapshot", snapshot)
             .put("peer_health", org.json.JSONArray(NativeBridge.listPeerHealthJson()))
+            .put("active_alerts", activeAlerts)
         var conn: java.net.HttpURLConnection? = null
         try {
             conn = java.net.URL("http://$host:8080/api/hub/sync").openConnection() as java.net.HttpURLConnection
@@ -922,6 +937,12 @@ object GuardEngine {
                     }
                     respJson?.optJSONArray("peer_health")?.let { ph ->
                         NativeBridge.recordPeerHealth(ph.toString())
+                    }
+                    respJson?.optJSONArray("false_alarm_ids")?.let { ids ->
+                        for (i in 0 until ids.length()) {
+                            val fid = ids.optString(i)
+                            if (fid.isNotEmpty()) runCatching { NativeBridge.markFalseAlarm(fid) }
+                        }
                     }
                 }
                 NativeBridge.setConnectionState(true, readUnsentAlerts(ctx).size)

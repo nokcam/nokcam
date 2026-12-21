@@ -25,7 +25,7 @@ use nokcam_core::email::{
 use nokcam_core::guest::{DEFAULT_GUEST_TTL_SECS, GuestLiveStore, GuestSession};
 use nokcam_core::mediabuffer::{MediaBufferStore, MediaKind};
 use nokcam_core::p2p::{P2pNode, P2pRelayOptions};
-use nokcam_core::runtime::{CoreRuntime, GuardMode};
+use nokcam_core::runtime::{AlertStatus, CoreRuntime, GuardMode};
 use nokcam_core::telegram::hub::{HostMetrics, HubBot, HubSnapshot, import_hub_snapshot};
 use nokcam_core::telegram::{HttpTransport, Transport as _};
 use nokcam_core::webhook::{
@@ -667,6 +667,16 @@ struct HubSyncRequest {
     snapshot: Option<HubSnapshot>,
     #[serde(default)]
     peer_health: Vec<nokcam_core::devices::NodeHealth>,
+    #[serde(default)]
+    active_alerts: Vec<SyncedAlertState>,
+}
+
+#[derive(Deserialize)]
+struct SyncedAlertState {
+    id: String,
+    kind: String,
+    started_at_ms: i64,
+    status: String,
 }
 
 /// Only an explicit bot takeover with a strictly newer epoch pauses the VPS poller.
@@ -1197,13 +1207,56 @@ async fn hub_sync(
                 rt.devices.guard_intent_armed = armed;
             }
         }
+        // Merge active alerts from the Android hub so the VPS bot can dismiss camera alerts
+        // (including alerts raised before a VPS restart or container update).
+        for sa in req.active_alerts {
+            let status = match sa.status.as_str() {
+                "confirmed" => AlertStatus::Confirmed,
+                "false_alarm" => AlertStatus::FalseAlarm,
+                "disarmed" => AlertStatus::Disarmed,
+                _ => AlertStatus::Active,
+            };
+            if let Some(existing) = rt.alerts.iter_mut().find(|a| a.id == sa.id) {
+                if existing.status != AlertStatus::FalseAlarm {
+                    existing.status = status;
+                }
+                existing.last_seen_ms = existing.last_seen_ms.max(sa.started_at_ms);
+            } else {
+                rt.alerts.push(nokcam_core::runtime::ActiveAlert {
+                    id: sa.id,
+                    kind: sa.kind,
+                    started_at_ms: sa.started_at_ms,
+                    last_seen_ms: sa.started_at_ms,
+                    status,
+                    snapshot: None,
+                    videos: Vec::new(),
+                    emergency_recording: false,
+                    emergency_since_ms: None,
+                    auto_emergency_done: true,
+                    changed_cells: [0, 0, 0],
+                    hour: 0,
+                    base_ratio: 0.0,
+                    previous_false_id: None,
+                });
+            }
+        }
         let _ = rt.persist();
     }
     let relay = vps_relay_options();
-    let peer_health = state
+    let (peer_health, false_alarm_ids) = state
         .rt
         .lock()
-        .map(|rt| rt.devices.peer_health.clone())
+        .map(|rt| {
+            let ids = rt
+                .alerts
+                .iter()
+                .filter(|a| {
+                    a.status == AlertStatus::FalseAlarm && now - a.started_at_ms < 24 * 3_600_000
+                })
+                .map(|a| a.id.clone())
+                .collect::<Vec<_>>();
+            (rt.devices.peer_health.clone(), ids)
+        })
         .unwrap_or_default();
     Json(serde_json::json!({
         "ok": true,
@@ -1211,6 +1264,7 @@ async fn hub_sync(
         "relay_token": relay.relay_token,
         "ice_servers": vps_ice_servers(),
         "peer_health": peer_health,
+        "false_alarm_ids": false_alarm_ids,
     }))
     .into_response()
 }
