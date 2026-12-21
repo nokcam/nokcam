@@ -1039,11 +1039,13 @@ object LanHubServer {
                         val isLocal = s.inetAddress.isLoopbackAddress
                         if (isLocal) GuardEngine.setLocalMjpegActive(true)
                         GuardEngine.setHomePreviewActive(true)
+                        var requestActive = true
                         streamMjpeg(s, onFinish = {
+                            requestActive = false
                             GuardEngine.setHomePreviewActive(false)
                             if (isLocal) GuardEngine.setLocalMjpegActive(false)
                         }) {
-                            GuardEngine.isHomePreviewActive()
+                            requestActive && GuardEngine.isHomePreviewActive()
                         }
                     }
                     method == "GET" && path == "/preview/h264" -> {
@@ -1170,8 +1172,20 @@ object LanHubServer {
             )
             out.flush()
             var lastSentAt = 0L
+            val startedAtMs = System.currentTimeMillis()
             while (shouldContinue()) {
                 val frame = GuardEngine.latestLiveFrame()
+                val now = System.currentTimeMillis()
+                // If the client vanished without a TCP RST or the preview pipeline stopped producing
+                // frames, do not keep homePreviewActive / liveSessionActive pinned forever behind a turned-off screen.
+                if (lastSentAt == 0L && now - startedAtMs > 15_000L) {
+                    Log.i("nokcam", "MJPEG: нет первого кадра за 15 с — закрываем поток")
+                    break
+                }
+                if (lastSentAt != 0L && now - lastSentAt > 15_000L) {
+                    Log.i("nokcam", "MJPEG: поток кадров остановлен на 15 с — закрываем поток")
+                    break
+                }
                 if (frame != null && frame.second > lastSentAt) {
                     // Cap at 10 fps: on a free tunnel 20–30 fps saturates the link and freezes the picture.
                     if (lastSentAt != 0L && frame.second - lastSentAt < 100L) {

@@ -84,7 +84,7 @@ class CameraController(
     private var lastColorBufferAtMs = 0L
     private var lastAnalyzedFrameNs = 0L
     private val colorFrameBuffer = ArrayDeque<ColorFrame>()
-    private data class ColorFrame(val timestampMs: Long, val jpeg: ByteArray, val luma: Float)
+    private data class ColorFrame(val timestampMs: Long, val jpeg: ByteArray, val luma: Float, val rotation: Int)
 
     /** Currently active CameraX camera (not just the ID saved in settings). */
     fun currentCameraId(): String? =
@@ -320,21 +320,37 @@ class CameraController(
     private fun applyPreviewBinding(provider: ProcessCameraProvider, selector: CameraSelector) {
         if (previewStreamEnabled && !previewStreamBound) {
             try {
-                val p = Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
+                val existing = previewUseCase
+                if (existing != null) {
+                    existing.setSurfaceProvider(previewView.surfaceProvider)
+                    previewStreamBound = true
+                } else {
+                    val p = Preview.Builder()
+                        .setResolutionSelector(
+                            androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                                .setResolutionStrategy(
+                                    androidx.camera.core.resolutionselector.ResolutionStrategy(
+                                        Size(1280, 720),
+                                        androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                    )
+                                )
+                                .build()
+                        )
+                        .build()
+                    p.setSurfaceProvider(previewView.surfaceProvider)
+                    provider.bindToLifecycle(lifecycleOwner, selector, p)
+                    previewUseCase = p
+                    previewStreamBound = true
                 }
-                provider.bindToLifecycle(lifecycleOwner, selector, p)
-                previewUseCase = p
-                previewStreamBound = true
             } catch (e: Exception) {
                 Log.w("nokcam", "Не удалось привязать видоискатель камеры", e)
             }
         } else if (!previewStreamEnabled && previewStreamBound) {
             try {
-                // Standard unbind closes the pending SurfaceRequest cleanly; setting a null provider here
-                // makes DefaultSurfaceProcessor release the SurfaceTexture a second time on completion.
-                previewUseCase?.let { provider.unbind(it) }
-                previewUseCase = null
+                // Deactivating Preview via setSurfaceProvider(null) closes its SurfaceRequest cleanly
+                // without unbinding the use case. Unbinding Preview here raced with TextureView teardown
+                // on screen-off and double-released SurfaceTexture inside DefaultSurfaceProcessor.
+                previewUseCase?.setSurfaceProvider(null)
                 previewStreamBound = false
             } catch (e: Exception) {
                 Log.w("nokcam", "Не удалось отвязать видоискатель камеры", e)
@@ -385,7 +401,7 @@ class CameraController(
         return try {
             val dir = File(context.filesDir, "events/snapshots").apply { mkdirs() }
             val file = File(dir, "tech_${dateFormat.format(Date(frame.timestampMs))}.jpg")
-            file.writeBytes(frame.jpeg)
+            file.writeBytes(rotateJpegBytes(frame.jpeg, frame.rotation))
             MediaStamper.stampJpeg(file, currentPlaceName(), frame.timestampMs)
             file
         } catch (e: Exception) {
@@ -433,9 +449,11 @@ class CameraController(
             2 -> 500_000_000L
             else -> IDLE_ANALYSIS_INTERVAL_NS
         }
-        // At rest, analyze at a reduced rate: recording and the ring buffer run in hardware,
-        // while on motion (motionLatched) or an open preview we process every frame without dropping.
-        if (!motionLatched && !previewEnabled && nowNs - lastAnalyzedFrameNs < idleIntervalNs) {
+        // At rest, analyze at a reduced rate: recording and the ring buffer run in hardware.
+        // During motion or an open preview, cap analysis at 15 fps — the 160x90 detector and
+        // 150 ms color buffer gain nothing from 30 fps, while every extra frame costs a full YUV read.
+        val minIntervalNs = if (motionLatched || previewEnabled) MIN_ACTIVE_ANALYSIS_INTERVAL_NS else idleIntervalNs
+        if (nowNs - lastAnalyzedFrameNs < minIntervalNs) {
             proxy.close()
             return
         }
@@ -541,9 +559,10 @@ class CameraController(
             val rawJpeg = ByteArrayOutputStream()
             android.graphics.YuvImage(nv21, android.graphics.ImageFormat.NV21, proxy.width, proxy.height, null)
                 .compressToJpeg(android.graphics.Rect(0, 0, proxy.width, proxy.height), 75, rawJpeg)
-            val jpeg = rotateJpegBytes(rawJpeg.toByteArray(), rotation)
+            // Keep the sensor-orientation JPEG in the buffer; decoding, rotating, and re-encoding
+            // every 150 ms on the analyzer thread doubled its CPU cost. Rotate only the saved alert frame.
             synchronized(colorFrameBuffer) {
-                colorFrameBuffer.addLast(ColorFrame(nowMs, jpeg, meanLuma))
+                colorFrameBuffer.addLast(ColorFrame(nowMs, rawJpeg.toByteArray(), meanLuma, rotation))
                 while (colorFrameBuffer.size > COLOR_BUFFER_MAX) colorFrameBuffer.removeFirst()
             }
         } catch (e: Exception) {
@@ -580,6 +599,15 @@ class CameraController(
         val chromaW = width / 2
         val vBuf = vPlane.buffer.duplicate()
         val uBuf = uPlane.buffer.duplicate()
+        // Fast path for standard semi-planar UV (NV12/NV21, pixelStride=2, tight rowStride=width):
+        // one bulk copy of the interleaved chroma plane instead of per-pixel ByteBuffer reads.
+        if (vPlane.pixelStride == 2 && uPlane.pixelStride == 2 && vPlane.rowStride == width &&
+            vBuf.limit() >= chromaH * width
+        ) {
+            vBuf.position(0)
+            vBuf.get(out, width * height, chromaH * width)
+            return out
+        }
         var pos = width * height
         val rowV = ByteArray(vPlane.rowStride)
         val rowU = ByteArray(uPlane.rowStride)
@@ -619,7 +647,7 @@ class CameraController(
         try {
             val dir = File(context.filesDir, "events/snapshots").apply { mkdirs() }
             val file = File(dir, "event_${dateFormat.format(Date(frame.timestampMs))}_pre.jpg")
-            file.writeBytes(frame.jpeg)
+            file.writeBytes(rotateJpegBytes(frame.jpeg, frame.rotation))
             MediaStamper.stampJpeg(file, currentPlaceName(), frame.timestampMs)
             val thumb = makeLightThumb(file)
             onMotionSnapshot(alertId, file, thumb)
@@ -793,5 +821,6 @@ class CameraController(
         private const val COLOR_BUFFER_INTERVAL_MS = 150L
         private const val COLOR_BUFFER_MAX = 16
         private const val IDLE_ANALYSIS_INTERVAL_NS = 100_000_000L
+        private const val MIN_ACTIVE_ANALYSIS_INTERVAL_NS = 66_666_666L
     }
 }

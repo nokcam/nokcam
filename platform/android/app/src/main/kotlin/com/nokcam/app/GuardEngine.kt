@@ -114,6 +114,12 @@ object GuardEngine {
                 while (isHomePreviewNeeded() || liveSessionActive ||
                     (WebRtcSession.isOutgoingActive() && !WebRtcSession.isHardwareCaptureActive())
                 ) {
+                    // Behind a turned-off screen in the background there is no local viewfinder to sample.
+                    // Only an explicit outgoing WebRTC session may still need CPU frames from previewView.
+                    if (!isScreenInteractive() && !uiForeground && !WebRtcSession.isOutgoingActive()) {
+                        Thread.sleep(250)
+                        continue
+                    }
                     val start = System.currentTimeMillis()
                     val webrtc = WebRtcSession.isOutgoingActive() && !WebRtcSession.isHardwareCaptureActive()
                     try {
