@@ -450,11 +450,6 @@
     state.guardReadiness = j;
     if (state.tab === "home" || state.step === "permissions") NK.render();
   };
-  NokcamUI.pullGuardReadiness = function () {
-    if (bridge && bridge.guardReadinessJson) {
-      try { window.onGuardReadiness(JSON.parse(bridge.guardReadinessJson())); } catch (e) { /* keep previous */ }
-    }
-  };
   window.onPreviewFrame = function (base64, motion) {
     NK.setLastCamFrame(base64);
     var img = document.getElementById("camFrame");
@@ -500,6 +495,11 @@
   };
 
   window.NokcamUI = {
+    pullGuardReadiness: function () {
+      if (bridge && bridge.guardReadinessJson) {
+        try { window.onGuardReadiness(JSON.parse(bridge.guardReadinessJson())); } catch (e) { /* keep previous */ }
+      }
+    },
     acceptConfirm: NK.acceptConfirm,
     openPairSheet: function () { state.pairTab = "host"; NK.openPairSheet(); },
     openJoinSheet: function () { state.pairTab = "join"; state.pairBusy = false; NK.openPairSheet(); },
