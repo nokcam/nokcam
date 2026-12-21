@@ -48,6 +48,14 @@ class GuardService : Service() {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
         })
+        val diagHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val stackDumpTask = object : Runnable {
+            override fun run() {
+                DiagLog.dumpThreadStacks("periodic")
+                diagHandler.postDelayed(this, 300_000L)
+            }
+        }
+        diagHandler.postDelayed(stackDumpTask, 60_000L)
     }
 
     private fun acquireLocks() {

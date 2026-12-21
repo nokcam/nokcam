@@ -90,6 +90,31 @@ object DiagLog {
         )
     }
 
+    /** Captures Java stack traces of active worker threads so runaway CPU loops can be identified from diag.jsonl. */
+    fun dumpThreadStacks(reason: String) {
+        if (appContext == null) return
+        executor.execute {
+            try {
+                val traces = Thread.getAllStackTraces()
+                val arr = JSONArray()
+                for ((thread, stack) in traces.entries.sortedByDescending { it.key.isAlive }) {
+                    if (arr.length() >= 48) break
+                    if (!thread.isAlive || thread.isDaemon && thread.name.startsWith("Finalizer")) continue
+                    val frames = stack.take(8).joinToString("\n") { "  at $it" }
+                    arr.put(
+                        JSONObject()
+                            .put("name", thread.name)
+                            .put("state", thread.state.name)
+                            .put("stack", frames),
+                    )
+                }
+                writeLine("thread_dump", JSONObject().put("reason", reason).put("threads", arr))
+            } catch (e: Exception) {
+                Log.w(TAG, "DiagLog: не удалось снять стеки потоков: ${e.message}")
+            }
+        }
+    }
+
     private fun installCrashHandler() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
