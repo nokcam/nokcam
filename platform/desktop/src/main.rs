@@ -1194,10 +1194,16 @@ async fn hub_sync(
         if !req.peers.is_empty() {
             let incoming: std::collections::HashSet<&str> =
                 req.peers.iter().map(|p| p.id.as_str()).collect();
+            // A peer list is authoritative only within a freshness grace: a node that wrongly
+            // believes it is the hub (stale role prefs) may push a 1-device snapshot and must
+            // not wipe devices that were alive recently. Truly stale duplicates (days old) die.
+            let grace_ms = 6 * 3_600_000;
             let before = rt.devices.devices.len();
-            rt.devices
-                .devices
-                .retain(|d| incoming.contains(d.id.as_str()) || d.online);
+            rt.devices.devices.retain(|d| {
+                incoming.contains(d.id.as_str())
+                    || d.online
+                    || now.saturating_sub(d.last_seen_ms) < grace_ms
+            });
             let pruned = before - rt.devices.devices.len();
             if pruned > 0 {
                 println!(
