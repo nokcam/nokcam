@@ -985,6 +985,9 @@ impl DeviceRegistry {
                 }
                 existing.name = peer.name;
                 existing.zone = peer.zone;
+                // Roles change over a node's lifetime (temporary hub steps down to camera);
+                // the authoritative registry merge must carry the current role.
+                existing.role = peer.role;
                 existing.epoch = existing.epoch.max(peer.epoch);
             } else {
                 self.devices.push(peer);
@@ -1517,6 +1520,35 @@ mod tests {
         assert_eq!(reg.import_peer_directory(vec![updated]), 1);
         assert_eq!(reg.devices.len(), 1);
         assert_eq!(reg.devices[0].name, "Гараж №2");
+    }
+
+    #[test]
+    fn import_peer_directory_updates_stale_role() {
+        // A temporary hub that stepped down must arrive as Camera on the next authoritative sync.
+        let mut reg = DeviceRegistry::default();
+        let mut stale = PeerDevice {
+            id: "cam-a".into(),
+            name: "ASUS".into(),
+            role: DeviceRole::Hub,
+            zone: "Основная".into(),
+            address: None,
+            public_key: "pk-a".into(),
+            p2p_addr: None,
+            last_seen_ms: 1_000,
+            online: true,
+            watchdog_alerted: false,
+            guard_armed: true,
+            guard_known: true,
+            manual_disarmed: false,
+            epoch: 5,
+            telemetry: None,
+        };
+        reg.import_peer_directory(vec![stale.clone()]);
+        assert_eq!(reg.devices[0].role, DeviceRole::Hub);
+        stale.role = DeviceRole::Camera;
+        stale.last_seen_ms = 2_000;
+        reg.import_peer_directory(vec![stale]);
+        assert_eq!(reg.devices[0].role, DeviceRole::Camera);
     }
 
     #[test]
