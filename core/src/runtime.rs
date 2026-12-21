@@ -319,10 +319,13 @@ impl CoreRuntime {
                 let since = *alert
                     .emergency_since_ms
                     .get_or_insert_with(|| now_ms.min(alert.started_at_ms + auto_ms));
+                // Unconfirmed clips are hard-capped from the emergency start: rolling `last_seen`
+                // (continuous motion or exposure hunting) must not extend them indefinitely.
+                // Confirmed clips follow the last real motion instead.
                 let active_until = if alert.status == AlertStatus::Confirmed {
                     alert.last_seen_ms
                 } else {
-                    since.max(alert.last_seen_ms)
+                    since
                 };
                 if now_ms - active_until >= limit_ms {
                     alert.emergency_recording = false;
@@ -1106,6 +1109,61 @@ mod tests {
         assert!(!rt.alerts[0].emergency_recording);
         assert_eq!(rt.tick(182_000 + 60 * 60_000), vec![]);
         assert!(!rt.alerts[0].emergency_recording);
+    }
+
+    #[test]
+    fn unconfirmed_emergency_recording_ignores_rolling_last_seen() {
+        // Continuous motion keeps refreshing last_seen; the unconfirmed clip must still
+        // stop 15 minutes after the emergency started (owner decision 21.12).
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(0).unwrap();
+        rt.process_frame(&gray_frame(100, None), 160, 90, 14, 1_000);
+        rt.process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, 1_500);
+        rt.process_frame(&gray_frame(100, Some((20, 50, 40, 40))), 160, 90, 14, 2_000);
+        // Continuous motion afterwards: alternating position so each pair re-confirms,
+        // every frame merges into the single active alert (30 s gaps stay inside the window).
+        let mut t = 32_000;
+        let mut flip = false;
+        while t < 182_000 {
+            let rect = if flip {
+                (60, 20, 40, 50)
+            } else {
+                (20, 50, 40, 40)
+            };
+            rt.process_frame(&gray_frame(100, Some(rect)), 160, 90, 14, t);
+            flip = !flip;
+            t += 30_000;
+        }
+        let alert = rt.alerts[0].clone();
+        assert!(
+            rt.tick(182_000)
+                .contains(&RuntimeEvent::AlertUpdated(alert.id.clone()))
+        );
+        assert!(rt.alerts[0].emergency_recording);
+        // Motion keeps arriving after the emergency started, pushing last_seen to +10 minutes.
+        for i in 1..=20 {
+            let rect = if i % 2 == 0 {
+                (60, 20, 40, 50)
+            } else {
+                (20, 50, 40, 40)
+            };
+            rt.process_frame(
+                &gray_frame(100, Some(rect)),
+                160,
+                90,
+                14,
+                182_000 + i * 30_000,
+            );
+        }
+        assert_eq!(rt.alerts[0].last_seen_ms, 182_000 + 600_000);
+        // The stop still fires at 15 minutes from the emergency start, not from last motion.
+        assert_eq!(
+            rt.tick(182_000 + 15 * 60_000),
+            vec![RuntimeEvent::AlertUpdated(alert.id.clone())]
+        );
+        assert!(!rt.alerts[0].emergency_recording);
+        assert!(rt.alerts[0].auto_emergency_done);
     }
 
     #[test]
