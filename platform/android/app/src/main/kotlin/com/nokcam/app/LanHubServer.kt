@@ -356,9 +356,10 @@ object LanHubServer {
                                 }
                                 if (req.has("guard_armed")) {
                                     val camArmed = req.optBoolean("guard_armed")
-                                    // Owner allowed local disarm on this camera: mark as manual, with no alarm or auto re-arm.
-                                    if (!camArmed && req.optBoolean("local_disarm_allowed", false)) {
-                                        NativeBridge.setPeerManualGuard(devId, true)
+                                    // Owner allowed local disarm or deliberately disarmed this camera by hand:
+                                    // mark as manual, with no alarm and no forced auto re-arm.
+                                    if (!camArmed && (req.optBoolean("local_disarm_allowed", false) || req.optBoolean("local_user_disarmed", false))) {
+                                        NativeBridge.setPeerManualGuard(devId, false)
                                     }
                                     val res = NativeBridge.notePeerGuard(devId, camArmed, System.currentTimeMillis())
                                     if (res == 2) {
@@ -714,6 +715,8 @@ object LanHubServer {
                                     return@handle
                                 }
                                 val armed = req.optBoolean("armed", false)
+                                ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                                    .edit().putBoolean("local_user_disarmed", false).apply()
                                 if (armed) {
                                     GuardEngine.cancelPendingLocalArm()
                                     NativeBridge.armNowWithReason("remote_guard")

@@ -413,6 +413,7 @@ object LanCameraClient {
                     .put("p2p_addr", camP2p)
                     .put("guard_armed", localArmed)
                     .put("local_disarm_allowed", GuardEngine.isLocalDisarmAllowed(app))
+                    .put("local_user_disarmed", prefs.getBoolean("local_user_disarmed", false))
                     .apply {
                         telemetry?.let { put("telemetry", it) }
                         GuardEngine.buildLocalHealthJson(app)?.let { put("health", it) }
@@ -509,10 +510,12 @@ object LanCameraClient {
             }
         }
         // A camera joining or reconnecting to an already armed perimeter adopts the hub's guard state
-        // instead of reporting itself disarmed and triggering false unauthorized-disarm alerts.
+        // unless the user deliberately disarmed this device locally (respected until an explicit arm command).
         if (json.optString("guard") == "armed") {
+            val userDisarmed = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                .getBoolean("local_user_disarmed", false)
             val localGuard = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off")
-            if (localGuard == "off") {
+            if (localGuard == "off" && !userDisarmed) {
                 Log.i(TAG, "Хаб в охране — принимаем общий статус охраны на камере")
                 NativeBridge.armNowWithReason("hub_sync_armed")
                 ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)

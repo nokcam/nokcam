@@ -636,6 +636,8 @@ object GuardEngine {
                 }
             }
             if (armed) {
+                ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean("local_user_disarmed", false).apply()
                 if (localDelaySecs > 0) {
                     scheduleLocalArm(localDelaySecs * 1000L)
                 } else {

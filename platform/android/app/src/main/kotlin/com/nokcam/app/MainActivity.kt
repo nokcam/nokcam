@@ -395,8 +395,10 @@ class MainActivity : FragmentActivity() {
         if (resultJson.contains("\"disarmed\"")) {
             prefs.edit().putBoolean("guard_armed", false).apply()
             GuardFlags.setArmed(applicationContext, false)
-            val isPairedCamera = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
-                .getString("local_role", "Hub") == "Camera"
+            val p2pPrefs = getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            val isPairedCamera = p2pPrefs.getString("local_role", "Hub") == "Camera"
+            // Remember the deliberate local disarm so hub sync does not re-arm the phone against the user's will.
+            p2pPrefs.edit().putBoolean("local_user_disarmed", true).apply()
             // If local disarm is disallowed on this camera, keep the UI showing "disarmed" (decoy) until the hub re-arms it.
             GuardEngine.setDecoyDisarmed(applicationContext, isPairedCamera && !GuardEngine.isLocalDisarmAllowed(applicationContext))
             GuardEngine.disarmAll(applicationContext)
