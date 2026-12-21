@@ -45,8 +45,8 @@ class CameraController(
     private var activeCamera: androidx.camera.core.Camera? = null
     private var previewUseCase: Preview? = null
     private var analysisUseCase: ImageAnalysis? = null
-    @Volatile private var previewStreamEnabled = true
-    @Volatile private var previewStreamBound = true
+    @Volatile private var previewStreamEnabled = false
+    @Volatile private var previewStreamBound = false
     private var lastBoundSelector: CameraSelector? = null
     private var torchOffRunnable: Runnable? = null
     private val pendingRunnables = mutableListOf<Runnable>()
@@ -315,6 +315,15 @@ class CameraController(
             analysis = analysisUseCase!!,
         )
         previewStreamBound = false
+        // Starting or recovering the camera in the background (screen off) must not spin up
+        // DefaultSurfaceProcessor on the hidden TextureView before GuardEngine can disable it.
+        val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+        val interactive = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.KITKAT) {
+            pm?.isInteractive != false
+        } else true
+        if (!interactive && !WebRtcSession.isOutgoingActive() && !H264StreamSession.active) {
+            previewStreamEnabled = false
+        }
         applyPreviewBinding(provider, selector)
         return cam
     }
