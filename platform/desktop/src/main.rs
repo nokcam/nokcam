@@ -1191,6 +1191,20 @@ async fn hub_sync(
                 Err(e) => eprintln!("Не удалось принять новую эпоху хаба: {e}"),
             }
         }
+        if !req.peers.is_empty() {
+            let incoming: std::collections::HashSet<&str> =
+                req.peers.iter().map(|p| p.id.as_str()).collect();
+            let before = rt.devices.devices.len();
+            rt.devices
+                .devices
+                .retain(|d| incoming.contains(d.id.as_str()) || d.online);
+            let pruned = before - rt.devices.devices.len();
+            if pruned > 0 {
+                println!(
+                    "Реестр синхронизирован с Android-хабом: удалено устаревших узлов {pruned}"
+                );
+            }
+        }
         for peer in req.peers {
             if rt.devices.import_peer_directory(vec![peer.clone()]) > 0 {
                 if peer.guard_known {

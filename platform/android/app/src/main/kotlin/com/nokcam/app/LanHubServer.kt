@@ -118,7 +118,11 @@ object LanHubServer {
         }
         val reqHubId = req.optString("hub_id", req.optString("device_id", ""))
         val order = sync.optJSONArray("successor_order")
-        if (reqEpoch == localEpoch && reqHubId.isNotEmpty() && LanCameraClient.isPaired(ctx) && order != null && order.length() > 0) {
+        val localRole = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .getString("local_role", "Hub")
+        // Rank-based fencing at equal epoch only applies between competing hub claimants;
+        // a node in Camera role must always obey its hub's guard/settings commands.
+        if (reqEpoch == localEpoch && localRole == "Hub" && reqHubId.isNotEmpty() && LanCameraClient.isPaired(ctx) && order != null && order.length() > 0) {
             val localId = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
                 .getString("device_id", "").orEmpty()
             val ids = (0 until order.length()).map { order.optString(it) }
