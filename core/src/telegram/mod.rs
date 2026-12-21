@@ -503,6 +503,10 @@ pub enum BotAction {
         alert_id: String,
         status: EventStatus,
     },
+    /// The owner marked an alert as a false alarm from any chat (even without stored message IDs).
+    MarkFalseAlarm {
+        alert_id: String,
+    },
     AnswerCallback {
         callback_id: String,
         text: String,
@@ -1359,6 +1363,9 @@ impl<T: Transport> BotEngine<T> {
                     return;
                 }
                 alert.status = EventStatus::FalseAlarm;
+                actions.push(BotAction::MarkFalseAlarm {
+                    alert_id: alert_id.to_string(),
+                });
                 for (chat_id, message_id) in &alert.message_ids {
                     actions.push(BotAction::EditAlertButtons {
                         chat_id: *chat_id,

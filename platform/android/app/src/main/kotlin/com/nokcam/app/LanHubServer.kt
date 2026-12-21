@@ -728,6 +728,12 @@ object LanHubServer {
                                 GuardFlags.setArmed(ctx, armed)
                                 respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("armed", armed))
                             }
+                            "/remote/dismiss_alert" -> {
+                                val closed = NativeBridge.markAllFalseAlarms()
+                                GuardEngine.setEmergencyRecording(false)
+                                DiagLog.event("remote_alert_dismissed", JSONObject().put("closed", closed))
+                                respond(s.getOutputStream(), 200, JSONObject().put("ok", true).put("closed", closed))
+                            }
                             "/remote/emergency" -> {
                                 val req = JSONObject(body)
                                 val sync = JSONObject(NativeBridge.getHubSyncJson())

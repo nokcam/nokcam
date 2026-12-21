@@ -3227,6 +3227,9 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                         crate::telegram::BotAction::StartEmergencyRecording { alert_id } => {
                             let _ = rt.confirm_alert(alert_id);
                         }
+                        crate::telegram::BotAction::MarkFalseAlarm { alert_id } => {
+                            let _ = rt.mark_false_alarm(alert_id, now_ms());
+                        }
                         crate::telegram::BotAction::EditAlertButtons {
                             alert_id, status, ..
                         } => {
@@ -3258,6 +3261,20 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_pollTelegram(
                 match action {
                     crate::telegram::BotAction::StartEmergencyRecording { alert_id } => {
                         actions_json.push(format!(r#"{{"emergency":"{alert_id}"}}"#));
+                    }
+                    crate::telegram::BotAction::MarkFalseAlarm { alert_id } => {
+                        let peer_owner = cell.lock().ok().and_then(|rt| {
+                            rt.alerts.iter().find(|a| a.id == alert_id).and_then(|a| {
+                                a.kind
+                                    .strip_prefix("peer:")
+                                    .and_then(|rest| rest.split(':').next())
+                                    .map(str::to_string)
+                            })
+                        });
+                        if let Some(dev_id) = peer_owner {
+                            actions_json
+                                .push(serde_json::json!({"dismiss_peer": dev_id}).to_string());
+                        }
                     }
                     crate::telegram::BotAction::EditAlertButtons {
                         chat_id,

@@ -194,8 +194,34 @@ impl<T: Transport> HubBot<T> {
     }
 
     pub fn handle_updates(&mut self, updates: &[crate::telegram::Update], now_ms: i64) {
+        // Sync active alerts from the core so callback buttons (e.g. "All clear") work for
+        // alerts reported by Android cameras, not only alerts sent by this process.
+        if let Ok(rt) = self.rt.lock() {
+            let place = rt.settings.place_name.clone();
+            for a in rt
+                .alerts
+                .iter()
+                .filter(|a| matches!(a.status, AlertStatus::Active | AlertStatus::Confirmed))
+            {
+                self.bot.track_alert(&a.id, &place, a.started_at_ms);
+            }
+        }
         let actions = self.bot.handle_updates(updates, now_ms);
         for action in actions {
+            if let BotAction::MarkFalseAlarm { alert_id } = &action {
+                let peer_owner = self.rt.lock().ok().and_then(|mut rt| {
+                    let _ = rt.mark_false_alarm(alert_id, now_ms);
+                    rt.alerts.iter().find(|a| &a.id == alert_id).and_then(|a| {
+                        a.kind
+                            .strip_prefix("peer:")
+                            .and_then(|rest| rest.split(':').next())
+                            .map(str::to_string)
+                    })
+                });
+                if let Some(dev_id) = peer_owner {
+                    self.call_camera(&dev_id, "/remote/dismiss_alert", json!({}));
+                }
+            }
             self.execute(action, now_ms);
         }
     }
@@ -522,6 +548,59 @@ mod tests {
                 .push((method.to_string(), payload.clone()));
             Ok(json!({"message_id": 1}))
         }
+    }
+
+    #[test]
+    fn callback_ok_for_core_synced_alert_marks_false_alarm() {
+        use crate::telegram::types::User;
+        use crate::telegram::{CallbackQuery, Update};
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(0).unwrap();
+        let empty = vec![100u8; 160 * 90];
+        let mut person = empty.clone();
+        for y in 20..70 {
+            for x in 60..100 {
+                person[y * 160 + x] = 235;
+            }
+        }
+        rt.process_frame(&empty, 160, 90, 14, 1_000);
+        rt.process_frame(&person, 160, 90, 14, 1_500);
+        let alert = rt.process_frame(&person, 160, 90, 14, 2_000).unwrap();
+        let rt = Arc::new(Mutex::new(rt));
+        let state = Arc::new(Mutex::new(MockState::default()));
+        let mut hub = HubBot::new(
+            MockTransport {
+                state: state.clone(),
+            },
+            rt.clone(),
+            42,
+            "Дом",
+            Arc::new(|| HostMetrics {
+                model: "VPS (Docker)".into(),
+                uptime_secs: 0,
+                ram_available_mb: 0,
+                disk_free_mb: 0,
+                load_avg: "0".into(),
+            }),
+        );
+        let update = Update {
+            update_id: 1,
+            message: None,
+            callback_query: Some(CallbackQuery {
+                id: "cb-ok".into(),
+                from: User {
+                    id: 42,
+                    first_name: Some("Owner".into()),
+                },
+                data: format!("ok:{}", alert.id),
+                message: None,
+            }),
+        };
+        hub.handle_updates(&[update], 10_000);
+        assert_eq!(rt.lock().unwrap().alerts[0].status, AlertStatus::FalseAlarm);
+        let calls = &state.lock().unwrap().calls;
+        assert!(calls.iter().any(|(m, _)| m == "answerCallbackQuery"));
     }
 
     #[test]

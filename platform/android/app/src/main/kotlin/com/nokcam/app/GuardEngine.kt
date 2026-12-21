@@ -2453,6 +2453,20 @@ object GuardEngine {
                             if (emergencyId.isNotEmpty()) {
                                 mainHandler.post { startEmergencyRecording(emergencyId) }
                             }
+                            val dismissPeer = action.optString("dismiss_peer")
+                            if (dismissPeer.isNotEmpty()) {
+                                val devices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+                                val targetDev = devices?.let { arr ->
+                                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                                        .firstOrNull { it.optString("id") == dismissPeer }
+                                }
+                                if (targetDev != null) {
+                                    LanCameraClient.callCamera(
+                                        ctx, targetDev, "/remote/dismiss_alert",
+                                        org.json.JSONObject(), LanHubServer.sharedSecret,
+                                    )
+                                }
+                            }
                             if (action.optBoolean("guard_sync")) {
                                 val st = org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard", "off")
                                 ctx.getSharedPreferences("nokcam", Context.MODE_PRIVATE)
