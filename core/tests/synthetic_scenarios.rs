@@ -115,8 +115,8 @@ fn synthetic_video_scenarios_match_golden_timeline() {
     let first_motion = results.iter().find(|&&(_, m, _)| m).map(|r| r.0);
     assert_eq!(
         first_motion,
-        Some(21),
-        "кошка должна быть замечена на 21 кадре"
+        Some(28),
+        "cat must be confirmed on frame 28 after two consecutive motion frames"
     );
 
     let mut grid = MotionGrid::new(MotionConfig::default());

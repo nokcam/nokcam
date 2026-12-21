@@ -969,6 +969,7 @@ mod tests {
         let mut rt = CoreRuntime::open(tmp.path()).unwrap();
         rt.arm_now(0).unwrap();
         rt.process_frame(&gray_frame(100, None), 160, 90, 14, 1_000);
+        rt.process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, 1_500);
         let alert = rt
             .process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, 2_000)
             .unwrap();
@@ -993,7 +994,7 @@ mod tests {
         let empty = gray_frame(100, None);
         let person = gray_frame(100, Some((60, 20, 40, 50)));
         rt.process_frame(&empty, 160, 90, 14, 1_000);
-
+        rt.process_frame(&person, 160, 90, 14, 1_500);
         let first = rt.process_frame(&person, 160, 90, 14, 2_000).unwrap();
         // Repeated motion 10 s later belongs to the same event.
         let merged = rt.process_frame(&person, 160, 90, 14, 12_000).unwrap();
@@ -1010,6 +1011,8 @@ mod tests {
         assert!(!tuning.reached_cap);
 
         // New motion after dismissal creates a new event linked to the false alarm.
+        rt.process_frame(&empty, 160, 90, 14, 75_000);
+        rt.process_frame(&person, 160, 90, 14, 79_500);
         let next = rt.process_frame(&person, 160, 90, 14, 80_000).unwrap();
         assert_ne!(next.id, first.id);
         assert_eq!(next.previous_false_id, Some(first.id));

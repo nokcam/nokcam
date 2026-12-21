@@ -119,6 +119,10 @@ pub struct MotionGrid {
     last_prev_mean_luma: Option<f32>,
     last_changed_ratio: f32,
     last_changed_cells: [u64; 3],
+    /// Smoothed median per-cell jitter (luma units) — adapts the threshold to sensor noise in dim rooms.
+    noise_floor: f32,
+    /// Number of consecutive candidate motion frames; 2 are required before confirming an alert.
+    consecutive_candidates: u8,
 }
 
 impl MotionGrid {
@@ -132,6 +136,8 @@ impl MotionGrid {
             last_prev_mean_luma: None,
             last_changed_ratio: 0.0,
             last_changed_cells: [0; 3],
+            noise_floor: 0.0,
+            consecutive_candidates: 0,
         }
     }
 
@@ -225,12 +231,14 @@ impl MotionGrid {
         let prev_mean = self.last_mean_luma.replace(mean_luma);
         self.last_prev_mean_luma = prev_mean;
         let global_delta = prev_mean.map(|p| (mean_luma - p).abs()).unwrap_or(0.0);
-
+        // Effective threshold uses the previous frames' smoothed noise estimate.
+        let effective_threshold = self.config.cell_threshold.max(self.noise_floor * 3.0);
         let mut changed_cells = [0u64; 3];
         let mut active_count = 0usize;
         let mut changed_count = 0usize;
         let mut positive_changed = 0usize;
         let mut negative_changed = 0usize;
+        let mut active_diffs = [0.0f32; CELL_COUNT];
 
         for i in 0..CELL_COUNT {
             if !self.initialized {
@@ -242,8 +250,9 @@ impl MotionGrid {
             if self.masked[i] {
                 continue;
             }
+            active_diffs[active_count] = diff;
             active_count += 1;
-            if diff > self.config.cell_threshold {
+            if diff > effective_threshold {
                 changed_count += 1;
                 if signed_diff > 0.0 {
                     positive_changed += 1;
@@ -256,7 +265,6 @@ impl MotionGrid {
 
         let was_initialized = self.initialized;
         self.initialized = true;
-
         let changed_ratio = if active_count == 0 {
             0.0
         } else {
@@ -273,7 +281,16 @@ impl MotionGrid {
         // The changed_ratio check also catches the adjustment "tail" on subsequent frames.
         let illumination_shift = was_initialized
             && dominant_shift_ratio >= 0.85
-            && (global_delta > self.config.cell_threshold || changed_ratio >= 0.85);
+            && (global_delta > effective_threshold || changed_ratio >= 0.85);
+
+        // Median absolute cell deviation is unaffected by a person or object covering <50% of the frame.
+        // Updating the noise floor slowly keeps isolated glitches from desensitizing the detector.
+        if !illumination_shift && was_initialized && active_count > 0 {
+            let slice = &mut active_diffs[..active_count];
+            slice.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let median_diff = slice[active_count / 2];
+            self.noise_floor += (median_diff - self.noise_floor) * 0.05;
+        }
 
         // Update the background continuously, but more slowly during local motion
         // so a moving object does not instantly blend into the background.
@@ -294,6 +311,20 @@ impl MotionGrid {
         }
 
         let blob = largest_blob_cells(changed_cells);
+        let candidate = was_initialized
+            && !illumination_shift
+            && changed_ratio >= self.config.min_changed_ratio
+            && blob >= self.config.min_blob_cells
+            && active_count > 0;
+        // A single-frame glitch (AE step, compression burst, passing headlight reflection on a ceiling)
+        // must not page the owner. Confirm motion only when two consecutive frames agree (~100–200 ms).
+        self.consecutive_candidates = if candidate {
+            self.consecutive_candidates.saturating_add(1)
+        } else {
+            0
+        };
+        let is_motion = self.consecutive_candidates >= 2;
+
         self.last_changed_ratio = changed_ratio;
         self.last_changed_cells = changed_cells;
         Some(MotionFrameResult {
@@ -302,11 +333,7 @@ impl MotionGrid {
             changed_ratio,
             changed_cells,
             largest_blob_cells: blob,
-            is_motion: was_initialized
-                && !illumination_shift
-                && changed_ratio >= self.config.min_changed_ratio
-                && blob >= self.config.min_blob_cells
-                && active_count > 0,
+            is_motion,
             illumination_shift,
         })
     }
@@ -352,10 +379,55 @@ mod tests {
         let empty = frame(160, 90, 100, None);
         grid.process_frame(&empty, 160, 90);
         let person = frame(160, 90, 100, Some((60, 20, 40, 50)));
+        let first = grid.process_frame(&person, 160, 90).unwrap();
+        assert!(!first.is_motion, "first candidate frame must not alert yet");
         let res = grid.process_frame(&person, 160, 90).unwrap();
         assert!(res.is_motion);
         assert!(res.changed_ratio > 0.05);
         assert!(!res.illumination_shift);
+    }
+
+    #[test]
+    fn single_frame_glitch_is_rejected() {
+        let mut grid = MotionGrid::new(MotionConfig::default());
+        let empty = frame(160, 90, 100, None);
+        grid.process_frame(&empty, 160, 90);
+        // One-frame auto-exposure step or passing headlight reflection on a ceiling.
+        let glitch = frame(160, 90, 100, Some((60, 20, 40, 50)));
+        assert!(!grid.process_frame(&glitch, 160, 90).unwrap().is_motion);
+        assert!(!grid.process_frame(&empty, 160, 90).unwrap().is_motion);
+        assert!(!grid.process_frame(&empty, 160, 90).unwrap().is_motion);
+    }
+
+    #[test]
+    fn dim_noisy_scene_adapts_threshold_and_ignores_grain() {
+        let mut grid = MotionGrid::new(MotionConfig::from_sensitivity(100, false));
+        let mut seed = 7u32;
+        let mut next_noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 24) % 19) as i32 - 9
+        };
+        // Dim room (mean luma ~25) with strong sensor grain (±9 per pixel).
+        for _ in 0..40 {
+            let mut noisy = vec![25u8; 160 * 90];
+            for p in &mut noisy {
+                *p = (25 + next_noise()).clamp(0, 255) as u8;
+            }
+            let res = grid.process_frame(&noisy, 160, 90).unwrap();
+            assert!(!res.is_motion, "sensor grain in a dim room must not alert");
+        }
+        // A real person (bright silhouette) still triggers on the second frame.
+        let mut person = vec![25u8; 160 * 90];
+        for p in &mut person {
+            *p = (25 + next_noise()).clamp(0, 255) as u8;
+        }
+        for y in 15..75 {
+            for x in 55..100 {
+                person[y * 160 + x] = 180;
+            }
+        }
+        assert!(!grid.process_frame(&person, 160, 90).unwrap().is_motion);
+        assert!(grid.process_frame(&person, 160, 90).unwrap().is_motion);
     }
 
     #[test]
@@ -406,6 +478,7 @@ mod tests {
 
         // Two adjacent cells already pass the connectivity threshold.
         let pair = frame(160, 90, 100, Some((10, 10, 20, 10)));
+        grid.process_frame(&pair, 160, 90);
         let res2 = grid.process_frame(&pair, 160, 90).unwrap();
         assert!(res2.largest_blob_cells >= 2);
         assert!(res2.is_motion);
@@ -431,7 +504,8 @@ mod tests {
         let mut grid = MotionGrid::new(MotionConfig::default());
         let dark = frame(160, 90, 12, None);
         grid.process_frame(&dark, 160, 90);
-        let spot = frame(160, 90, 12, Some((50, 20, 40, 30)));
+        let spot = frame(160, 90, 12, Some((50, 20, 30, 24)));
+        grid.process_frame(&spot, 160, 90);
         let res = grid.process_frame(&spot, 160, 90).unwrap();
         assert!(res.is_motion);
         assert!(!res.illumination_shift);
@@ -459,6 +533,7 @@ mod tests {
         let noisy_dark = frame(160, 90, 12, None);
         assert!(!grid.process_frame(&noisy_dark, 160, 90).unwrap().is_motion);
         let person = frame(160, 90, 12, Some((70, 25, 30, 40)));
+        grid.process_frame(&person, 160, 90);
         assert!(grid.process_frame(&person, 160, 90).unwrap().is_motion);
         // Sudden lights-on in the morning: bright frame then slight overexposure ripple.
         for base in [175u8, 195, 182, 180, 180] {
