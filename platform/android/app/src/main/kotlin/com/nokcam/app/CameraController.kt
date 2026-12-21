@@ -82,6 +82,7 @@ class CameraController(
     private var observedCamera: androidx.camera.core.Camera? = null
     private var lastPreviewAt = 0L
     private var lastColorBufferAtMs = 0L
+    private var lastSelfCheckLogMs = 0L
     private var lastAnalyzedFrameNs = 0L
     private val colorFrameBuffer = ArrayDeque<ColorFrame>()
     private data class ColorFrame(val timestampMs: Long, val jpeg: ByteArray, val luma: Float, val rotation: Int)
@@ -487,6 +488,18 @@ class CameraController(
             if (motion == 2) {
                 motionLatched = true
                 val alertId = NativeBridge.takeLastAlertId() ?: return
+                try {
+                    val st = org.json.JSONObject(NativeBridge.statusJson())
+                    DiagLog.event(
+                        "motion_self_check",
+                        org.json.JSONObject()
+                            .put("confirmed", true)
+                            .put("changed_ratio", st.optDouble("changed_ratio", 0.0))
+                            .put("residual_ratio", st.optDouble("last_residual_ratio", 0.0)),
+                    )
+                } catch (e: Exception) {
+                    Log.w("nokcam", "Не удалось записать самопроверку тревоги: ${e.message}")
+                }
                 val isDark = try {
                     org.json.JSONObject(NativeBridge.statusJson()).optDouble("mean_luma", 255.0) < 30.0
                 } catch (e: Exception) { false }
@@ -511,6 +524,26 @@ class CameraController(
                 motionLatched = true
             } else if (motion == 0) {
                 motionLatched = false
+                val nowWall = System.currentTimeMillis()
+                if (nowWall - lastSelfCheckLogMs > 5_000L) {
+                    try {
+                        val st = org.json.JSONObject(NativeBridge.statusJson())
+                        val reason = st.optString("last_rejection", "")
+                        if (reason.isNotBlank()) {
+                            lastSelfCheckLogMs = nowWall
+                            DiagLog.event(
+                                "motion_self_check",
+                                org.json.JSONObject()
+                                    .put("confirmed", false)
+                                    .put("reason", reason)
+                                    .put("changed_ratio", st.optDouble("changed_ratio", 0.0))
+                                    .put("residual_ratio", st.optDouble("last_residual_ratio", 0.0)),
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Log.w("nokcam", "Не удалось прочитать результат самопроверки: ${e.message}")
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.e("nokcam", "Ошибка анализа кадра", e)

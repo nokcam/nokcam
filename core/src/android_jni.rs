@@ -171,6 +171,9 @@ struct StatusJson {
     mean_luma: f32,
     /// 144-character string of '0'/'1' — which cells of the 16×9 grid changed.
     changed_map: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_rejection: Option<String>,
+    last_residual_ratio: f32,
 }
 
 #[derive(Serialize)]
@@ -4998,6 +5001,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_statusJson(
             changed_ratio: guard.last_changed_ratio,
             mean_luma: guard.last_mean_luma,
             changed_map: guard.last_changed_map.clone(),
+            last_rejection: guard.grid.last_rejection().map(str::to_string),
+            last_residual_ratio: guard.grid.last_residual_ratio(),
         },
         Err(_) => StatusJson {
             version: crate::version(),
@@ -5008,6 +5013,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_statusJson(
             changed_ratio: 0.0,
             mean_luma: -1.0,
             changed_map: "0".repeat(144),
+            last_rejection: None,
+            last_residual_ratio: 0.0,
         },
     };
     let Ok(json) = serde_json::to_string(&payload) else {

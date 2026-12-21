@@ -140,6 +140,8 @@ pub struct CoreRuntime {
     pub connection_online: bool,
     /// Number of alerts waiting to be resent in the persistent queue.
     pub pending_telegram_count: usize,
+    /// Last time a motion candidate was auto-filtered as illumination-only (in-memory throttle).
+    last_filtered_at_ms: i64,
     settings_store: SettingsStore,
     state_path: PathBuf,
     journal: EventJournal,
@@ -189,6 +191,7 @@ impl CoreRuntime {
             recording_started_at_ms: None,
             connection_online: true,
             pending_telegram_count: 0,
+            last_filtered_at_ms: 0,
             settings_store,
             state_path,
             journal,
@@ -380,6 +383,21 @@ impl CoreRuntime {
             }
         }
         if !result.is_motion {
+            if matches!(self.guard, GuardMode::Armed { .. })
+                && self.grid.last_rejection() == Some("illumination_shift")
+                && now_ms - self.last_filtered_at_ms >= 300_000
+            {
+                self.last_filtered_at_ms = now_ms;
+                let _ = self.journal.append(&JournalEntry {
+                    event_id: format!("filtered-{now_ms}"),
+                    timestamp_ms: now_ms,
+                    place: self.settings.place_name.clone(),
+                    kind: "filtered_motion".to_string(),
+                    snapshot: None,
+                    video: None,
+                    reason: Some("illumination_shift".to_string()),
+                });
+            }
             return None;
         }
         if !matches!(self.guard, GuardMode::Armed { .. }) {

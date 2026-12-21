@@ -123,6 +123,11 @@ pub struct MotionGrid {
     noise_floor: f32,
     /// Number of consecutive candidate motion frames; 2 are required before confirming an alert.
     consecutive_candidates: u8,
+    last_rejection: Option<&'static str>,
+    last_residual_ratio: f32,
+    /// Frames to ignore after a lighting shift while the background converges to the new brightness.
+    lighting_cooldown_frames: u8,
+    prev_strong_candidate: bool,
 }
 
 impl MotionGrid {
@@ -138,7 +143,19 @@ impl MotionGrid {
             last_changed_cells: [0; 3],
             noise_floor: 0.0,
             consecutive_candidates: 0,
+            last_rejection: None,
+            last_residual_ratio: 0.0,
+            lighting_cooldown_frames: 0,
+            prev_strong_candidate: false,
         }
+    }
+
+    pub fn last_rejection(&self) -> Option<&'static str> {
+        self.last_rejection
+    }
+
+    pub fn last_residual_ratio(&self) -> f32 {
+        self.last_residual_ratio
     }
 
     pub fn last_prev_mean_luma(&self) -> Option<f32> {
@@ -292,6 +309,41 @@ impl MotionGrid {
             self.noise_floor += (median_diff - self.noise_floor) * 0.05;
         }
 
+        let blob = largest_blob_cells(changed_cells);
+        let raw_candidate = was_initialized
+            && !illumination_shift
+            && changed_ratio >= self.config.min_changed_ratio
+            && blob >= self.config.min_blob_cells
+            && active_count > 0;
+
+        // Self-check ("before vs after"): subtract the frame's global brightness shift from each cell.
+        // If the apparent motion was only a light ramp / auto-exposure step across the ceiling or a wall,
+        // the residual contrast collapses and no alert is raised.
+        let mean_delta = mean_luma - prev_mean.unwrap_or(mean_luma);
+        self.last_rejection = None;
+        let mut lighting_only = false;
+        let residual_checked = raw_candidate && mean_delta.abs() > effective_threshold * 0.5;
+        if residual_checked {
+            let mut residual_changed = 0usize;
+            for i in 0..CELL_COUNT {
+                if self.masked[i] {
+                    continue;
+                }
+                if ((cells[i] - self.background[i]) - mean_delta).abs() > effective_threshold {
+                    residual_changed += 1;
+                }
+            }
+            self.last_residual_ratio = residual_changed as f32 / active_count as f32;
+            if self.last_residual_ratio < self.config.min_changed_ratio {
+                lighting_only = true;
+                self.last_rejection = Some("illumination_shift");
+            }
+        } else if illumination_shift {
+            self.last_residual_ratio = 0.0;
+        } else {
+            self.last_residual_ratio = changed_ratio;
+        }
+
         // Update the background continuously, but more slowly during local motion
         // so a moving object does not instantly blend into the background.
         for i in 0..CELL_COUNT {
@@ -299,23 +351,32 @@ impl MotionGrid {
                 continue;
             }
             let is_changed = (changed_cells[i / 64] & (1u64 << (i % 64))) != 0;
-            if !illumination_shift && is_changed {
+            if !illumination_shift && !lighting_only && is_changed {
                 continue;
             }
-            let alpha = if illumination_shift {
-                0.35
+            let alpha = if illumination_shift || lighting_only {
+                0.50
             } else {
                 self.config.background_alpha
             };
             self.background[i] += (cells[i] - self.background[i]) * alpha;
         }
 
-        let blob = largest_blob_cells(changed_cells);
-        let candidate = was_initialized
-            && !illumination_shift
-            && changed_ratio >= self.config.min_changed_ratio
-            && blob >= self.config.min_blob_cells
-            && active_count > 0;
+        // Strong local contrast (a person entering during the light-switch ripple) still passes;
+        // only the weak tail of the illumination shift is held back while the background converges.
+        let strong_local = raw_candidate
+            && !lighting_only
+            && ((residual_checked
+                && self.last_residual_ratio >= (self.config.min_changed_ratio * 1.5).max(0.05))
+                || (self.prev_strong_candidate && self.lighting_cooldown_frames > 0));
+        self.prev_strong_candidate = strong_local;
+        let candidate =
+            raw_candidate && !lighting_only && (self.lighting_cooldown_frames == 0 || strong_local);
+        if lighting_only || illumination_shift {
+            self.lighting_cooldown_frames = 8;
+        } else if self.lighting_cooldown_frames > 0 {
+            self.lighting_cooldown_frames -= 1;
+        }
         // A single-frame glitch (AE step, compression burst, passing headlight reflection on a ceiling)
         // must not page the owner. Confirm motion only when two consecutive frames agree (~100–200 ms).
         self.consecutive_candidates = if candidate {
@@ -397,6 +458,30 @@ mod tests {
         assert!(!grid.process_frame(&glitch, 160, 90).unwrap().is_motion);
         assert!(!grid.process_frame(&empty, 160, 90).unwrap().is_motion);
         assert!(!grid.process_frame(&empty, 160, 90).unwrap().is_motion);
+    }
+
+    #[test]
+    fn partial_lighting_ramp_is_rejected_by_self_check() {
+        let mut grid = MotionGrid::new(MotionConfig::default());
+        let base = frame(160, 90, 100, None);
+        grid.process_frame(&base, 160, 90);
+        // Sunlight or a lamp brightens the left half of the ceiling by +40 luma (mean shift +20).
+        let mut lit_half = base.clone();
+        for y in 0..90 {
+            for x in 0..80 {
+                lit_half[y * 160 + x] = 140;
+            }
+        }
+        let first = grid.process_frame(&lit_half, 160, 90).unwrap();
+        assert!(!first.is_motion);
+        assert_eq!(grid.last_rejection(), Some("illumination_shift"));
+        for _ in 0..3 {
+            let res = grid.process_frame(&lit_half, 160, 90).unwrap();
+            assert!(
+                !res.is_motion,
+                "partial lighting ramp must not be confirmed as motion"
+            );
+        }
     }
 
     #[test]

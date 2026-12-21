@@ -461,9 +461,13 @@
             : e.status === "confirmed" ? '<span class="status-pill sp-ok">' + (lang === "ru" ? "Подтверждена" : "Confirmed") + "</span>"
             : e.status === "active" ? '<span class="status-pill sp-warn">' + (lang === "ru" ? "Ждёт реакции" : "Active") + "</span>"
             : '<span class="status-pill sp-muted">' + (lang === "ru" ? "Закрыта" : "Closed") + "</span>";
+          var kindLabels = lang === "ru"
+            ? { motion: "Движение", dark_light_on: "Свет в темноте", dark_light_spot: "Луч света в темноте", night_sound: "Резкий звук ночью", filtered_motion: "Отфильтровано: только свет", tamper_impact: "Удар устройства", tamper_freefall: "Падение устройства", tamper_moved: "Перемещение устройства" }
+            : { motion: "Motion", dark_light_on: "Light in the dark", dark_light_spot: "Moving light spot", night_sound: "Loud night sound", filtered_motion: "Filtered: lighting only", tamper_impact: "Device impact", tamper_freefall: "Device falling", tamper_moved: "Device moved" };
+          var kindLabel = kindLabels[e.kind] || e.kind || (lang === "ru" ? "Движение" : "Motion");
           return '<div class="row event-row" style="cursor:pointer" onclick="NokcamUI.openEvent(\'' + e.id + '\')">' +
             '<div class="event-row-inner">' + NK.thumbFor(e) +
-            '<div><b style="font-variant-numeric:tabular-nums">' + fmtTime(e.started_at_ms) + ' · ' + (lang === "ru" ? "Движение" : "Motion") + '</b><div style="margin-top:4px">' + st + '</div></div></div>' +
+            '<div><b style="font-variant-numeric:tabular-nums">' + fmtTime(e.started_at_ms) + ' · ' + kindLabel + '</b><div style="margin-top:4px">' + st + '</div></div></div>' +
             ic("chevron", true) + "</div>";
         }).join("") + (filtered.length > limit
           ? '<button class="btn secondary" style="margin-top:8px" onclick="NokcamUI.moreEvents()">' +
