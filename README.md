@@ -21,6 +21,32 @@ Most DIY camera apps either die behind mobile CGNAT, depend on a paid cloud, or 
 - **Built for legacy hardware.** Hardware CameraX + `MediaCodec` H.264/AAC, decoupled standby preview (~3.3% CPU on Snapdragon 870 in idle guard), and an ES5 WebView UI compatible with Chrome 51+ on 2 GB RAM Android 7.0 tablets.
 - **Experimental on-device AI filter.** Optional EfficientDet-Lite person/pet classification on 1-in-3 motion frames, gated by device RAM and benchmark, with SHA-256-verified model downloads and fail-safe to a normal alert.
 
+## Verified on real hardware — and what's not
+
+We test on a live multi-device stand, not only in emulators. Everything below was reproduced, root-caused, and fixed on physical phones/tablets (December 2026):
+
+- **Multi-day fault-injection soak.** A 4-device stand (Xiaomi POCO F3 as hub, POCO F5, OnePlus 6, ASUS ZenPad 10) runs continuous guard duty with injected failures — forced Doze, process kills, Wi-Fi/4G flaps, hub restarts — while a monitor tracks every crash, ANR, and role flip.
+- **P2P through real CGNAT.** Live 4G (carrier NAT) ↔ home Wi-Fi tunnels with automatic relay fallback and 45-second hub takeover/return, verified repeatedly in both directions.
+- **Battery and thermal discipline.** ~1 hour of armed guard on Snapdragon 870 costs ~5 % battery with the device cooling down; idle background CPU ~3–8 % of one core, HAL camera load reduced from ~89 % to single digits.
+- **Storage that never fills up.** A hard 512 MB ring quota evicts oldest segments automatically; it freed 4 GB on a 10 GB tablet and ~27 GB on a hub phone during testing. Emergency clips self-cap at 15/30 minutes.
+- **Telegram control that works while you sleep.** Callback buttons ("All clear", confirm), per-camera guard toggles, targeted snapshots, browser live links, and voice megaphone — all functional with the bot living on the VPS and cameras behind CGNAT.
+- **OEM quirks we have already hit and handled** (see [`docs/PERMISSIONS.md`](docs/PERMISSIONS.md) for the matrix): HyperOS kills screen-off CPU hogs (mitigated by camera pipeline throttling), OxygenOS intermittently blocks background camera opens (auto-recovery + lens-switch limits), MediaTek tablets ship a broken system mDNS resolver (parallel subnet discovery), and Xiaomi CameraX GL threads can SIGSEGV on preview teardown (fresh Preview per bind, no background preview binding).
+
+**Honest limits.** The app is verified on the devices above plus emulators (API 24–36). Other models may misbehave in ways we have not seen — bug reports with the built-in anonymous diagnostic report are genuinely welcome. The AI pet/person filter is experimental and not yet field-proven on real animals. Reliability with many simultaneous live viewers is tuned for home scale, not NVR scale.
+
+## Hard problems solved so far
+
+A short list of failures that only appear after hours of real use, each fixed with a regression test:
+
+- CameraX 1.6.2 `SurfaceTexture.release` SIGSEGV on MIUI preview teardown.
+- Hour-long emergency recordings on ignored alerts (now 15/30 min self-capping clips).
+- A storage quota module that was implemented and unit-tested but never wired into the runtime.
+- Telegram bot ownership races between Android hub and VPS (409 conflicts, dead callback buttons).
+- Cameras answering hub discovery pings and accidentally acting as hubs (explicit `is_hub` fencing + leader hints).
+- Decoy "disarmed" state re-arming cameras against the owner's manual disarm.
+- Equal-epoch command fencing blocking a legitimate hub (rank fencing now applies only between competing hub claimants).
+- axum's default 2 MiB body limit silently rejecting event videos over HTTP 413.
+
 ## Quick start
 
 ### 1. Build the Android app
