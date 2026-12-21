@@ -399,8 +399,9 @@ class MainActivity : FragmentActivity() {
             val isPairedCamera = p2pPrefs.getString("local_role", "Hub") == "Camera"
             // Remember the deliberate local disarm so hub sync does not re-arm the phone against the user's will.
             p2pPrefs.edit().putBoolean("local_user_disarmed", true).apply()
-            // If local disarm is disallowed on this camera, keep the UI showing "disarmed" (decoy) until the hub re-arms it.
-            GuardEngine.setDecoyDisarmed(applicationContext, isPairedCamera && !GuardEngine.isLocalDisarmAllowed(applicationContext))
+            // Decoy mode applies only to guest named PINs when local disarm is restricted;
+            // the owner's own biometric/master-PIN disarm is always respected as a real disarm.
+            GuardEngine.setDecoyDisarmed(applicationContext, isPairedCamera && activeNamedPin != null && !GuardEngine.isLocalDisarmAllowed(applicationContext))
             GuardEngine.disarmAll(applicationContext)
         }
         webView.evaluateJavascript(
