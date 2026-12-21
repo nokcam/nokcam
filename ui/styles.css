@@ -609,6 +609,7 @@ h1, h2, .hero-title, .hc-text b { letter-spacing: -0.015em; }
   padding: 12px 20px 24px; animation: sheet-rise 0.36s var(--ease-spring);
   box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.28);
   max-height: 88vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  overflow-wrap: anywhere; word-break: break-word;
 }
 @supports (max-height: 88dvh) {
   .sheet { max-height: 88dvh; }

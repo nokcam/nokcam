@@ -1277,6 +1277,10 @@
           '<span class="sub">' + (x.kind || "motion") + ' · ' + st + '</span></span></div>';
       }).join("");
       var pendingIds = group.filter(function (x) { return x.status === "active" || x.status === "confirmed"; }).map(function (x) { return x.id; });
+      var lastAt = group[group.length - 1].started_at_ms;
+      var isFresh = (Date.now() - lastAt) < 2 * 60 * 60 * 1000;
+      var hasOpen = group.some(function (x) { return x.status !== "false_alarm" && x.status !== "disarmed"; });
+      var showLiveActions = pendingIds.length > 0 || (isFresh && hasOpen);
 
       NK.openSheet(
         '<h2>' + (ru ? "Инцидент" : "Incident") + ' · ' + timeRange + '</h2>' +
@@ -1286,10 +1290,10 @@
         '<b style="font-size:13px">' + (ru ? "Хронология" : "Timeline") + '</b>' + timeline +
         '<div class="incident-actions">' +
           (pendingIds.length ? '<button class="btn" onclick="NokcamUI.markIncidentFalse(\'' + pendingIds.join(",") + '\')">' + ic("check", true) + (ru ? "Всё в порядке (весь инцидент)" : "All clear (incident)") + '</button>' : "") +
-          '<button class="btn secondary" onclick="NokcamUI.openSirenSheet()">' + ic("alert", true) + (ru ? "Сирена" : "Siren") + '</button>' +
-          '<button class="btn secondary" onclick="NokcamUI.closeSheet();NokcamUI.startLiveView()">' + ic("mic", true) + (ru ? "Микрофон / эфир" : "Mic / live") + '</button>' +
+          (showLiveActions ? '<button class="btn secondary" onclick="NokcamUI.openSirenSheet()">' + ic("alert", true) + (ru ? "Сирена" : "Siren") + '</button>' +
+          '<button class="btn secondary" onclick="NokcamUI.closeSheet();NokcamUI.startLiveView()">' + ic("mic", true) + (ru ? "Микрофон / эфир" : "Mic / live") + '</button>' : "") +
         '</div>' +
-        ((state.core && state.core.guard) === "armed" ? '<button class="btn ghost" onclick="NokcamUI.closeSheet();NokcamUI.requestDisarm()">' + (ru ? "Снять охрану (все устройства)" : "Disarm all devices") + '</button>' : "") +
+        (showLiveActions && (state.core && state.core.guard) === "armed" ? '<button class="btn ghost" onclick="NokcamUI.closeSheet();NokcamUI.requestDisarm()">' + (ru ? "Снять охрану (все устройства)" : "Disarm all devices") + '</button>' : "") +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + (ru ? "Закрыть" : "Close") + '</button>'
       );
     },
