@@ -128,6 +128,10 @@ pub struct MotionGrid {
     /// Frames to ignore after a lighting shift while the background converges to the new brightness.
     lighting_cooldown_frames: u8,
     prev_strong_candidate: bool,
+    /// Most recent per-cell frame, kept so rebaseline() can adopt it as the new background.
+    last_cells: [f32; CELL_COUNT],
+    /// Consecutive frames of a wholly-changed but static scene (camera relocation, post-flash restore).
+    replacement_static_frames: u8,
 }
 
 impl MotionGrid {
@@ -147,7 +151,21 @@ impl MotionGrid {
             last_residual_ratio: 0.0,
             lighting_cooldown_frames: 0,
             prev_strong_candidate: false,
+            last_cells: [0.0; CELL_COUNT],
+            replacement_static_frames: 0,
         }
+    }
+
+    /// Adopts the most recent frame as the new background in one step.
+    ///
+    /// Used after the quiet-period refresh (owner decision: long-term reference) and after
+    /// scene-replacement detection. A moving object does not get blended in: callers invoke this
+    /// only when the scene has been static or the frame stream is event-free.
+    pub fn rebaseline(&mut self) {
+        self.background = self.last_cells;
+        self.consecutive_candidates = 0;
+        self.replacement_static_frames = 0;
+        self.lighting_cooldown_frames = 0;
     }
 
     pub fn last_rejection(&self) -> Option<&'static str> {
@@ -310,8 +328,47 @@ impl MotionGrid {
         }
 
         let blob = largest_blob_cells(changed_cells);
+
+        // Scene replacement (owner decision): when the camera is relocated (дача → гараж) or the
+        // view is restored after a flashlight burst, nearly every cell differs from the background,
+        // but the new view is static frame-to-frame. A person may cover many cells, yet never stays
+        // perfectly still across consecutive frames, so requiring inter-frame stability keeps real
+        // intrusions on the alert path while a relocated scene is accepted as the new norm.
+        let replacement_like = was_initialized
+            && !illumination_shift
+            && active_count > 0
+            && changed_ratio >= 0.70
+            && blob * 5 >= active_count * 3;
+        let mut scene_replacement = false;
+        let mut replacement_stable = false;
+        if replacement_like {
+            let mut frame_delta = 0.0f32;
+            for i in 0..CELL_COUNT {
+                if self.masked[i] {
+                    continue;
+                }
+                frame_delta += (cells[i] - self.last_cells[i]).abs();
+            }
+            replacement_stable = frame_delta / active_count as f32 <= effective_threshold;
+            if replacement_stable {
+                self.replacement_static_frames = self.replacement_static_frames.saturating_add(1);
+                if self.replacement_static_frames >= 3 {
+                    self.replacement_static_frames = 0;
+                    self.background = cells;
+                    self.consecutive_candidates = 0;
+                    scene_replacement = true;
+                }
+            } else {
+                self.replacement_static_frames = 0;
+            }
+        } else {
+            self.replacement_static_frames = 0;
+        }
+
         let raw_candidate = was_initialized
             && !illumination_shift
+            && !scene_replacement
+            && !replacement_stable
             && changed_ratio >= self.config.min_changed_ratio
             && blob >= self.config.min_blob_cells
             && active_count > 0;
@@ -320,7 +377,9 @@ impl MotionGrid {
         // If the apparent motion was only a light ramp / auto-exposure step across the ceiling or a wall,
         // the residual contrast collapses and no alert is raised.
         let mean_delta = mean_luma - prev_mean.unwrap_or(mean_luma);
-        self.last_rejection = None;
+        if !scene_replacement {
+            self.last_rejection = None;
+        }
         let mut lighting_only = false;
         let residual_checked = raw_candidate && mean_delta.abs() > effective_threshold * 0.5;
         if residual_checked {
@@ -338,6 +397,9 @@ impl MotionGrid {
                 lighting_only = true;
                 self.last_rejection = Some("illumination_shift");
             }
+        } else if scene_replacement {
+            self.last_residual_ratio = 0.0;
+            self.last_rejection = Some("scene_replacement");
         } else if illumination_shift {
             self.last_residual_ratio = 0.0;
         } else {
@@ -345,17 +407,28 @@ impl MotionGrid {
         }
 
         // Update the background continuously, but more slowly during local motion
-        // so a moving object does not instantly blend into the background.
+        // so a moving object does not instantly blend into the background. During the post-shift
+        // cooldown the tail must converge too: freezing changed cells there would leave a permanent
+        // mismatch that fires a false alert as soon as candidates are allowed again.
         for i in 0..CELL_COUNT {
             if self.masked[i] {
                 continue;
             }
             let is_changed = (changed_cells[i / 64] & (1u64 << (i % 64))) != 0;
-            if !illumination_shift && !lighting_only && is_changed {
+            if !illumination_shift
+                && !lighting_only
+                && is_changed
+                && self.lighting_cooldown_frames == 0
+            {
                 continue;
             }
             let alpha = if illumination_shift || lighting_only {
                 0.50
+            } else if self.lighting_cooldown_frames > 0 {
+                // Post-shift tail: the background must finish converging inside the cooldown
+                // window, otherwise the residual mismatch fires a false alert the moment
+                // candidates are allowed again.
+                0.25
             } else {
                 self.config.background_alpha
             };
@@ -388,6 +461,7 @@ impl MotionGrid {
 
         self.last_changed_ratio = changed_ratio;
         self.last_changed_cells = changed_cells;
+        self.last_cells = cells;
         Some(MotionFrameResult {
             mean_luma,
             prev_mean_luma: prev_mean,
@@ -419,6 +493,105 @@ mod tests {
             }
         }
         pixels
+    }
+
+    #[test]
+    fn relocated_static_scene_is_accepted_as_new_norm() {
+        let mut grid = MotionGrid::new(MotionConfig::default());
+        let home = frame(160, 90, 100, None);
+        for _ in 0..4 {
+            grid.process_frame(&home, 160, 90);
+        }
+        // Camera moved to a new place: darker room with a lit picture on the wall. Nearly every
+        // cell differs from the learned background, but the new view is static frame-to-frame.
+        let garage = frame(160, 90, 30, Some((48, 20, 64, 50)));
+        let mut replacement_seen = false;
+        for i in 0..6 {
+            let res = grid.process_frame(&garage, 160, 90).unwrap();
+            assert!(
+                !res.is_motion,
+                "relocation frame {i} must not raise a motion alert"
+            );
+            if grid.last_rejection() == Some("scene_replacement") {
+                replacement_seen = true;
+            }
+        }
+        assert!(
+            replacement_seen,
+            "static relocation must be adopted via scene_replacement"
+        );
+        // Subsequent real motion in the new scene is still detected against the fresh background.
+        let intruder = frame(160, 90, 30, Some((10, 20, 40, 40)));
+        assert!(!grid.process_frame(&intruder, 160, 90).unwrap().is_motion);
+        assert!(grid.process_frame(&intruder, 160, 90).unwrap().is_motion);
+    }
+
+    #[test]
+    fn moving_intruder_covering_most_of_frame_still_alerts() {
+        let mut grid = MotionGrid::new(MotionConfig::default());
+        let home = frame(160, 90, 100, None);
+        for _ in 0..4 {
+            grid.process_frame(&home, 160, 90);
+        }
+        // A person walking up to the camera covers most of the frame, but never stays still:
+        // the bright region shifts between frames, so scene replacement must not engage.
+        let mut alerted = false;
+        for i in 0..5 {
+            let scene = frame(160, 90, 30, Some((20 + i * 22, 20, 50, 45)));
+            let res = grid.process_frame(&scene, 160, 90).unwrap();
+            if res.is_motion {
+                alerted = true;
+                break;
+            }
+        }
+        assert!(
+            alerted,
+            "a moving person covering most of the frame must still alert"
+        );
+        assert_ne!(grid.last_rejection(), Some("scene_replacement"));
+    }
+
+    #[test]
+    fn manual_rebaseline_adopts_current_scene() {
+        let mut grid = MotionGrid::new(MotionConfig::default());
+        let empty = frame(160, 90, 100, None);
+        grid.process_frame(&empty, 160, 90);
+        let person = frame(160, 90, 100, Some((60, 20, 40, 50)));
+        grid.process_frame(&person, 160, 90);
+        assert!(grid.process_frame(&person, 160, 90).unwrap().is_motion);
+        // Quiet-period refresh: the current static view becomes the reference in one step.
+        grid.rebaseline();
+        let settled = grid.process_frame(&person, 160, 90).unwrap();
+        assert!(
+            !settled.is_motion,
+            "after rebaseline the previously moving object must be part of the background"
+        );
+        assert!(settled.changed_ratio < 0.05);
+    }
+
+    #[test]
+    fn flashlight_restore_is_accepted_without_alert() {
+        let mut grid = MotionGrid::new(MotionConfig::default());
+        let day = frame(160, 90, 100, None);
+        for _ in 0..4 {
+            grid.process_frame(&day, 160, 90);
+        }
+        // Torch burst lights the whole view, then the scene falls back to darkness. The lit frames
+        // converge via the illumination path; the dark restore is a uniform shift handled the same
+        // way — in both cases there must be no alert and the background must settle back.
+        let lit = frame(160, 90, 150, Some((48, 20, 64, 50)));
+        for _ in 0..6 {
+            grid.process_frame(&lit, 160, 90);
+        }
+        for i in 0..8 {
+            let res = grid.process_frame(&day, 160, 90).unwrap();
+            assert!(!res.is_motion, "restore frame {i} must not alert");
+        }
+        let settled = grid.process_frame(&day, 160, 90).unwrap();
+        assert!(
+            settled.changed_ratio < 0.1,
+            "after the restore the dark scene must be the background again"
+        );
     }
 
     #[test]
