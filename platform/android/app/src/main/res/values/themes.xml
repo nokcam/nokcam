@@ -7,7 +7,7 @@
     <!-- Branded splash screen on cold start on Android 7–16 instead of a white screen. -->
     <style name="Theme.Nokcam.Splash" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@android:color/black</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_brand</item>
         <item name="postSplashScreenTheme">@style/Theme.Nokcam</item>
     </style>
 </resources>
