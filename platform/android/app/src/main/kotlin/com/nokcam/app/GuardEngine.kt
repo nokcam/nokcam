@@ -100,7 +100,7 @@ object GuardEngine {
 
     // Local preview is needed only when the Activity is in the foreground with the screen on.
     // Otherwise Bitmap reads and 20 fps JPEG compression keep running behind the turned-off screen.
-    private fun isHomePreviewNeeded(): Boolean = homePreviewActive && uiForeground
+    private fun isHomePreviewNeeded(): Boolean = homePreviewActive && uiForeground && isScreenInteractive()
 
     private fun updateSmoothLoop() {
         // With WebRTC or H.264 hardware capture, frames come straight from CameraX without reading Bitmaps on the UI thread.
