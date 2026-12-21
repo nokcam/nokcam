@@ -1763,6 +1763,28 @@ object GuardEngine {
 
     /** Writes, fsyncs, and reads back a tiny probe file to detect dying SD cards or read-only storage. */
     private fun checkStorageHealth(ctx: Context) {
+        try {
+            val stat = android.os.StatFs(ctx.filesDir.path)
+            var avail = stat.availableBytes
+            if (avail in 1 until 300L * 1024 * 1024) {
+                // Quota alone is not enough: other apps or the OS may fill /data. Evict oldest clips (not active ones).
+                val videosDir = java.io.File(ctx.filesDir, "events/videos")
+                val nowMs = System.currentTimeMillis()
+                val candidates = videosDir.listFiles { f -> f.isFile && f.extension == "mp4" && nowMs - f.lastModified() > 5 * 60_000L }
+                    ?.sortedBy { it.lastModified() }.orEmpty()
+                for (f in candidates) {
+                    if (avail >= 400L * 1024 * 1024) break
+                    val len = f.length()
+                    if (f.delete()) {
+                        avail += len
+                        DiagLog.event("storage_emergency_evict", org.json.JSONObject().put("freed_bytes", len).put("avail_bytes", avail))
+                    }
+                }
+                Log.w("nokcam", "Мало места на диске — аварийная очистка старых роликов, свободно ${avail / 1048576} МБ")
+            }
+        } catch (e: Exception) {
+            Log.w("nokcam", "Не удалось проверить свободное место на диске: ${e.message}")
+        }
         val probe = java.io.File(ctx.filesDir, "events/.storage_probe")
         try {
             val payload = ByteArray(32 * 1024) { (it % 251).toByte() }
