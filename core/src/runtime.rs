@@ -47,6 +47,9 @@ pub struct ActiveAlert {
     pub emergency_recording: bool,
     #[serde(default)]
     pub emergency_since_ms: Option<i64>,
+    /// Set once the automatic emergency clip finishes so an unacknowledged alert does not restart it.
+    #[serde(default)]
+    pub auto_emergency_done: bool,
     #[serde(with = "serde_alert_cells")]
     pub changed_cells: [u64; 3],
     pub hour: u8,
@@ -286,6 +289,7 @@ impl CoreRuntime {
             if auto_ms > 0
                 && alert.status == AlertStatus::Active
                 && !alert.emergency_recording
+                && !alert.auto_emergency_done
                 && now_ms - alert.started_at_ms >= auto_ms
             {
                 alert.emergency_recording = true;
@@ -320,6 +324,7 @@ impl CoreRuntime {
                 if now_ms - active_until >= limit_ms {
                     alert.emergency_recording = false;
                     alert.emergency_since_ms = None;
+                    alert.auto_emergency_done = true;
                     let _ = self.journal.append(&JournalEntry {
                         event_id: format!("sys-autoemerg-stop-{}", alert.id),
                         timestamp_ms: now_ms,
@@ -467,6 +472,7 @@ impl CoreRuntime {
             videos: Vec::new(),
             emergency_recording: false,
             emergency_since_ms: None,
+            auto_emergency_done: false,
             changed_cells: result.changed_cells,
             hour: hour % 24,
             base_ratio,
@@ -582,6 +588,7 @@ impl CoreRuntime {
             videos: Vec::new(),
             emergency_recording: false,
             emergency_since_ms: None,
+            auto_emergency_done: false,
             changed_cells,
             hour: hour % 24,
             base_ratio,
@@ -700,6 +707,7 @@ impl CoreRuntime {
         alert.status = AlertStatus::Confirmed;
         alert.emergency_recording = true;
         alert.emergency_since_ms = None;
+        alert.auto_emergency_done = false;
         let _ = self.persist();
         Ok(())
     }
@@ -1088,6 +1096,11 @@ mod tests {
         );
         assert!(!rt.alerts[0].emergency_recording);
         assert!(rt.alerts.iter().all(|a| !a.emergency_recording));
+        // The alert stays Active in history, but subsequent ticks must not restart emergency recording.
+        assert_eq!(rt.tick(182_000 + 15 * 60_000 + 2_000), vec![]);
+        assert!(!rt.alerts[0].emergency_recording);
+        assert_eq!(rt.tick(182_000 + 60 * 60_000), vec![]);
+        assert!(!rt.alerts[0].emergency_recording);
     }
 
     #[test]
