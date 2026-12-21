@@ -1735,7 +1735,11 @@ object GuardEngine {
                 thermalStoppedCamera = false
                 if (org.json.JSONObject(NativeBridge.homeStateJson()).optString("guard") != "off") startCamera()
             }
-            notifyThermalOnce(ctx, "🌡️ Сильный нагрев устройства (${pwr.tempC} °C) — снижена частота анализа. Рекомендуется снять чехол или улучшить вентиляцию.")
+            // Some OEMs (OxygenOS) report SEVERE from the SoC/skin sensor while the battery is only ~30 °C:
+            // throttle quietly unless the battery itself is genuinely warm.
+            if (pwr.tempC <= 0f || pwr.tempC >= 38f) {
+                notifyThermalOnce(ctx, "🌡️ Сильный нагрев устройства (${pwr.tempC} °C) — снижена частота анализа. Рекомендуется снять чехол или улучшить вентиляцию.")
+            }
         } else if (thermalStoppedCamera && level <= 1) {
             thermalStoppedCamera = false
             Log.i("nokcam", "Перегрев спал — возобновляем камеру")
