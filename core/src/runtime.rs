@@ -22,6 +22,8 @@ pub const ALERT_EXPIRE_MS: i64 = 2 * 3_600_000;
 pub const DEVICE_MAX_OFFLINE_MS: i64 = 72 * 3_600_000;
 /// How often the automatic registry prune runs.
 pub const REGISTRY_PRUNE_INTERVAL_MS: i64 = 3_600_000;
+/// Quiet period after which the detector adopts the static scene as the new long-term reference.
+pub const QUIET_REBASELINE_MS: i64 = 30 * 60_000;
 pub const WARN_MASKED_RATIO: f32 = 0.85;
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -161,6 +163,9 @@ pub struct CoreRuntime {
     last_filtered_at_ms: i64,
     /// Last automatic registry prune (in-memory throttle).
     last_registry_prune_ms: i64,
+    /// Start of the current quiet period (no motion, no active alerts); after QUIET_REBASELINE_MS
+    /// the detector adopts the static scene as the new long-term reference.
+    quiet_since_ms: i64,
     settings_store: SettingsStore,
     state_path: PathBuf,
     journal: EventJournal,
@@ -212,6 +217,7 @@ impl CoreRuntime {
             pending_telegram_count: 0,
             last_filtered_at_ms: 0,
             last_registry_prune_ms: 0,
+            quiet_since_ms: 0,
             settings_store,
             state_path,
             journal,
@@ -482,6 +488,25 @@ impl CoreRuntime {
             ) {
                 return Some(alert);
             }
+        }
+        // Quiet-period reference refresh (owner decision): after 30 minutes without motion or
+        // active alerts the long-term reference adopts the current static scene in one step, so
+        // slow seasonal illumination drift never accumulates into false alerts.
+        let has_active_alert = self.alerts.iter().any(|a| a.status == AlertStatus::Active);
+        if result.is_motion || has_active_alert || self.quiet_since_ms == 0 {
+            self.quiet_since_ms = now_ms;
+        } else if now_ms.saturating_sub(self.quiet_since_ms) >= QUIET_REBASELINE_MS {
+            self.grid.rebaseline();
+            self.quiet_since_ms = now_ms;
+            let _ = self.journal.append(&JournalEntry {
+                event_id: format!("sys-rebaseline-{now_ms}"),
+                timestamp_ms: now_ms,
+                place: self.settings.place_name.clone(),
+                kind: "system".to_string(),
+                snapshot: None,
+                video: None,
+                reason: Some("quiet_rebaseline".to_string()),
+            });
         }
         if !result.is_motion {
             if matches!(self.guard, GuardMode::Armed { .. })
@@ -1080,6 +1105,33 @@ mod tests {
             .find(|a| a.kind == "tamper_impact")
             .unwrap();
         assert_eq!(tamper.status, AlertStatus::Active);
+    }
+
+    #[test]
+    fn quiet_period_rebaseline_is_recorded() {
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(1_000).unwrap();
+        let scene = gray_frame(100, None);
+        rt.process_frame(&scene, 160, 90, 14, 1_000);
+        // 30 quiet minutes: the reference adopts the current scene in one step, with a journal mark.
+        rt.process_frame(&scene, 160, 90, 14, 1_000 + QUIET_REBASELINE_MS + 1);
+        let recent = rt.journal.recent(5).unwrap();
+        assert!(
+            recent
+                .iter()
+                .any(|e| e.reason.as_deref() == Some("quiet_rebaseline")),
+            "quiet-period refresh must be visible in the journal"
+        );
+        // Motion resets the quiet clock: two consecutive candidate frames confirm motion,
+        // so the next refresh is a full quiet period away.
+        let moving = gray_frame(100, Some((60, 20, 40, 50)));
+        rt.process_frame(&moving, 160, 90, 14, 2_000 + QUIET_REBASELINE_MS);
+        rt.process_frame(&moving, 160, 90, 14, 3_000 + QUIET_REBASELINE_MS);
+        assert!(
+            rt.quiet_since_ms == 3_000 + QUIET_REBASELINE_MS,
+            "motion must reset the quiet clock"
+        );
     }
 
     #[test]
