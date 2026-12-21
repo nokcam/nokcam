@@ -426,7 +426,13 @@ object LanCameraClient {
         var ok = if (hubIp.isNotBlank() && GuardEngine.isOnWifi(app)) {
             pingBase("http://$hubIp:${LanHubServer.PORT}", 1_800)?.let { resp ->
                 val responderId = resp.optString("hub_endpoint_id", "")
-                if (knownHubId.isNotEmpty() && responderId.isNotEmpty() && responderId != knownHubId) {
+                val isHub = if (resp.has("is_hub")) resp.optBoolean("is_hub")
+                    else !isKnownCameraNode(app, responderId, hubIp)
+                if (!isHub) {
+                    Log.w(TAG, "По адресу $hubIp отвечает камера, а не хаб — сбрасываем устаревший hub_ip")
+                    prefs.edit().remove("hub_ip").apply()
+                    false
+                } else if (knownHubId.isNotEmpty() && responderId.isNotEmpty() && responderId != knownHubId) {
                     // The router reassigned the hub's old IP to another device — do not treat it as our hub.
                     Log.w(TAG, "По адресу $hubIp отвечает другой узел ($responderId) — сбрасываем устаревший hub_ip")
                     prefs.edit().remove("hub_ip").apply()
@@ -559,8 +565,14 @@ object LanCameraClient {
     /** Rediscovers the paired hub on the local Wi-Fi via NSD (or a fast /24 probe on broken OEM mDNS). */
     fun rediscoverHubOnLan(ctx: Context): Boolean {
         if (!isPaired(appContext(ctx)) || !GuardEngine.isOnWifi(ctx)) return false
-        val found = discoverHubIp(ctx, 1_500L) ?: probeSubnetForHub(ctx) ?: return false
-        val ok = pingBasePublic("http://$found:${LanHubServer.PORT}", 1_800)
+        val nsdCandidate = discoverHubIp(ctx, 1_500L)
+        val nsdIp = nsdCandidate?.takeIf {
+            pingBasePublic(ctx, "http://$it:${LanHubServer.PORT}", 1_800)
+        }
+        val found = nsdIp ?: probeSubnetForHub(ctx)
+        Log.i(TAG, "Поиск хаба в LAN: NSD=$nsdCandidate (принят=$nsdIp), подсеть=$found")
+        if (found == null) return false
+        val ok = nsdIp != null || pingBasePublic(ctx, "http://$found:${LanHubServer.PORT}", 1_800)
         if (ok) {
             val res = pingUrl("http://$found:${LanHubServer.PORT}/ping", 1_800)
             val ep = res?.optString("hub_endpoint_id", "").orEmpty()
@@ -596,8 +608,10 @@ object LanCameraClient {
                 if ("$prefix.$host" == ownIp) continue
                 submitted++
                 completion.submit {
-                    val res = pingUrl("http://$prefix.$host:${LanHubServer.PORT}/ping", 350) ?: return@submit null
+                    val res = pingUrl("http://$prefix.$host:${LanHubServer.PORT}/ping", 600) ?: return@submit null
                     if (!res.optBoolean("ok")) return@submit null
+                    if (res.has("is_hub") && !res.optBoolean("is_hub")) return@submit null
+                    if (isKnownCameraNode(ctx, res.optString("hub_endpoint_id"), "$prefix.$host")) return@submit null
                     if (expectedSystem.isNotEmpty() && res.optString("system_id") != expectedSystem) return@submit null
                     val remoteEp = res.optString("hub_endpoint_id", "")
                     val selfEp = runCatching { P2pTransport.status().optString("endpoint_id") }.getOrDefault("")
@@ -607,7 +621,7 @@ object LanCameraClient {
                     "$prefix.$host"
                 }
             }
-            val deadline = System.currentTimeMillis() + 1_200L
+            val deadline = System.currentTimeMillis() + 2_500L
             repeat(submitted) {
                 val remaining = deadline - System.currentTimeMillis()
                 if (remaining <= 0L) return null
@@ -623,12 +637,15 @@ object LanCameraClient {
         }
     }
 
-    private fun pingBasePublic(base: String, timeoutMs: Int): Boolean {
+    private fun pingBasePublic(ctx: Context, base: String, timeoutMs: Int): Boolean {
         val res = pingUrl("$base/ping", timeoutMs) ?: return false
         if (!res.optBoolean("ok")) return false
+        val remoteEndpoint = res.optString("hub_endpoint_id", "")
+        if (res.has("is_hub") && !res.optBoolean("is_hub")) return false
+        val host = runCatching { java.net.URI(base).host.orEmpty() }.getOrDefault("")
+        if (isKnownCameraNode(ctx, remoteEndpoint, host)) return false
         // Reject our own local HTTP server answering the NSD probe.
         val selfEndpoint = runCatching { P2pTransport.status().optString("endpoint_id") }.getOrDefault("")
-        val remoteEndpoint = res.optString("hub_endpoint_id", "")
         return !(selfEndpoint.isNotBlank() && remoteEndpoint == selfEndpoint)
     }
 
@@ -685,6 +702,21 @@ object LanCameraClient {
                 try { mgr.stopServiceDiscovery(it) } catch (e: Exception) { Log.w(TAG, "NSD: ошибка остановки поиска", e) }
             }
         }
+    }
+
+    /** True if the given IP or P2P endpoint belongs to a known camera rather than the hub. */
+    private fun isKnownCameraNode(ctx: Context, endpointId: String, ip: String): Boolean {
+        val raw = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+            .getString("peer_directory", "[]").orEmpty()
+        val arr = try { org.json.JSONArray(raw) } catch (_: Exception) { return false }
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            val p2p = p.optString("p2p_addr", "")
+            if (endpointId.isNotEmpty() && p2p.contains(endpointId)) return true
+            val addr = p.optString("address", "")
+            if (ip.isNotEmpty() && addr.isNotEmpty() && addr == ip) return true
+        }
+        return false
     }
 
     private fun pingUrl(url: String, timeoutMs: Int): JSONObject? {

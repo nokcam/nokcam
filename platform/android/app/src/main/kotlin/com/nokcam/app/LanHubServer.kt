@@ -296,6 +296,18 @@ object LanHubServer {
                         if (!isAuthorized(ctx, token)) {
                             respond(s.getOutputStream(), 403, JSONObject().put("ok", false))
                         } else {
+                            val isLocalHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                                .getString("local_role", "Hub") == "Hub"
+                            if (!isLocalHub) {
+                                // A camera answers liveness pings (RTT diagnostics), but must never act as
+                                // a hub registry or subnet discovery will mistake it for the real hub.
+                                respond(
+                                    s.getOutputStream(),
+                                    200,
+                                    JSONObject().put("ok", true).put("is_hub", false),
+                                )
+                                return@handle
+                            }
                             val req = try { JSONObject(body) } catch (e: Exception) { JSONObject() }
                             // If a returning camera carries a newer epoch (e.g. from an earlier temporary hub role),
                             // converge the hub's epoch upward instead of letting the camera reject us forever.
@@ -353,6 +365,7 @@ object LanHubServer {
                                 200,
                                 JSONObject()
                                     .put("ok", true)
+                                    .put("is_hub", true)
                                     .put("guard", state.optString("guard"))
                                     .put("epoch", sync.optLong("epoch", 1L))
                                     .put("system_id", sync.optString("system_id", ""))
@@ -371,11 +384,14 @@ object LanHubServer {
                     method == "GET" && path == "/ping" -> {
                         val state = JSONObject(NativeBridge.homeStateJson())
                         val sync = JSONObject(NativeBridge.getHubSyncJson())
+                        val isLocalHub = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
+                            .getString("local_role", "Hub") == "Hub"
                         respond(
                             s.getOutputStream(),
                             200,
                             JSONObject()
                                 .put("ok", true)
+                                .put("is_hub", isLocalHub)
                                 .put("guard", state.optString("guard"))
                                 .put("epoch", sync.optLong("epoch", 1L))
                                 .put("system_id", sync.optString("system_id", ""))
