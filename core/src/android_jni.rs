@@ -4052,6 +4052,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_updateLocalHealth(
             wifi_rssi_dbm: 0,
             ram_mb: 0,
             hosting_ap: false,
+            direct_to_hub: false,
+            via_device_id: String::new(),
             recent_events: Vec::new(),
         });
     health.updated_at_ms = now;
