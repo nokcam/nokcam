@@ -1346,7 +1346,7 @@ object GuardEngine {
      * Transfers control to the selected camera using the owner's PIN.
      * Must be called from a background thread: the new node takes over at epoch +1 first, then the old one steps down.
      */
-    fun transferHubTo(ctx: Context, targetDeviceId: String, manual: Boolean = true): org.json.JSONObject {
+    fun transferHubTo(ctx: Context, targetDeviceId: String, manual: Boolean = false): org.json.JSONObject {
         val prefs = ctx.getSharedPreferences(P2pTransport.PREFS, Context.MODE_PRIVATE)
         val localId = prefs.getString("device_id", "").orEmpty().orEmpty()
         val sync = org.json.JSONObject(NativeBridge.getHubSyncJson())
@@ -1767,7 +1767,15 @@ object GuardEngine {
         ioExecutor.execute {
             try {
                 buildLocalHealthJson(ctx)?.let { NativeBridge.updateNodeHealth(it.toString()) }
-                val manualPin = prefs.getString("manual_hub_pin", "").orEmpty()
+                // Ignore a stale manual pin that points at a device no longer in the registry
+                // (e.g. left over from an old transfer): the owner's pin must name a real node.
+                val rawPin = prefs.getString("manual_hub_pin", "").orEmpty()
+                val registryDevices = org.json.JSONObject(NativeBridge.homeStateJson()).optJSONArray("devices")
+                val pinKnown = rawPin.isNotEmpty() && registryDevices != null &&
+                    (0 until registryDevices.length()).any {
+                        registryDevices.optJSONObject(it)?.optString("id") == rawPin
+                    }
+                val manualPin = if (pinKnown) rawPin else ""
                 val ranked = NativeBridge.autoRankSuccessors(manualPin)
                 val old = prefs.getString("successor_order", "[]")
                 if (ranked != old && ranked != "[]") {

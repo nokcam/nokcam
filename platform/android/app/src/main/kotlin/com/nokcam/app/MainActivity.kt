@@ -2338,7 +2338,7 @@ class MainActivity : FragmentActivity() {
                 val arg = if (verified) "__verified__" else pin
                 val check = org.json.JSONObject(NativeBridge.verifyOwnerPin(arg, true))
                 when (check.optString("result")) {
-                    "unlocked" -> GuardEngine.transferHubTo(applicationContext, deviceId).toString()
+                    "unlocked" -> GuardEngine.transferHubTo(applicationContext, deviceId, manual = true).toString()
                     "wait" -> org.json.JSONObject().put("ok", false)
                         .put("error", "Слишком много попыток. Подождите ${check.optLong("remaining_ms") / 1000 + 1} с").toString()
                     else -> org.json.JSONObject().put("ok", false).put("error", "Неверный PIN").toString()
