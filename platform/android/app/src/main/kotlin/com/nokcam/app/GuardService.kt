@@ -36,6 +36,10 @@ class GuardService : Service() {
     override fun onCreate() {
         super.onCreate()
         GuardEngine.init(applicationContext)
+        // The LAN HTTP server (ping/remote commands) must run even when the process was
+        // restarted in the background without MainActivity — otherwise hub/VPS commands
+        // to this camera fail with "camera unreachable" until the UI is opened once.
+        LanHubServer.start(applicationContext)
         DiagLog.event("service_start")
         BluetoothRelay.start(applicationContext)
         acquireLocks()
