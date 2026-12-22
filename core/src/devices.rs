@@ -23,6 +23,11 @@ pub enum DeviceRole {
 pub struct PeerDevice {
     pub id: String,
     pub name: String,
+    /// Owner-renamed on this node: directory imports must not overwrite name/zone with a
+    /// device's self-reported defaults. An imported entry carrying its own owner rename
+    /// (custom_name = true) still wins, so renames propagate through handovers and VPS sync.
+    #[serde(default)]
+    pub custom_name: bool,
     #[serde(default)]
     pub role: DeviceRole,
     /// Camera zone/group (e.g., "Porch", "Garage").
@@ -723,6 +728,7 @@ impl DeviceRegistry {
                 }
             });
         let peer = PeerDevice {
+            custom_name: false,
             id,
             name,
             role: req.role,
@@ -821,6 +827,7 @@ impl DeviceRegistry {
         }
         if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
             d.name = name.to_string();
+            d.custom_name = true;
             let zone = zone.trim();
             if !zone.is_empty() && zone.chars().count() <= 40 {
                 d.zone = zone.to_string();
@@ -1014,8 +1021,11 @@ impl DeviceRegistry {
                 if peer.address.is_some() {
                     existing.address = peer.address;
                 }
-                existing.name = peer.name;
-                existing.zone = peer.zone;
+                if !existing.custom_name || peer.custom_name {
+                    existing.name = peer.name;
+                    existing.zone = peer.zone;
+                    existing.custom_name = peer.custom_name;
+                }
                 // Roles change over a node's lifetime (temporary hub steps down to camera);
                 // the authoritative registry merge must carry the current role.
                 existing.role = peer.role;
@@ -1523,9 +1533,52 @@ mod tests {
     }
 
     #[test]
+    fn owner_rename_survives_self_reported_directory_import() {
+        // A device exports its own directory entry with its self-reported place_name after
+        // every restart/handover (POCO F5 kept coming back as "POCO F3 · Main"). An owner
+        // rename on this node must win over that self-report; only an imported entry that
+        // itself carries an owner rename propagates.
+        let mut reg = DeviceRegistry::default();
+        reg.local_device_id = "cam-hub".into();
+        let make = |name: &str, custom: bool, seen: i64| PeerDevice {
+            custom_name: custom,
+            id: "cam-f5".into(),
+            name: name.into(),
+            role: DeviceRole::Camera,
+            zone: "Основная".into(),
+            address: None,
+            public_key: "pk".into(),
+            p2p_addr: None,
+            last_seen_ms: seen,
+            online: true,
+            watchdog_alerted: false,
+            guard_armed: true,
+            guard_known: true,
+            manual_disarmed: false,
+            epoch: 1,
+            telemetry: None,
+        };
+        reg.import_peer_directory(vec![make("POCO F3 · Main", false, 1_000)]);
+        assert_eq!(reg.devices[0].name, "POCO F3 · Main");
+        assert!(reg.rename_device("cam-f5", "POCO F5", ""));
+        // Restart/handover: the device re-exports its stale self-name — must not stick.
+        reg.import_peer_directory(vec![make("POCO F3 · Main", false, 2_000)]);
+        assert_eq!(
+            reg.devices[0].name, "POCO F5",
+            "self-report must not undo the owner rename"
+        );
+        assert!(reg.devices[0].custom_name);
+        // A directory entry carrying its own owner rename (another console) propagates.
+        reg.import_peer_directory(vec![make("Коттедж", true, 3_000)]);
+        assert_eq!(reg.devices[0].name, "Коттедж");
+        assert_eq!(reg.devices[0].zone, "Основная");
+    }
+
+    #[test]
     fn import_peer_directory_merges_hub_cameras() {
         let mut reg = DeviceRegistry::default();
         let peer = PeerDevice {
+            custom_name: false,
             id: "cam-garage".into(),
             name: "Гараж".into(),
             role: DeviceRole::Camera,
@@ -1558,6 +1611,7 @@ mod tests {
         // A temporary hub that stepped down must arrive as Camera on the next authoritative sync.
         let mut reg = DeviceRegistry::default();
         let mut stale = PeerDevice {
+            custom_name: false,
             id: "cam-a".into(),
             name: "ASUS".into(),
             role: DeviceRole::Hub,
@@ -1820,6 +1874,7 @@ mod tests {
         let mut reg = DeviceRegistry {
             guard_intent_armed: true,
             devices: vec![PeerDevice {
+                custom_name: false,
                 id: "cam-1".into(),
                 name: "Гараж".into(),
                 role: DeviceRole::Camera,
@@ -1885,6 +1940,7 @@ mod tests {
             current_epoch: 101,
             devices: vec![
                 PeerDevice {
+                    custom_name: false,
                     id: "cam-1".into(),
                     name: "Door".into(),
                     role: DeviceRole::Camera,
@@ -1902,6 +1958,7 @@ mod tests {
                     telemetry: None,
                 },
                 PeerDevice {
+                    custom_name: false,
                     id: "cam-2".into(),
                     name: "Yard".into(),
                     role: DeviceRole::Camera,
@@ -1944,6 +2001,7 @@ mod tests {
     fn authenticated_ping_replaces_placeholder_public_key() {
         let mut reg = DeviceRegistry {
             devices: vec![PeerDevice {
+                custom_name: false,
                 id: "cam-1".into(),
                 name: "Tablet".into(),
                 role: DeviceRole::Camera,

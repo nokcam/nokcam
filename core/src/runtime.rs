@@ -1137,9 +1137,21 @@ mod tests {
         // Motion on the saturated vec must still surface as a brand-new last alert.
         let base = 1_000 + 100 * (MERGE_WINDOW_MS + 1);
         rt.process_frame(&gray_frame(100, None), 160, 90, 14, base);
-        rt.process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, base + 500);
+        rt.process_frame(
+            &gray_frame(100, Some((60, 20, 40, 50))),
+            160,
+            90,
+            14,
+            base + 500,
+        );
         let alert = rt
-            .process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, base + 1_000)
+            .process_frame(
+                &gray_frame(100, Some((60, 20, 40, 50))),
+                160,
+                90,
+                14,
+                base + 1_000,
+            )
             .expect("confirmed alert on a saturated alert vec");
         assert_eq!(rt.alerts.len(), 100, "cap keeps the vec at 100 entries");
         let last = rt.alerts.last().unwrap();
@@ -1164,14 +1176,23 @@ mod tests {
         for a in rt.alerts.iter_mut().skip(1) {
             a.status = AlertStatus::FalseAlarm;
         }
-        rt.record_event("motion", 14, 1_000 + 200 * (MERGE_WINDOW_MS + 1), [0; 3], 0.07);
+        rt.record_event(
+            "motion",
+            14,
+            1_000 + 200 * (MERGE_WINDOW_MS + 1),
+            [0; 3],
+            0.07,
+        );
         assert_eq!(rt.alerts.len(), 100);
         assert!(
             rt.alerts.iter().any(|a| a.id == oldest_active_id),
             "overflow must evict resolved history before an Active alert"
         );
         assert_eq!(
-            rt.alerts.iter().filter(|a| a.status == AlertStatus::FalseAlarm).count(),
+            rt.alerts
+                .iter()
+                .filter(|a| a.status == AlertStatus::FalseAlarm)
+                .count(),
             98
         );
     }
@@ -1210,6 +1231,7 @@ mod tests {
         rt.devices.local_device_id = "cam-self".to_string();
         rt.devices.successor_order = vec!["cam-self".to_string(), "cam-pinned".to_string()];
         let mut corpse = PeerDevice {
+            custom_name: false,
             id: "cam-corpse".to_string(),
             name: "Old duplicate".to_string(),
             role: crate::devices::DeviceRole::Camera,

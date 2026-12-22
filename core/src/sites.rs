@@ -358,6 +358,7 @@ impl OwnerProfile {
         let dev = self.unassigned.remove(idx);
         let site = self.sites.iter_mut().find(|s| s.id == site_id).unwrap();
         let peer = PeerDevice {
+            custom_name: false,
             id: dev.device_id,
             name: if name.trim().is_empty() {
                 dev.name
@@ -632,6 +633,7 @@ mod tests {
 
     fn peer(id: &str, name: &str) -> PeerDevice {
         PeerDevice {
+            custom_name: false,
             id: id.into(),
             name: name.into(),
             role: DeviceRole::Camera,

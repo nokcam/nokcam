@@ -168,6 +168,7 @@ impl Sim {
                     continue;
                 }
                 reg.devices.push(nokcam_core::devices::PeerDevice {
+                    custom_name: false,
                     id: (*peer_name).to_string(),
                     name: format!("Node {peer_name}"),
                     role: DeviceRole::Camera,
@@ -850,6 +851,7 @@ fn targeted_handover_does_not_clobber_fresh_camera_key() {
         0,
     );
     senior.import_peer_directory(vec![nokcam_core::devices::PeerDevice {
+        custom_name: false,
         id: "cam-b".into(),
         name: "Camera B".into(),
         role: DeviceRole::Camera,
@@ -868,6 +870,7 @@ fn targeted_handover_does_not_clobber_fresh_camera_key() {
     }]);
 
     let temporary_handover = vec![nokcam_core::devices::PeerDevice {
+        custom_name: false,
         id: "cam-b".into(),
         name: "Camera B".into(),
         role: DeviceRole::Camera,
@@ -1299,6 +1302,7 @@ fn offline_perimeter_router_loss_ble_and_hotspot_follow_seniority() {
                 reg.hub_last_seen_ms = 0;
                 for other in ids.iter().filter(|o| *o != id) {
                     reg.devices.push(nokcam_core::devices::PeerDevice {
+                        custom_name: false,
                         id: (*other).into(),
                         name: (*other).into(),
                         role: DeviceRole::Camera,

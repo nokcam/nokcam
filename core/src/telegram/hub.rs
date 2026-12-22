@@ -792,6 +792,7 @@ mod tests {
             ("cam-81e4b086", DeviceRole::Camera, "POCO F3", 85),
         ] {
             rt.devices.import_peer_directory(vec![PeerDevice {
+                custom_name: false,
                 id: id.into(),
                 name: name.into(),
                 role,
@@ -857,6 +858,7 @@ mod tests {
             ("cam-077a7365", DeviceRole::Camera, "ASUS"),
         ] {
             rt.devices.import_peer_directory(vec![PeerDevice {
+                custom_name: false,
                 id: id.into(),
                 name: name.into(),
                 role,
@@ -988,6 +990,7 @@ mod tests {
         assert_eq!(row_count(0).len(), 2, "only hub + cancel before pairing");
 
         let peer = PeerDevice {
+            custom_name: false,
             id: "cam-live".into(),
             name: "Гараж".into(),
             role: DeviceRole::Camera,
@@ -1040,6 +1043,7 @@ mod tests {
         let mut rt = CoreRuntime::open(tmp.path()).unwrap();
         let original_system = rt.devices.system_id.clone();
         let peer = PeerDevice {
+            custom_name: false,
             id: "cam-1".into(),
             name: "Порог".into(),
             role: DeviceRole::Camera,
@@ -1134,6 +1138,7 @@ mod tests {
             }
         });
         let peer = PeerDevice {
+            custom_name: false,
             id: "cam-cgnat".into(),
             name: "Улица".into(),
             role: DeviceRole::Camera,

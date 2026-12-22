@@ -914,10 +914,9 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processGrayFrame(
                     // alert whose started_at_ms is far in the past. Without this, a
                     // saturated hub reports new alerts as "motion continues" and the app
                     // silently skips the snapshot/notification pipeline (seen on POCO F3).
-                    let is_new = rt
-                        .alerts
-                        .last()
-                        .is_some_and(|last| last.id == a.id && now.saturating_sub(a.started_at_ms) < 1_500);
+                    let is_new = rt.alerts.last().is_some_and(|last| {
+                        last.id == a.id && now.saturating_sub(a.started_at_ms) < 1_500
+                    });
                     if is_new {
                         // Save the new alert ID so the platform layer can attach the snapshot and video.
                         let mut st = state().lock().ok();
