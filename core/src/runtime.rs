@@ -567,10 +567,7 @@ impl CoreRuntime {
             previous_false_id: previous_false,
             telegram_messages: Vec::new(),
         };
-        self.alerts.push(alert.clone());
-        if self.alerts.len() > 100 {
-            self.alerts.remove(0);
-        }
+        self.push_alert(alert.clone());
         let _ = self.journal.append(&JournalEntry {
             event_id: alert.id.clone(),
             timestamp_ms: now_ms,
@@ -582,6 +579,22 @@ impl CoreRuntime {
         });
         let _ = self.persist();
         Some(alert)
+    }
+
+    /// Append a new alert, keeping the vec bounded. Eviction prefers the oldest
+    /// resolved alert (false alarm / expired / disarmed / confirmed): those are
+    /// history, while Active ones still drive recording, notifications and expiry.
+    /// Only an all-Active overflow evicts the oldest Active entry.
+    fn push_alert(&mut self, alert: ActiveAlert) {
+        self.alerts.push(alert);
+        if self.alerts.len() > 100 {
+            let evict = self
+                .alerts
+                .iter()
+                .position(|a| a.status != AlertStatus::Active)
+                .unwrap_or(0);
+            self.alerts.remove(evict);
+        }
     }
 
     /// Sound level from the platform layer (no audio recording): a spike is journaled and turns on the flashlight for motion verification.
@@ -684,10 +697,7 @@ impl CoreRuntime {
             previous_false_id: None,
             telegram_messages: Vec::new(),
         };
-        self.alerts.push(alert.clone());
-        if self.alerts.len() > 100 {
-            self.alerts.remove(0);
-        }
+        self.push_alert(alert.clone());
         let _ = self.journal.append(&JournalEntry {
             event_id: alert.id.clone(),
             timestamp_ms: now_ms,
@@ -1136,6 +1146,34 @@ mod tests {
         assert_eq!(last.id, alert.id, "new alert must be the last vec entry");
         assert_eq!(last.started_at_ms, base + 1_000);
         assert_eq!(last.status, AlertStatus::Active);
+    }
+
+    #[test]
+    fn alert_cap_evicts_resolved_alerts_before_active_ones() {
+        // The 100-entry cap must not silently drop an Active alert while resolved
+        // history (false alarms, expired entries) is still occupying the vec.
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(1_000).unwrap();
+        for i in 0..100 {
+            let t = 1_000 + i as i64 * (MERGE_WINDOW_MS + 1);
+            rt.record_event("motion", 14, t, [0; 3], 0.07);
+        }
+        let oldest_active_id = rt.alerts[0].id.clone();
+        rt.alerts[0].status = AlertStatus::Active;
+        for a in rt.alerts.iter_mut().skip(1) {
+            a.status = AlertStatus::FalseAlarm;
+        }
+        rt.record_event("motion", 14, 1_000 + 200 * (MERGE_WINDOW_MS + 1), [0; 3], 0.07);
+        assert_eq!(rt.alerts.len(), 100);
+        assert!(
+            rt.alerts.iter().any(|a| a.id == oldest_active_id),
+            "overflow must evict resolved history before an Active alert"
+        );
+        assert_eq!(
+            rt.alerts.iter().filter(|a| a.status == AlertStatus::FalseAlarm).count(),
+            98
+        );
     }
 
     #[test]
