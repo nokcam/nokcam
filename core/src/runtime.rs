@@ -1108,6 +1108,37 @@ mod tests {
     }
 
     #[test]
+    fn new_alert_stays_identifiable_when_alert_vec_is_full() {
+        // The JNI layer detects "new alert" by checking identity + fresh started_at_ms of
+        // the LAST vec entry, because alerts.len() cannot be used: the 100-entry cap evicts
+        // on push and keeps the length constant once the vec is full. POCO F3 hub regression:
+        // a saturated vec made every new alert look like "motion continues", so the app
+        // silently skipped the snapshot/notification pipeline for ~21 hours.
+        let tmp = TempDir::new().unwrap();
+        let mut rt = CoreRuntime::open(tmp.path()).unwrap();
+        rt.arm_now(1_000).unwrap();
+        // Fill the alert vec to its 100-entry cap; spacing beyond the merge window so each
+        // event becomes its own alert instead of merging into the previous one.
+        for i in 0..100 {
+            let t = 1_000 + i as i64 * (MERGE_WINDOW_MS + 1);
+            rt.record_event("motion", 14, t, [0; 3], 0.07);
+        }
+        assert_eq!(rt.alerts.len(), 100);
+        // Motion on the saturated vec must still surface as a brand-new last alert.
+        let base = 1_000 + 100 * (MERGE_WINDOW_MS + 1);
+        rt.process_frame(&gray_frame(100, None), 160, 90, 14, base);
+        rt.process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, base + 500);
+        let alert = rt
+            .process_frame(&gray_frame(100, Some((60, 20, 40, 50))), 160, 90, 14, base + 1_000)
+            .expect("confirmed alert on a saturated alert vec");
+        assert_eq!(rt.alerts.len(), 100, "cap keeps the vec at 100 entries");
+        let last = rt.alerts.last().unwrap();
+        assert_eq!(last.id, alert.id, "new alert must be the last vec entry");
+        assert_eq!(last.started_at_ms, base + 1_000);
+        assert_eq!(last.status, AlertStatus::Active);
+    }
+
+    #[test]
     fn quiet_period_rebaseline_is_recorded() {
         let tmp = TempDir::new().unwrap();
         let mut rt = CoreRuntime::open(tmp.path()).unwrap();

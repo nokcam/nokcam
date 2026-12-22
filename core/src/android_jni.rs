@@ -896,7 +896,6 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processGrayFrame(
 
     if let Some(cell) = runtime().get() {
         if let Ok(mut rt) = cell.lock() {
-            let before = rt.alerts.len();
             let alert = rt.process_frame(&pixels, width as usize, height as usize, hour, now);
             if let Ok(mut st) = state().lock() {
                 st.frames_processed += 1;
@@ -907,17 +906,31 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_processGrayFrame(
                 st.last_changed_map = changed_map_string(rt.grid.last_changed_cells());
             }
             return match alert {
-                Some(a) if rt.alerts.len() > before => {
-                    // Save the new alert ID so the platform layer can attach the snapshot and video.
-                    let mut st = state().lock().ok();
-                    if let Some(s) = st.as_mut() {
-                        s.last_changed_map = changed_map_string(a.changed_cells);
+                Some(a) => {
+                    // A brand-new alert is always pushed last, but the 100-entry cap in
+                    // process_frame/record_event evicts the oldest entry on push, so
+                    // alerts.len() does NOT grow once the vec is full. Detect "new" by
+                    // identity + start time instead: the merge path returns an existing
+                    // alert whose started_at_ms is far in the past. Without this, a
+                    // saturated hub reports new alerts as "motion continues" and the app
+                    // silently skips the snapshot/notification pipeline (seen on POCO F3).
+                    let is_new = rt
+                        .alerts
+                        .last()
+                        .is_some_and(|last| last.id == a.id && now.saturating_sub(a.started_at_ms) < 1_500);
+                    if is_new {
+                        // Save the new alert ID so the platform layer can attach the snapshot and video.
+                        let mut st = state().lock().ok();
+                        if let Some(s) = st.as_mut() {
+                            s.last_changed_map = changed_map_string(a.changed_cells);
+                        }
+                        drop(st);
+                        LAST_ALERT_ID.with(|slot| *slot.borrow_mut() = Some(a.id));
+                        2
+                    } else {
+                        1
                     }
-                    drop(st);
-                    LAST_ALERT_ID.with(|slot| *slot.borrow_mut() = Some(a.id));
-                    2
                 }
-                Some(_) => 1,
                 None => 0,
             };
         }
