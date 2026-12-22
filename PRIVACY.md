@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective date:** December 20, 2026
+**Effective date:** December 22, 2026
 **Applies to:** nokcam Android app, nokcam desktop/server hub, and the nokcam website.
 
 nokcam is an open-source, local-first security camera system. It is designed so that you do not need a central nokcam account or a mandatory cloud subscription.
@@ -37,10 +37,23 @@ nokcam has **no central video relay or analytics backend operated by the project
 - **Nearby devices / Bluetooth:** used for offline alarm relay and emergency hotspot key exchange between your own nodes.
 - **Location:** required by Android (up to Android 12) to read the current Wi-Fi network name or join the emergency hotspot. nokcam does not use GPS tracking or send your location to a server.
 
-## 5. Your control
+## 5. Website (nokcam.com)
+
+The website does not use tracking or analytics cookies. Your theme and language choices are stored in your browser's local storage and never leave it. We do not run advertising, fingerprinting, or behavioural analytics on the site.
+
+## 6. Future account services (NokCam Cloud)
+
+If we launch hosted services that require registration (for example multi-site account sync, family/business profiles, or trial subscriptions), they will have their own terms shown before sign-up. In short, and without limiting what is disclosed at launch:
+
+- registration data will be limited to what the service needs (for example, email and a password hash);
+- payments will be processed by a payment provider, and **we will not see or store full card numbers**;
+- you will be able to export your data and delete your account, and deletion will remove your server-side data within a stated period;
+- media streams will continue to travel directly between your devices or through your own server, not through our infrastructure.
+
+## 7. Your control
 
 You can stop the guard service, revoke any permission, delete all recordings, or uninstall the app at any time. Uninstalling the app deletes its local private storage. Source code is available at https://github.com/nokcam/nokcam so anyone can audit these claims.
 
-## 6. Contact
+## 8. Contact
 
 For privacy questions or security reports, open an issue at https://github.com/nokcam/nokcam/issues (please do not attach unredacted videos or tokens).
