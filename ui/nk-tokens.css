@@ -1,29 +1,9 @@
 /* nokcam Design Tokens v0.1 — "Calm Steel" (proposal for owner approval)
  * Target: Android 7+ WebView (Chrome 51+) with safe fallbacks, modern browsers, static site.
  * Pure CSS custom properties on :root (supported since Chrome 49). No preprocessor required.
+ * NOTE: @font-face blocks live in styles.css (fonts are bundled at ui/fonts/). Do not
+ * re-declare them here — the previous copy pointed at a nonexistent ../assets/fonts/ path.
  */
-
-@font-face {
-  font-family: "Onest";
-  src: url("../assets/fonts/Onest-Variable.ttf") format("truetype");
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Manrope";
-  src: url("../assets/fonts/Manrope-Variable.ttf") format("truetype");
-  font-weight: 200 800;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Golos Text";
-  src: url("../assets/fonts/GolosText-Variable.ttf") format("truetype");
-  font-weight: 400 900;
-  font-style: normal;
-  font-display: swap;
-}
 
 :root {
   /* Brand typeface: approved by owner 20.12.2026 — Golos Text (alternates: onest, manrope) */
