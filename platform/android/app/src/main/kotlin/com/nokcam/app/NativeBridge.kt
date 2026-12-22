@@ -42,6 +42,12 @@ object NativeBridge {
         sleeping: Boolean,
     ): Boolean
 
+    /** Feeds a check result into the anti-noise engine; returns a JSON array of decisions. */
+    external fun notifyEvaluate(key: String, group: String, ok: Boolean, label: String): String
+
+    /** Classifies an immediate event (tier 1..4) through the engine; returns JSON decisions. */
+    external fun notifyEvent(tier: Int, key: String, text: String): String
+
     @JvmStatic
     external fun configureTamperProfile(profile: Int)
 

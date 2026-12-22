@@ -978,6 +978,7 @@ object GuardEngine {
             if (code !in 200..299) {
                 Log.w("nokcam", "VPS hub sync returned HTTP $code")
                 noteVpsFailure(ctx, now)
+                dispatchNotifyOuts(ctx, NativeBridge.notifyEvaluate("vps_unreachable", "server", false, "VPS"))
             } else {
                 val respText = runCatching {
                     conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -998,6 +999,7 @@ object GuardEngine {
                     }
                 }
                 NativeBridge.setConnectionState(true, readUnsentAlerts(ctx).size)
+                dispatchNotifyOuts(ctx, NativeBridge.notifyEvaluate("vps_unreachable", "server", true, "VPS"))
                 if (failedOver && now >= prefs.getLong("cooldown_until_ms", 0L)) {
                     delegateBackToVps(ctx, host, secret, snapshot)
                 } else {
@@ -1007,6 +1009,7 @@ object GuardEngine {
         } catch (e: Exception) {
             Log.w("nokcam", "VPS hub sync failed: ${e.javaClass.simpleName}: ${e.message}")
             noteVpsFailure(ctx, now)
+            dispatchNotifyOuts(ctx, NativeBridge.notifyEvaluate("vps_unreachable", "server", false, "VPS"))
         } finally {
             conn?.disconnect()
         }
@@ -1817,9 +1820,8 @@ object GuardEngine {
                     lastReadinessJson = json
                     DiagLog.event("guard_readiness", org.json.JSONObject(json))
                     if (degraded && wasOk) {
-                        val token = SecretStore(ctx).getToken()
-                        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE).getLong("owner_chat_id", 0L)
-                        if (token != null && ownerId != 0L) sendTg(ctx, token, ownerId, text, tech = true)
+                        // T2 through the anti-noise engine: rate-limited, quiet-hours aware.
+                        dispatchNotifyOuts(ctx, NativeBridge.notifyEvent(2, "guard_readiness", text))
                     }
                     webView?.post {
                         webView?.evaluateJavascript(
@@ -1834,6 +1836,37 @@ object GuardEngine {
     }
 
     @Volatile private var lastAutoRankAtMs = 0L
+
+    /**
+     * Dispatches anti-noise engine decisions (NativeBridge.notifyEvaluate/notifyEvent results):
+     * pushes go to the owner via the tech Telegram path, journal rows to DiagLog.
+     */
+    private fun dispatchNotifyOuts(ctx: Context, rawJson: String) {
+        if (rawJson.isBlank()) return
+        val arr = runCatching { org.json.JSONObject(rawJson).optJSONArray("outs") }
+            .getOrNull() ?: return
+        val token = SecretStore(ctx).getToken()
+        val ownerId = ctx.getSharedPreferences("nokcam_tg", Context.MODE_PRIVATE)
+            .getLong("owner_chat_id", 0L)
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            when (o.optString("type")) {
+                "push" -> {
+                    val text = o.optString("text")
+                    if (text.isNotEmpty() && token != null && ownerId != 0L) {
+                        val marked = if (o.optBoolean("quiet_reduced")) "$text 🔕" else text
+                        sendTg(ctx, token, ownerId, marked, tech = true)
+                    }
+                }
+                "journal" -> DiagLog.event(
+                    "notify",
+                    org.json.JSONObject()
+                        .put("key", o.optString("key"))
+                        .put("note", o.optString("note")),
+                )
+            }
+        }
+    }
 
     /** Hub-side automatic seniority re-ranking (block Г11), throttled to once a minute. */
     fun maybeAutoRankSuccessors(ctx: Context) {

@@ -56,6 +56,94 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_evaluateLowBatterySleep(
     ))
 }
 
+/// Serializes engine outputs for the Kotlin side: pushes carry tier/text/quiet_reduced,
+/// journals carry key/note (the Kotlin side writes those to DiagLog).
+fn notify_outs_json(outs: Vec<crate::notify::NotifyOut>) -> String {
+    let arr: Vec<serde_json::Value> = outs
+        .into_iter()
+        .map(|o| match o {
+            crate::notify::NotifyOut::Push {
+                tier,
+                key,
+                text,
+                quiet_reduced,
+            } => serde_json::json!({
+                "type": "push",
+                "tier": tier.as_str(),
+                "key": key,
+                "text": text,
+                "quiet_reduced": quiet_reduced,
+            }),
+            crate::notify::NotifyOut::Journal { key, note } => serde_json::json!({
+                "type": "journal",
+                "key": key,
+                "note": note,
+            }),
+        })
+        .collect();
+    serde_json::json!({"ok": true, "outs": arr}).to_string()
+}
+
+/// Feeds one check result into the anti-noise engine and returns the decisions as JSON.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_notifyEvaluate(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+    group: JString,
+    ok: jboolean,
+    label: JString,
+) -> jstring {
+    let to_string = |s: &JString| -> Option<String> { env.get_string(s).ok().map(|v| v.into()) };
+    let (Some(key), Some(group), Some(label)) =
+        (to_string(&key), to_string(&group), to_string(&label))
+    else {
+        return to_jstring(env, r#"{"ok":false}"#.to_string());
+    };
+    let Some(cell) = runtime().get() else {
+        return to_jstring(env, r#"{"ok":false}"#.to_string());
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return to_jstring(env, r#"{"ok":false}"#.to_string());
+    };
+    let group = if group == "server" {
+        crate::notify::CheckGroup::Server
+    } else {
+        crate::notify::CheckGroup::Device
+    };
+    let outs = rt.notify.evaluate(&key, group, ok != 0, now_ms(), &label);
+    to_jstring(env, notify_outs_json(outs))
+}
+
+/// Classifies an immediate event (T1-T4) through the engine and returns decisions as JSON.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_notifyEvent(
+    mut env: JNIEnv,
+    _class: JClass,
+    tier: jint,
+    key: JString,
+    text: JString,
+) -> jstring {
+    let to_string = |s: &JString| -> Option<String> { env.get_string(s).ok().map(|v| v.into()) };
+    let (Some(key), Some(text)) = (to_string(&key), to_string(&text)) else {
+        return to_jstring(env, r#"{"ok":false}"#.to_string());
+    };
+    let Some(cell) = runtime().get() else {
+        return to_jstring(env, r#"{"ok":false}"#.to_string());
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return to_jstring(env, r#"{"ok":false}"#.to_string());
+    };
+    let tier = match tier.clamp(1, 4) {
+        1 => crate::notify::Tier::T1,
+        2 => crate::notify::Tier::T2,
+        3 => crate::notify::Tier::T3,
+        _ => crate::notify::Tier::T4,
+    };
+    let outs = rt.notify.event(tier, &key, &text, now_ms());
+    to_jstring(env, notify_outs_json(outs))
+}
+
 fn make_telegram_transport(token: String) -> HttpTransport {
     let ips = TELEGRAM_IPS.read().map(|g| g.clone()).unwrap_or_default();
     HttpTransport::with_api_root_and_ips("https://api.telegram.org", token, ips)
