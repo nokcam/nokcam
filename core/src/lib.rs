@@ -15,6 +15,7 @@ pub mod live;
 pub mod mediabuffer;
 pub mod motion;
 pub mod night;
+pub mod notify;
 pub mod oauth;
 pub mod p2p;
 pub mod platform;

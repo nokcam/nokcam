@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::motion::{CELL_COUNT, MotionConfig};
 use crate::night::{NightConfig, NightSchedule};
+use crate::notify::NotifySettings;
 
 /// Current settings schema version (v1 → v2: missing fields backfilled from defaults).
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
@@ -54,6 +55,9 @@ pub struct DeviceSettings {
     /// Seconds without a response before switching to continuous recording (0 — off).
     #[serde(default = "default_auto_emergency")]
     pub auto_emergency_secs: u32,
+    /// Notification tiering and anti-noise escalation (see `notify` module).
+    #[serde(default)]
+    pub notify: NotifySettings,
 }
 
 fn default_exit_delay() -> u32 {
@@ -98,6 +102,7 @@ impl Default for DeviceSettings {
             exit_delay_secs: 60,
             event_clip_secs: 15,
             auto_emergency_secs: 180,
+            notify: NotifySettings::default(),
         }
     }
 }
@@ -136,6 +141,7 @@ impl DeviceSettings {
         if !(5..=120).contains(&self.event_clip_secs) {
             return Err("Длительность ролика события должна быть от 5 до 120 с".to_string());
         }
+        self.notify.validate()?;
         Ok(())
     }
 
@@ -280,6 +286,9 @@ mod tests {
         let ancient = DeviceSettings::import_public_json(r#"{"place_name":"Гараж"}"#).unwrap();
         assert_eq!(ancient.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(ancient.place_name, "Гараж");
+        // The additive notify block is backfilled with defaults for older configs.
+        assert_eq!(ancient.notify, NotifySettings::default());
+        assert_eq!(ancient.notify.device.silent_after_sec, 600);
     }
 
     #[test]

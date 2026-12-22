@@ -159,6 +159,9 @@ pub struct CoreRuntime {
     pub connection_online: bool,
     /// Number of alerts waiting to be resent in the persistent queue.
     pub pending_telegram_count: usize,
+    /// Anti-noise notification engine (T1–T4 tiers, soft/hard escalation, flap detection).
+    /// In-memory: after a restart the machine re-evaluates; transitions are journaled by callers.
+    pub notify: crate::notify::NotifyEngine,
     /// Last time a motion candidate was auto-filtered as illumination-only (in-memory throttle).
     last_filtered_at_ms: i64,
     /// Last automatic registry prune (in-memory throttle).
@@ -197,6 +200,7 @@ impl CoreRuntime {
             },
         )?;
 
+        let notify_engine = crate::notify::NotifyEngine::new(settings.notify.clone());
         Ok(Self {
             root,
             settings,
@@ -215,6 +219,7 @@ impl CoreRuntime {
             recording_started_at_ms: None,
             connection_online: true,
             pending_telegram_count: 0,
+            notify: notify_engine,
             last_filtered_at_ms: 0,
             last_registry_prune_ms: 0,
             quiet_since_ms: 0,
