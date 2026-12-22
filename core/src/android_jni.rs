@@ -94,7 +94,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_notifyEvaluate(
     ok: jboolean,
     label: JString,
 ) -> jstring {
-    let to_string = |s: &JString| -> Option<String> { env.get_string(s).ok().map(|v| v.into()) };
+    let mut to_string =
+        |s: &JString| -> Option<String> { env.get_string(s).ok().map(|v| v.into()) };
     let (Some(key), Some(group), Some(label)) =
         (to_string(&key), to_string(&group), to_string(&label))
     else {
@@ -124,7 +125,8 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_notifyEvent(
     key: JString,
     text: JString,
 ) -> jstring {
-    let to_string = |s: &JString| -> Option<String> { env.get_string(s).ok().map(|v| v.into()) };
+    let mut to_string =
+        |s: &JString| -> Option<String> { env.get_string(s).ok().map(|v| v.into()) };
     let (Some(key), Some(text)) = (to_string(&key), to_string(&text)) else {
         return to_jstring(env, r#"{"ok":false}"#.to_string());
     };
