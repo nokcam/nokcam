@@ -48,6 +48,9 @@ object NativeBridge {
     /** Classifies an immediate event (tier 1..4) through the engine; returns JSON decisions. */
     external fun notifyEvent(tier: Int, key: String, text: String): String
 
+    /** Sets or clears the owner "never auto-arm" flag on a peer device. */
+    external fun setPeerNeverAutoArm(deviceId: String, value: Boolean): Boolean
+
     @JvmStatic
     external fun configureTamperProfile(profile: Int)
 

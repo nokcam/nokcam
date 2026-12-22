@@ -311,7 +311,9 @@ impl<T: Transport> HubBot<T> {
                         let _ = rt.disarm_with_reason(now_ms, "telegram");
                     }
                 }
-                let results = self.call_cameras("/remote/guard", json!({"armed": arm}));
+                // Mass arming skips devices the owner marked "never auto-arm"; they stay
+                // manually armable through the per-device button. Mass disarm reaches everyone.
+                let results = self.call_cameras("/remote/guard", json!({"armed": arm}), arm);
                 let ok = results.iter().filter(|r| r.1).count();
                 self.send_text(
                     chat_id,
@@ -422,7 +424,7 @@ impl<T: Transport> HubBot<T> {
                 }
             }
             BotAction::TakeSnapshot { chat_id, .. } => {
-                let results = self.call_cameras("/remote/snapshot", json!({}));
+                let results = self.call_cameras("/remote/snapshot", json!({}), false);
                 let ok = results.iter().filter(|r| r.1).count();
                 self.send_text(
                     chat_id,
@@ -430,7 +432,7 @@ impl<T: Transport> HubBot<T> {
                 );
             }
             BotAction::ControlSiren { chat_id, start } => {
-                let results = self.call_cameras("/remote/siren", json!({"start": start}));
+                let results = self.call_cameras("/remote/siren", json!({"start": start}), false);
                 let ok = results.iter().filter(|r| r.1).count();
                 self.send_text(
                     chat_id,
@@ -679,7 +681,12 @@ impl<T: Transport> HubBot<T> {
         }
     }
 
-    fn call_cameras(&self, path: &str, body: Value) -> Vec<(String, bool)> {
+    fn call_cameras(
+        &self,
+        path: &str,
+        body: Value,
+        skip_never_auto_arm: bool,
+    ) -> Vec<(String, bool)> {
         let ids: Vec<String> = self
             .rt
             .lock()
@@ -687,7 +694,11 @@ impl<T: Transport> HubBot<T> {
                 rt.devices
                     .devices
                     .iter()
-                    .filter(|d| d.online && d.role == DeviceRole::Camera)
+                    .filter(|d| {
+                        d.online
+                            && d.role == DeviceRole::Camera
+                            && !(skip_never_auto_arm && d.never_auto_arm)
+                    })
                     .map(|d| d.id.clone())
                     .collect()
             })
@@ -806,6 +817,7 @@ mod tests {
                 guard_armed: true,
                 guard_known: true,
                 manual_disarmed: false,
+                never_auto_arm: false,
                 epoch: 1,
                 telemetry: Some(PeerTelemetry {
                     model: "M2012K11AG".into(),
@@ -872,6 +884,7 @@ mod tests {
                 guard_armed: true,
                 guard_known: true,
                 manual_disarmed: false,
+                never_auto_arm: false,
                 epoch: 1,
                 telemetry: None,
             }]);
@@ -1004,6 +1017,7 @@ mod tests {
             guard_armed: false,
             guard_known: true,
             manual_disarmed: false,
+            never_auto_arm: false,
             epoch: 1,
             telemetry: None,
         };
@@ -1057,6 +1071,7 @@ mod tests {
             guard_armed: true,
             guard_known: true,
             manual_disarmed: false,
+            never_auto_arm: false,
             epoch: 2,
             telemetry: None,
         };
@@ -1153,6 +1168,7 @@ mod tests {
             guard_armed: false,
             guard_known: true,
             manual_disarmed: false,
+            never_auto_arm: false,
             epoch: 1,
             telemetry: None,
         };

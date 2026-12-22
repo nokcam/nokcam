@@ -380,6 +380,7 @@ impl OwnerProfile {
             guard_armed: false,
             guard_known: false,
             manual_disarmed: false,
+            never_auto_arm: false,
             epoch: site.epoch,
             telemetry: None,
         };
@@ -647,6 +648,7 @@ mod tests {
             guard_armed: false,
             guard_known: false,
             manual_disarmed: false,
+            never_auto_arm: false,
             epoch: 1,
             telemetry: None,
         }

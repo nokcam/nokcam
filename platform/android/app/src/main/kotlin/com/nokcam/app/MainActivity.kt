@@ -1830,6 +1830,14 @@ class MainActivity : FragmentActivity() {
         }
 
         @JavascriptInterface
+        fun setPeerNeverAutoArm(deviceId: String, value: Boolean): Boolean {
+            // Owner flag (never-arm): hub-registry property used by mass-arm enumeration.
+            // The flag is managed on the head node; the sticky directory import keeps it
+            // across syncs, so no per-camera propagation is needed here.
+            return NativeBridge.setPeerNeverAutoArm(deviceId, value)
+        }
+
+        @JavascriptInterface
         fun renameCamera(deviceId: String, name: String, zone: String): Boolean {
             val trimmed = name.trim()
             val app = applicationContext

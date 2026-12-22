@@ -50,6 +50,10 @@ pub struct PeerDevice {
     /// Camera was disarmed by a per-camera owner command — do not auto-arm it again on /ping.
     #[serde(default)]
     pub manual_disarmed: bool,
+    /// Owner flag (never-arm): excluded from mass arming ("arm all" button, bot "arm all",
+    /// schedules); the device can still be armed explicitly per device.
+    #[serde(default)]
+    pub never_auto_arm: bool,
     pub epoch: u64,
     /// Camera telemetry from the latest /ping (battery, temperature, free space, model).
     #[serde(default)]
@@ -742,6 +746,7 @@ impl DeviceRegistry {
             guard_armed: false,
             guard_known: false,
             manual_disarmed: false,
+            never_auto_arm: false,
             epoch: self.current_epoch,
             telemetry: None,
         };
@@ -1026,6 +1031,11 @@ impl DeviceRegistry {
                     existing.zone = peer.zone;
                     existing.custom_name = peer.custom_name;
                 }
+                // The owner-set never-arm flag is sticky across sync: an imported "true" wins,
+                // an imported "false" clears only a locally unset flag (same rule as renames).
+                if !existing.never_auto_arm || peer.never_auto_arm {
+                    existing.never_auto_arm = peer.never_auto_arm;
+                }
                 // Roles change over a node's lifetime (temporary hub steps down to camera);
                 // the authoritative registry merge must carry the current role.
                 existing.role = peer.role;
@@ -1036,6 +1046,27 @@ impl DeviceRegistry {
             imported += 1;
         }
         imported
+    }
+
+    /// Set or clear the never-arm flag (owner decision 22.12: a viewing pult is never armed
+    /// by mass operations but stays manually armable). Returns true when the flag changed.
+    pub fn set_never_auto_arm(&mut self, device_id: &str, value: bool) -> bool {
+        if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
+            if d.never_auto_arm != value {
+                d.never_auto_arm = value;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Devices included in mass arming: online cameras without the never-arm flag.
+    pub fn mass_arm_targets(&self) -> Vec<String> {
+        self.devices
+            .iter()
+            .filter(|d| d.online && d.role == DeviceRole::Camera && !d.never_auto_arm)
+            .map(|d| d.id.clone())
+            .collect()
     }
 
     /// Camera received a signal from the current "brain".
@@ -1557,6 +1588,7 @@ mod tests {
             guard_armed: true,
             guard_known: true,
             manual_disarmed: false,
+            never_auto_arm: false,
             epoch: 1,
             telemetry: None,
         };
@@ -1577,6 +1609,54 @@ mod tests {
     }
 
     #[test]
+    fn never_auto_arm_is_sticky_and_excluded_from_mass_arm() {
+        let mut reg = DeviceRegistry {
+            local_device_id: "cam-hub".into(),
+            ..DeviceRegistry::default()
+        };
+        let make = |never: bool| PeerDevice {
+            custom_name: false,
+            id: "cam-f5".into(),
+            name: "POCO F5".into(),
+            role: DeviceRole::Camera,
+            zone: "Main".into(),
+            address: None,
+            public_key: "pk".into(),
+            p2p_addr: None,
+            last_seen_ms: 1_000,
+            online: true,
+            watchdog_alerted: false,
+            guard_armed: false,
+            guard_known: false,
+            manual_disarmed: false,
+            never_auto_arm: never,
+            epoch: 1,
+            telemetry: None,
+        };
+        reg.import_peer_directory(vec![make(false)]);
+        // Owner sets the flag on the hub; a device self-report without the flag must not clear it.
+        assert!(reg.set_never_auto_arm("cam-f5", true));
+        assert!(!reg.set_never_auto_arm("cam-f5", true), "idempotent set");
+        reg.import_peer_directory(vec![make(false)]);
+        assert!(
+            reg.devices[0].never_auto_arm,
+            "flag survives self-reported sync"
+        );
+        // An authoritative import carrying the flag propagates to nodes that lack it.
+        let mut other = DeviceRegistry::default();
+        other.import_peer_directory(vec![make(true)]);
+        assert!(other.devices[0].never_auto_arm);
+        // Mass arming excludes the flagged device; explicit per-device arming stays possible
+        // (the flag is filtered only in mass-arm enumeration).
+        assert!(reg.mass_arm_targets().is_empty());
+        other.import_peer_directory(vec![PeerDevice {
+            id: "cam-door".into(),
+            ..make(false)
+        }]);
+        assert_eq!(other.mass_arm_targets(), vec!["cam-door".to_string()]);
+    }
+
+    #[test]
     fn import_peer_directory_merges_hub_cameras() {
         let mut reg = DeviceRegistry::default();
         let peer = PeerDevice {
@@ -1594,6 +1674,7 @@ mod tests {
             guard_armed: false,
             guard_known: false,
             manual_disarmed: false,
+            never_auto_arm: false,
             epoch: 2,
             telemetry: None,
         };
@@ -1627,6 +1708,7 @@ mod tests {
             guard_armed: true,
             guard_known: true,
             manual_disarmed: false,
+            never_auto_arm: false,
             epoch: 5,
             telemetry: None,
         };
@@ -1890,6 +1972,7 @@ mod tests {
                 guard_armed: false,
                 guard_known: true,
                 manual_disarmed: false,
+                never_auto_arm: false,
                 epoch: 1,
                 telemetry: None,
             }],
@@ -1956,6 +2039,7 @@ mod tests {
                     guard_armed: false,
                     guard_known: false,
                     manual_disarmed: false,
+                    never_auto_arm: false,
                     epoch: 101,
                     telemetry: None,
                 },
@@ -1974,6 +2058,7 @@ mod tests {
                     guard_armed: false,
                     guard_known: false,
                     manual_disarmed: false,
+                    never_auto_arm: false,
                     epoch: 101,
                     telemetry: None,
                 },
@@ -2017,6 +2102,7 @@ mod tests {
                 guard_armed: false,
                 guard_known: false,
                 manual_disarmed: false,
+                never_auto_arm: false,
                 epoch: 1,
                 telemetry: None,
             }],

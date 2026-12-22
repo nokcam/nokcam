@@ -116,6 +116,31 @@ pub extern "system" fn Java_com_nokcam_app_NativeBridge_notifyEvaluate(
     to_jstring(env, notify_outs_json(outs))
 }
 
+/// Sets or clears the owner "never auto-arm" flag on a peer device (excluded from mass arming).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nokcam_app_NativeBridge_setPeerNeverAutoArm(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+    value: jboolean,
+) -> jboolean {
+    let Ok(raw) = env.get_string(&device_id) else {
+        return jboolean::from(false);
+    };
+    let id: String = raw.into();
+    let Some(cell) = runtime().get() else {
+        return jboolean::from(false);
+    };
+    let Ok(mut rt) = cell.lock() else {
+        return jboolean::from(false);
+    };
+    let changed = rt.devices.set_never_auto_arm(&id, value != 0);
+    if changed {
+        let _ = rt.persist();
+    }
+    jboolean::from(changed)
+}
+
 /// Classifies an immediate event (T1-T4) through the engine and returns decisions as JSON.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nokcam_app_NativeBridge_notifyEvent(

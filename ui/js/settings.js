@@ -1136,12 +1136,17 @@
     renameRemoteCam: function (id) {
       var lang = state.lang;
       var dev = ((state.core && state.core.devices) || []).filter(function (d) { return d.id === id; })[0] || {};
+      var neverArm = !!dev.never_auto_arm;
       NK.openSheet(
         '<h2>' + (lang === "ru" ? "Настроить камеру" : "Camera settings") + '</h2>' +
         '<label class="field-label">' + (lang === "ru" ? "Название камеры" : "Camera name") + '</label>' +
         '<input type="text" id="renameCamName" maxlength="60" value="' + esc(dev.name || "") + '">' +
         '<label class="field-label">' + (lang === "ru" ? "Зона / область" : "Zone / area") + '</label>' +
         '<input type="text" id="renameCamZone" maxlength="40" value="' + esc(dev.zone || "") + '" placeholder="' + (lang === "ru" ? "Гараж, Крыльцо..." : "Garage, Porch...") + '">' +
+        '<label class="check-row" style="display:flex;align-items:center;gap:8px;margin:12px 0;cursor:pointer">' +
+        '<input type="checkbox" id="neverAutoArm"' + (neverArm ? " checked" : "") + '>' +
+        '<span>' + (lang === "ru" ? "Не ставить на охрану автоматически (пульт просмотра)" : "Never arm automatically (viewing pult)") + '</span></label>' +
+        '<p class="muted" style="margin:0 0 10px">' + (lang === "ru" ? "Кнопка «Включить все» и общая постановка в Telegram пропустят это устройство. Вручную его всё равно можно поставить на охрану." : "\"Arm all\" skips this device; you can still arm it manually.") + '</p>' +
         '<button class="btn" onclick="NokcamUI.saveRemoteCamName(\'' + esc(id) + '\')">' + t("save") + '</button>' +
         '<button class="btn ghost" onclick="NokcamUI.closeSheet()">' + t("cancel") + '</button>'
       );
@@ -1149,16 +1154,21 @@
     saveRemoteCamName: function (id) {
       var nameEl = document.getElementById("renameCamName");
       var zoneEl = document.getElementById("renameCamZone");
+      var neverEl = document.getElementById("neverAutoArm");
       var name = nameEl && nameEl.value.trim();
       if (!name) return;
       var ok = bridge && bridge.renameCamera ? bridge.renameCamera(id, name, zoneEl ? zoneEl.value.trim() : "") : false;
-      if (ok) {
+      var neverOk = true;
+      if (neverEl && bridge && bridge.setPeerNeverAutoArm) {
+        neverOk = bridge.setPeerNeverAutoArm(id, neverEl.checked);
+      }
+      if (ok && neverOk) {
         NK.closeSheet();
         NK.refreshCore();
         NK.render();
-        NK.toast(state.lang === "ru" ? "Камера переименована" : "Camera renamed");
+        NK.toast(state.lang === "ru" ? "Настройки камеры сохранены" : "Camera settings saved");
       } else {
-        NK.toast(state.lang === "ru" ? "Не удалось сохранить имя" : "Could not save name");
+        NK.toast(state.lang === "ru" ? "Не удалось сохранить настройки" : "Could not save settings");
       }
     },
     remoteCamRemove: function (id) {

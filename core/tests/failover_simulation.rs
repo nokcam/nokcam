@@ -182,6 +182,7 @@ impl Sim {
                     guard_armed: false,
                     guard_known: false,
                     manual_disarmed: false,
+                    never_auto_arm: false,
                     epoch: 10,
                     telemetry: None,
                 });
@@ -865,6 +866,7 @@ fn targeted_handover_does_not_clobber_fresh_camera_key() {
         guard_armed: false,
         guard_known: false,
         manual_disarmed: false,
+        never_auto_arm: false,
         epoch: 11,
         telemetry: None,
     }]);
@@ -884,6 +886,7 @@ fn targeted_handover_does_not_clobber_fresh_camera_key() {
         guard_armed: true,
         guard_known: true,
         manual_disarmed: false,
+        never_auto_arm: false,
         epoch: 10, // Pairing epoch on the temporary hub (/ping does not bump PeerDevice.epoch).
         telemetry: None,
     }];
@@ -1316,6 +1319,7 @@ fn offline_perimeter_router_loss_ble_and_hotspot_follow_seniority() {
                         guard_armed: true,
                         guard_known: true,
                         manual_disarmed: false,
+                        never_auto_arm: false,
                         epoch: 10,
                         telemetry: None,
                     });

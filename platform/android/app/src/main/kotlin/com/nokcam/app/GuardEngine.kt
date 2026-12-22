@@ -618,9 +618,16 @@ object GuardEngine {
                 .getString("device_id", "").orEmpty()
             val secret = LanHubServer.sharedSecret
             val targets = mutableListOf<org.json.JSONObject>()
+            var skippedNeverArm = 0
             for (i in 0 until devices.length()) {
                 val d = devices.optJSONObject(i) ?: continue
                 if (d.optString("role") == "Console" || d.optString("id") == localId || !d.optBoolean("online", false)) continue
+                // Mass arming skips devices the owner marked "never auto-arm" (viewing pults);
+                // mass disarm reaches everyone. Per-device toggles still arm them explicitly.
+                if (armed && d.optBoolean("never_auto_arm", false)) {
+                    skippedNeverArm += 1
+                    continue
+                }
                 targets.add(d)
             }
             total = targets.size
@@ -662,6 +669,7 @@ object GuardEngine {
             Log.w("nokcam", "Ошибка синхронизации охраны по узлам: ${e.message}", e)
         }
         return org.json.JSONObject().put("ok", true).put("armed_count", okCount).put("total", total)
+            .put("skipped_never_arm", skippedNeverArm)
     }
 
     /**
