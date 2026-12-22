@@ -4,6 +4,8 @@
 
 Turn the Android phones you already own into a private, self-hosted security camera system. No mandatory cloud, no subscriptions, no port forwarding — and it works on Android 7.0+.
 
+**Website: [nokcam.com](https://nokcam.com)** — overview, features, FAQ, and download links.
+
 **Status: 0.1 pre-release.** Core features are implemented and tested on physical devices and emulators (API 24–36); a public store release is still ahead. The GitHub (`direct`) build is the full-featured reference version.
 
 ## Why nokcam
