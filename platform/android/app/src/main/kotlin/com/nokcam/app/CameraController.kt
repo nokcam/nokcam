@@ -62,6 +62,41 @@ class CameraController(
         synchronized(pendingRunnables) { pendingRunnables.add(task) }
         mainHandler.postDelayed(task, delayMs)
     }
+
+    @Volatile private var providerReinitRunning = false
+
+    /**
+     * Full CameraX escalation (spec, sec. 5.10 CAM-01): when the HAL wedges with
+     * stream_config_error on every start and neither stop/start cycles nor lens switches
+     * help, tear the whole provider down and re-create it. A wedged HAL session survives
+     * use-case rebinding and only clears when the provider (and its camera thread) is
+     * destroyed — this achieves that in-process instead of an app restart. Rate-limited
+     * by the caller; runs off the main thread, [onDone] is delivered on the main thread.
+     */
+    fun reinitProvider(onDone: (Boolean) -> Unit) {
+        if (providerReinitRunning) { mainHandler.post { onDone(false) }; return }
+        providerReinitRunning = true
+        val oldProvider = cameraProvider
+        try {
+            oldProvider?.unbindAll()
+        } catch (e: Exception) {
+            Log.w("nokcam", "unbindAll before provider shutdown failed", e)
+        }
+        Thread {
+            var ok = false
+            try {
+                oldProvider?.shutdownAsync()?.get(4, java.util.concurrent.TimeUnit.SECONDS)
+                val newProvider = ProcessCameraProvider.getInstance(context)
+                    .get(4, java.util.concurrent.TimeUnit.SECONDS)
+                cameraProvider = newProvider
+                ok = true
+            } catch (e: Exception) {
+                Log.w("nokcam", "CameraX provider re-init failed", e)
+            }
+            providerReinitRunning = false
+            mainHandler.post { onDone(ok) }
+        }.apply { isDaemon = true; start() }
+    }
     private val videoRecorder = VideoRecorder(context, File(context.filesDir, "events/videos"))
     private var motionLatched = false
     @Volatile var previewEnabled = false

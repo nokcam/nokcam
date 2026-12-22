@@ -47,6 +47,8 @@ object GuardEngine {
     @Volatile private var cameraStallCount = 0
     @Volatile private var lastLensSwitchAtMs = 0L
     @Volatile private var cameraStallNotified = false
+    @Volatile private var configErrorLoopSinceMs = 0L
+    @Volatile private var lastProviderReinitAtMs = 0L
     @Volatile private var recordAudioWanted = false
     private var motionMonitor: MotionSensorMonitor? = null
     @Volatile private var cachedTgIp: String? = null
@@ -2253,6 +2255,30 @@ object GuardEngine {
                 // If the HAL rejected opening the camera at startup (REJECT), there are no frames at all (lastFrame == 0).
                 val noFramesEver = lastFrame == 0L && cameraStartedAtMs > 0L && now - cameraStartedAtMs > 15_000L
                 val stalled = lastFrame > 0L && now - lastFrame > 12_000L
+                // CAM-01 escalation: a HAL wedged with stream_config_error on every start is not healed
+                // by stop/start cycles or lens switches (observed on the A3 soak stand after forced Doze:
+                // the loop only clears on a process restart). Detect the persistent loop and tear the
+                // whole CameraX provider down in-process instead — at most once every 15 minutes.
+                val errNow = cameraController?.lastCameraErrorCode
+                if (errNow == "stream_config_error" && noFramesEver) {
+                    if (configErrorLoopSinceMs == 0L) configErrorLoopSinceMs = cameraStartedAtMs
+                    val loopForMs = now - configErrorLoopSinceMs
+                    if (loopForMs > 3 * 60_000L && now - lastProviderReinitAtMs > 15 * 60_000L) {
+                        lastProviderReinitAtMs = now
+                        configErrorLoopSinceMs = 0L
+                        cameraStallCount = 0
+                        Log.w("nokcam", "CAM-01: stream_config_error loop persisted for ${loopForMs / 1000}s — full CameraX provider reinit")
+                        DiagLog.event("camera_provider_reinit", org.json.JSONObject().put("loop_for_ms", loopForMs))
+                        cameraController?.reinitProvider { ok ->
+                            if (ok) {
+                                stopCamera()
+                                startCamera()
+                            }
+                        }
+                    }
+                } else if (errNow != "stream_config_error") {
+                    configErrorLoopSinceMs = 0L
+                }
                 if (noFramesEver || stalled) {
                     // If the viewfinder was unbound to save power — rebind it: on some HALs this restores frames.
                     if (cameraController?.isPreviewBound() == false) {
