@@ -71,7 +71,9 @@ struct AppState {
     bot_credentials: Mutex<Option<(String, i64)>>,
     site_offline: Mutex<bool>,
     health_alerted: Mutex<HashSet<String>>,
-    previously_offline: Mutex<HashSet<String>>,
+    /// Anti-noise notification engine: camera offline/online transitions pass through it,
+    /// so short blips stay in the journal and only persistent outages become one T2 alarm.
+    notify: Mutex<nokcam_core::notify::NotifyEngine>,
     guest_live: Mutex<GuestLiveStore>,
 }
 
@@ -242,13 +244,14 @@ fn err_json(code: StatusCode, msg: &str) -> Response {
 }
 
 /// Sends a service alert to the owner from the server watchdog (no-op if no bot is configured).
-fn send_owner_telegram(state: &AppState, text: &str) {
+/// `quiet_reduced` renders the message without sound during quiet hours.
+fn send_owner_telegram(state: &AppState, text: &str, quiet_reduced: bool) {
     let creds = state.bot_credentials.lock().ok().and_then(|c| c.clone());
     if let Some((token, chat_id)) = creds {
         let transport = HttpTransport::new(token);
         if let Err(e) = transport.call(
             "sendMessage",
-            &serde_json::json!({"chat_id": chat_id, "text": text}),
+            &serde_json::json!({"chat_id": chat_id, "text": text, "disable_notification": quiet_reduced}),
         ) {
             eprintln!("Не удалось отправить сервисное уведомление в Telegram: {e}");
         }
@@ -1980,15 +1983,9 @@ async fn main() {
     };
 
     let rt = Arc::new(Mutex::new(load_runtime(&data_dir)));
-    let initial_offline: HashSet<String> = {
+    let notify_engine = {
         let guard = rt.lock().expect("ядро не отравлено");
-        guard
-            .devices
-            .devices
-            .iter()
-            .filter(|d| !d.online && d.role != DeviceRole::Console)
-            .map(|d| d.id.clone())
-            .collect()
+        nokcam_core::notify::NotifyEngine::new(guard.settings.notify.clone())
     };
     let state = Arc::new(AppState {
         rt,
@@ -2003,7 +2000,7 @@ async fn main() {
         bot_credentials: Mutex::new(None),
         site_offline: Mutex::new(false),
         health_alerted: Mutex::new(HashSet::new()),
-        previously_offline: Mutex::new(initial_offline),
+        notify: Mutex::new(notify_engine),
         guest_live: Mutex::new(GuestLiveStore::default()),
     });
 
@@ -2124,23 +2121,44 @@ async fn main() {
                     .iter()
                     .filter(|d| d.role != DeviceRole::Console)
                     .collect();
-                let currently_offline: HashSet<String> = peers
-                    .iter()
-                    .filter(|d| !d.online)
-                    .map(|d| d.id.clone())
-                    .collect();
-                if let Ok(mut prev) = watchdog_state.previously_offline.lock() {
-                    for id in currently_offline.difference(&prev) {
-                        if let Some(d) = peers.iter().find(|d| &d.id == id) {
-                            notices.push(format!("⚠️ Камера «{}» потеряла связь.", d.name));
+                // Camera online/offline transitions pass through the anti-noise engine:
+                // blips under the threshold stay journal-only, a persistent outage becomes
+                // exactly one T2 alarm, recovery one restoral.
+                let mut notify = watchdog_state.notify.lock().expect("ядро не отравлено");
+                for d in &peers {
+                    let key = format!("device_offline:{}", d.id);
+                    let outs = notify.evaluate(
+                        &key,
+                        nokcam_core::notify::CheckGroup::Device,
+                        d.online,
+                        now,
+                        &d.name,
+                    );
+                    for out in outs {
+                        match out {
+                            nokcam_core::notify::NotifyOut::Push {
+                                text,
+                                quiet_reduced,
+                                ..
+                            } => notices.push(if quiet_reduced {
+                                format!("{text} 🔕")
+                            } else {
+                                text
+                            }),
+                            nokcam_core::notify::NotifyOut::Journal { key, note } => {
+                                let place = rt.settings.place_name.clone();
+                                let _ = rt.journal().append(&nokcam_core::journal::JournalEntry {
+                                    event_id: format!("notify-{key}-{note}-{now}"),
+                                    timestamp_ms: now,
+                                    place,
+                                    kind: "system".to_string(),
+                                    snapshot: None,
+                                    video: None,
+                                    reason: Some(format!("{key}: {note}")),
+                                });
+                            }
                         }
                     }
-                    for id in prev.difference(&currently_offline) {
-                        if let Some(d) = peers.iter().find(|d| &d.id == id) {
-                            notices.push(format!("✅ Камера «{}» снова на связи.", d.name));
-                        }
-                    }
-                    *prev = currently_offline;
                 }
                 let all_offline = !peers.is_empty() && peers.iter().all(|d| !d.online);
                 let last_seen = peers.iter().map(|d| d.last_seen_ms).max().unwrap_or(0);
@@ -2195,8 +2213,21 @@ async fn main() {
                     notices.push(format!("☁️ {}", alert.message));
                 }
             }
+            // Anti-noise digests: daily at the configured local time (skipped when empty),
+            // weekly always. Fires at most once per period.
+            {
+                let mut notify = watchdog_state.notify.lock().expect("ядро не отравлено");
+                if let Some(kind) = notify.digest_due(now) {
+                    let skip = kind == "daily"
+                        && notify.settings().digest.skip_empty_daily
+                        && notify.daily_is_empty();
+                    if !skip {
+                        notices.push(notify.build_digest(kind, now));
+                    }
+                }
+            }
             if !notices.is_empty() {
-                send_owner_telegram(&watchdog_state, &notices.join("\n"));
+                send_owner_telegram(&watchdog_state, &notices.join("\n"), false);
             }
             // Deliver pending webhook notifications without blocking the async executor.
             let wh_dir = watchdog_state.data_dir.clone();
