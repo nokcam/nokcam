@@ -1538,8 +1538,10 @@ mod tests {
         // every restart/handover (POCO F5 kept coming back as "POCO F3 · Main"). An owner
         // rename on this node must win over that self-report; only an imported entry that
         // itself carries an owner rename propagates.
-        let mut reg = DeviceRegistry::default();
-        reg.local_device_id = "cam-hub".into();
+        let mut reg = DeviceRegistry {
+            local_device_id: "cam-hub".into(),
+            ..DeviceRegistry::default()
+        };
         let make = |name: &str, custom: bool, seen: i64| PeerDevice {
             custom_name: custom,
             id: "cam-f5".into(),
