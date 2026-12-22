@@ -611,6 +611,7 @@ object GuardEngine {
         }
         var okCount = 0
         var total = 0
+        var skippedNeverArm = 0
         try {
             val state = org.json.JSONObject(NativeBridge.homeStateJson())
             val devices = state.optJSONArray("devices") ?: org.json.JSONArray()
@@ -618,7 +619,6 @@ object GuardEngine {
                 .getString("device_id", "").orEmpty()
             val secret = LanHubServer.sharedSecret
             val targets = mutableListOf<org.json.JSONObject>()
-            var skippedNeverArm = 0
             for (i in 0 until devices.length()) {
                 val d = devices.optJSONObject(i) ?: continue
                 if (d.optString("role") == "Console" || d.optString("id") == localId || !d.optBoolean("online", false)) continue
